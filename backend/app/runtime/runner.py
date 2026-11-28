@@ -192,7 +192,7 @@ class Runner:
             show()
         extra = {"images": images} if images else {}  # a model without vision is never sent an empty list
         extra.update(route(state, agent))
-        last_update, last_fields, thought = 0, None, ""
+        last_update, last_seen, thought = 0, None, ""
         # Reasoning streams in many small pieces: they are written together, a few times a second.
         unwritten, last_written = "", 0.0
         last_heed = time.monotonic()
@@ -229,16 +229,18 @@ class Runner:
                 write_thinking()
 
         async def on_update(partial):
-            nonlocal last_update, last_fields
+            nonlocal last_update, last_seen
             fields, now = preview(partial), time.monotonic()
-            if fields and (fields == last_fields or now - last_update < 0.1):
+            # The message counts as well as the fields: a finish's answer or an ask_user's question grows inside the
+            # turn's actions while its top-level fields (summary, reply) stay the same.
+            message = self.said(state, agent.voice(partial)) if agent.voice else ""
+            if (fields or message) and ((fields, message) == last_seen or now - last_update < 0.1):
                 return
             self.cancelled(state)
             heed()
             if unseen():
                 return
-            last_update, last_fields = (now if fields else 0), fields
-            message = self.said(state, agent.voice(partial)) if agent.voice else ""
+            last_update, last_seen = (now if fields or message else 0), (fields, message)
             self.store.event(state["id"], "stage_delta", {**identity, "output": fields, "message": message})
 
         try:
