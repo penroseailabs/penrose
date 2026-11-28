@@ -279,11 +279,52 @@ console.log("\n4. News is a signal: the reply is made from the state, and told o
   desk.inject([{ ...event, id: 8 }]);
   await wait(30);
   check("news the state shows as told asks for nothing", sent("response.create").length === count);
-  // News of another errand: a card, no reply.
+  // News of another errand: a card, and no reply at once (it waits for a quiet moment: 4b).
   desk.inject([{ ...event, id: 9, chat_id: "bbbbbb2222", kind: "finished" }]);
   await wait(30);
-  check("another errand's news is a card, and the desk says nothing",
+  check("another errand's news is a card, and the desk says nothing at once",
     sent("response.create").length === count && desk.events.some(([name, d]) => name === "news" && d[0].id === 9));
+  desk.stop();
+}
+
+// --- 4b. news of another errand -----------------------------------------------------------------------------------
+console.log("\n4b. Another errand's news is told at the next quiet moment, the desk turning to it");
+{
+  const desk = await open();
+  relay.tools = [
+    { output: '{"session": "s:aaaaaa"}', result: { session: "s:aaaaaa" }, focus: { chat_id: "aaaaaa1111", title: "Tea" } },
+    { output: '{"session": "s:bbbbbb"}', result: { session: "s:bbbbbb" }, focus: { chat_id: "bbbbbb2222", title: "Cab" } },
+  ];
+  await userSays("Order the usual tea.");
+  await modelReplies({ says: "Ordering your tea.", ms: 40, calls: "start_errand" });
+  await wait(100); // the first reply has been heard to its end
+  await userSays("And book a cab home.");
+  await modelReplies({ says: "Booking a cab.", ms: 40, calls: "start_errand" });
+  await wait(80);
+  const count = sent("response.create").length;
+  relay.state = { text: "[penrose now] tea finished, not told yet", about: "aaaaaa1111", due: [11] };
+  desk.inject([{ id: 11, chat_id: "aaaaaa1111", title: "Tea", kind: "finished", text: "Ordered.", news: "", session: "s:aaaaaa", private: false }]);
+  await wait(300);
+  check("not said over a fresh pause", sent("response.create").length === count);
+  await wait(1600);
+  check("said once the line has been quiet a moment (an errand talked about on this line)",
+    sent("response.create").length === count + 1 && stateTexts().at(-1).includes("It is not the errand the user was last talking about"),
+    stateTexts().at(-1));
+  check("the desk turns to that errand", desk.events.some(([name, d]) => name === "focus" && d.chatId === "aaaaaa1111"));
+  await modelReplies({ says: "Your tea is ordered.", ms: 40 });
+  await wait(120);
+  check("marked told once heard", relay.calls.some((c) => c.url === "/voice/desk/announced" && c.body.ids.includes(11)));
+  // News the state shows as told already (its card was put away): nothing said, and the desk stays where it was.
+  const focusBefore = desk.events.filter(([name]) => name === "focus").length;
+  const asked = sent("response.create").length;
+  relay.state = { text: "[penrose now] cab booked", about: "bbbbbb2222", due: [] };
+  desk.inject([{ id: 12, chat_id: "bbbbbb2222", title: "Cab", kind: "finished", text: "Booked.", news: "", session: "s:bbbbbb", private: false }]);
+  await wait(2000);
+  check("news told already says nothing", sent("response.create").length === asked);
+  check("and the desk does not turn to it", desk.events.filter(([name]) => name === "focus").length === focusBefore);
+  relay.state = { text: "[penrose now]", about: "aaaaaa1111", due: [] };
+  await userSays("Thanks");
+  check("the user's next words are about what was being talked about", relay.calls.filter((c) => c.url === "/voice/desk/state").at(-1).body.about === "aaaaaa1111");
   desk.stop();
 }
 
@@ -502,6 +543,55 @@ console.log("\n13. A nod says the user was heard when the reply is slow to begin
   check("one that is answered at once gets none", played.length === then + 1, `played ${played.length - then}`);
   desk.stop();
   relay.nods = [];
+}
+
+// --- 14. sound over the desk's voice that ends early -----------------------------------------------------------------
+console.log("\n14. Over the desk's voice, a word or two is let go; a sentence is the user's turn");
+{
+  const desk = await open();
+  const over = async (id, text) => {
+    socket.say({ type: "response.created" });
+    socket.say({ type: "response.output_item.added", item: { type: "message", id: `msg_${id}` } });
+    socket.say({ type: "response.output_audio_transcript.delta", delta: "Three lamps are in your cart now." });
+    socket.say({ type: "response.output_audio.delta", delta: sound(900) });
+    socket.say({ type: "response.output_audio_transcript.done", transcript: "Three lamps are in your cart now." });
+    socket.say({ type: "response.done", response: { status: "completed" } });
+    await wait(30);
+    socket.say({ type: "input_audio_buffer.speech_started" }); // while it plays, and too soft to stop it
+    socket.say({ type: "input_audio_buffer.speech_stopped" });
+    socket.say({ type: "input_audio_buffer.committed", item_id: id });
+    await wait(30);
+    const asked = sent("response.create").length;
+    socket.say({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript: text });
+    await wait(60);
+    return sent("response.create").length - asked;
+  };
+  const dropped = () => relay.calls.filter((c) => c.url === "/voice/desk/log" && c.body.role === "dropped");
+  const theirs = () => relay.calls.filter((c) => c.url === "/voice/desk/log" && c.body.role === "user");
+  check("two words get no reply", (await over("user_yeah", "Yeah, okay.")) === 0);
+  check("and leave the conversation", sent("conversation.item.delete").some((m) => m.item_id === "user_yeah"));
+  check("kept in the log as dropped, not as the user's words", dropped().length === 1 && dropped()[0].body.why === "short" && theirs().length === 0);
+  await wait(1000);
+  check("a sentence is answered", (await over("user_more", "Can you reorder the dog food too?")) === 1);
+  check("stays in the conversation", !sent("conversation.item.delete").some((m) => m.item_id === "user_more"));
+  check("and is logged as the user's words", theirs().length === 1);
+  desk.stop();
+}
+
+// --- 15. the user's words are handed over once -----------------------------------------------------------------------
+console.log("\n15. After a routing tool the desk is asked for words only");
+{
+  const desk = await open();
+  relay.tools = [{ output: '{"session": "s:aaaaaa", "did": "steered"}', result: { session: "s:aaaaaa" }, focus: null }];
+  await userSays("Use the blue one.");
+  await modelReplies({ calls: "pass_on" }); // called without a word: asked again, to say what it is doing
+  await wait(40);
+  const again = sent("response.create").at(-1);
+  check("the reply after it cannot call a tool", sent("response.create").length === 2 && again.response?.tool_choice === "none", JSON.stringify(again));
+  await modelReplies({ says: "Okay, the blue one." });
+  await userSays("And order tea.");
+  check("the user's next words can", !sent("response.create").at(-1).response);
+  desk.stop();
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");

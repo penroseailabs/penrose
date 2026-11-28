@@ -129,7 +129,8 @@ def session_config(language=""):
 # --- the log ------------------------------------------------------------------------------------------------------
 
 def write(store, kind, payload, announced=1):
-    """One entry: kind "user", "assistant", "call", "output" or "event". Returns its id. Each write also prunes."""
+    """One entry: kind "user", "assistant", "call", "output", "event" or "dropped" (sound the page took for no
+    turn: kept to find words that went missing). Returns its id. Each write also prunes."""
     with store.connect() as db:
         cursor = db.execute(
             "INSERT INTO desk_log(kind,payload,created,announced) VALUES (?,?,?,?)",
@@ -398,18 +399,61 @@ def interrupted(store):
 
 
 INTERRUPTING = '[interrupting your reply after hearing: "{heard}"]'
+ALSO_HEARD = '[the same words as heard a second way, less exact on numbers: "{text}"]'
+
+
+def _tokens(text):
+    """The words of `text`, without its numbers (those the transcript has right more often)."""
+    return {word for word in "".join(c if c.isalnum() else " " for c in text.lower()).split() if not word.isdigit()}
 
 
 def their_words(store, text):
     """What a session is sent for the user: their own words as transcribed, not the desk's retelling of them (a
     voice model slips on long numbers and names when it retells: it passed on 5125550198 as "1 2 5 5 5 0 1 9 8").
-    The desk's words only when theirs are not in the log. Words spoken over the desk's reply carry what the user
-    had heard of it when they spoke, so "that" and "the second one" mean what they heard, not what the written
-    reply goes on to say."""
-    words = heard(store) or text
+    The desk's words only when theirs are not in the log; and beside theirs when the desk's hold words the
+    transcript lacks: the transcriber slips too, on what is spelled out (it wrote a name spelled letter by letter
+    as "They are"), and the session reads both. Words spoken over the desk's reply carry what the user had heard of
+    it when they spoke, so "that" and "the second one" mean what they heard, not what the written reply goes on to
+    say."""
+    theirs = heard(store)
+    words = theirs or text
+    if theirs and text and _tokens(text) - _tokens(theirs):
+        words += "\n\n" + ALSO_HEARD.format(text=text)
     if cut_at := interrupted(store):
         words += "\n\n" + INTERRUPTING.format(heard=cut_at)
     return words
+
+
+REPEAT_WINDOW = 20  # seconds
+
+
+def repeated(store, name, text):
+    """The chat a call of `name` with these words already went to, when the user has said nothing since: a desk
+    asked to speak after its call sometimes makes the call again (the same fragment reached one errand three
+    times). None when this call is the first."""
+    rows = store.rows(
+        "SELECT kind, payload FROM desk_log WHERE created>? ORDER BY id DESC LIMIT 30", (time.time() - REPEAT_WINDOW,)
+    )
+    outputs = {}
+    for row in rows:  # newest first: a call's result comes before the call
+        payload = json.loads(row["payload"])
+        if row["kind"] == "user":
+            return None
+        if row["kind"] == "output":
+            outputs[payload.get("call_id")] = payload.get("output") or ""
+        elif row["kind"] == "call" and RENAMED.get(payload.get("name"), payload.get("name")) == name:
+            if payload.get("call_id") not in outputs:
+                continue  # this call itself: not answered yet
+            try:
+                args, out = json.loads(payload.get("arguments") or "{}"), json.loads(outputs[payload["call_id"]])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(args, dict) or not isinstance(out, dict) or out.get("error"):
+                continue
+            before, now = _norm(str(args.get("message") or args.get("request") or "")), _norm(text)
+            if before and now and (before in now or now in before):
+                return resolve(store, out.get("session"))
+    return None
 
 
 ACTS = ("start_errand", "pass_on", "stop_errand", "resume_errand", "rewind_errand")  # what only the user's words may do
@@ -443,6 +487,8 @@ async def _perform(store, name, args, provider, models):
     if name == "start_errand":
         if not text:
             raise ToolError("Say what the errand is.")
+        if again := repeated(store, name, text):
+            return _session(store, again, did="already started: nothing is started twice")
         chat_id = uid()
         store.execute("INSERT INTO chats VALUES (?,?,?)", (chat_id, "New conversation", time.time()))
         _deliver(store, chat_id, their_words(store, text), provider, models)
@@ -461,6 +507,8 @@ async def _perform(store, name, args, provider, models):
     if name == "pass_on":
         if not text:
             raise ToolError("Say what to pass on.")
+        if repeated(store, name, text) == chat_id:
+            return _session(store, chat_id, did="already passed on: nothing is sent twice")
         waiting = frontdesk.waiting_code(store, chat_id)
         code = (frontdesk.digits(heard(store)) or frontdesk.digits(text)) if waiting else ""  # as heard, first
         if waiting and code:

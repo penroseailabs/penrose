@@ -792,3 +792,29 @@ async def test_a_reply_older_than_the_users_latest_message_says_so(store):
     store.message("aaaaaa1111", "user", "No, it is 5125550198")
     stale = await desk.perform(store, "read_reply", json.dumps({"session": "s:aaaaaa"}))
     assert stale["reply"].startswith("That number has nine digits") and "before the user's latest message" in stale["note"]
+
+
+async def test_words_the_desk_heard_differently_go_beside_the_transcript(store):
+    # Spelled letters: the transcriber wrote them as words, the desk's own hearing kept them.
+    desk.write(store, "user", {"text": "It is called Harbor Lane. They are"})
+    assert desk.their_words(store, "It is called Harbor Lane, H A R B O R") == (
+        'It is called Harbor Lane. They are\n\n[the same words as heard a second way, less exact on numbers: "It is called Harbor Lane, H A R B O R"]'
+    )
+    # Nothing the transcript lacks: the transcript alone.
+    desk.write(store, "assistant", {"text": "Okay."})
+    desk.write(store, "user", {"text": "Add that to the cart."})
+    assert desk.their_words(store, "add that") == "Add that to the cart."
+
+
+async def test_the_same_words_are_not_passed_on_twice(store):
+    desk.write(store, "user", {"text": "Use the blue one."})
+    desk.write(store, "call", {"call_id": "c1", "name": "pass_on", "arguments": '{"session": "s:abc123", "message": "Use the blue one."}'})
+    desk.write(store, "output", {"call_id": "c1", "output": '{"session": "s:abc123", "did": "steered"}'})
+    store.execute("INSERT INTO chats VALUES (?,?,?)", ("abc123ffff", "Lamps", 1.0))
+    desk.write(store, "call", {"call_id": "c2", "name": "pass_on", "arguments": '{"session": "s:abc123", "message": "Use the blue one."}'})
+    assert desk.repeated(store, "pass_on", "Use the blue one.") == "abc123ffff"
+    assert desk.repeated(store, "pass_on", "And the red one too.") is None
+    assert desk.repeated(store, "start_errand", "Use the blue one.") is None
+    # The user spoke again: what follows is new.
+    desk.write(store, "user", {"text": "Use the blue one."})
+    assert desk.repeated(store, "pass_on", "Use the blue one.") is None
