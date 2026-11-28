@@ -113,7 +113,9 @@ async def tool(body: Call):
 
 
 class Said(BaseModel):
-    role: typing.Literal["user", "assistant"]
+    # "dropped": sound the page did not take for a turn (a word or two over the desk's voice, or its own echo).
+    role: typing.Literal["user", "assistant", "dropped"]
+    why: typing.Literal["short", "echo"] | None = None
     text: str = Field(min_length=1, max_length=8000)
     # A reply that was already cut off when its words came: what the user heard of it, and who cut it.
     heard: str | None = Field(default=None, max_length=8000)
@@ -131,6 +133,8 @@ def log_said(body: Said):
         payload = {"text": text}
         if body.role == "assistant" and body.heard is not None:
             payload.update(heard=" ".join(body.heard.split()), cut=body.by or "user", **({"how": body.how} if body.how else {}))
+        if body.role == "dropped" and body.why:
+            payload["why"] = body.why
         if body.role == "assistant" and body.timing:
             payload["timing"] = body.timing
         desk.write(common.store, body.role, payload)

@@ -17,7 +17,8 @@
  * - News from the sessions (events) arrives through `inject`. It is a signal and a card, never words to play: about
  *   the errand being talked about it calls for a reply (a question, result or failure cuts in on the desk's own
  *   acknowledgement at its next pause; where a working errand is, only after a silence); about any other errand it
- *   is a card on the screen. An event is marked told once the reply that told it was heard to its end.
+ *   is a card on the screen, and its question, result or failure is told at the next quiet moment, the desk turning
+ *   to that errand (`tellElsewhere`). An event is marked told once the reply that told it was heard to its end.
  * - Opening is silent. What the user has not heard comes with the session (`unheard`) and is emitted as "news" for
  *   the screen to show as cards. The user opening a card (`answer`) is the signal for what to talk about.
  * - A tool the desk calls goes to `POST /api/voice/desk/tool`; its result goes back into the session at once.
@@ -147,6 +148,7 @@ const BARGE_IN_MS = 600;
 const BARGE_LOOKBACK_MS = 300;
 const BARGE_FALLBACK_MS = 1000;
 const SOFT = 0.004; // RMS: a soft voice (a third of QUIET)
+const BLIP_WORDS = 2; // sound over the desk that ended early is let go only if it was this few words ("yeah", "mm-hm")
 const SOFT_RECENT_MS = 300;
 // News that beats what the desk is saying waits for the end of its sentence (a pause at least SENTENCE_PAUSE
 // long), for at most NEWS_WAIT_MS, so the desk is never cut off mid-word; its next reply then has the news.
@@ -155,6 +157,12 @@ const NEWS_WAIT_MS = 3000;
 // Where a working errand is gets a word only after this long with nobody speaking: it fills a silence, it does not
 // narrate. Whatever it is doing is in the state for when the user asks.
 const PROGRESS_QUIET_MS = 8000;
+// A question, result or failure of an errand other than the one being talked about is told too, once nothing else is
+// going on (no reply wanted, made or said, no tool running, the user not speaking) and the line has been quiet this
+// long: shortly for an errand talked about on this line, longer for any other, so it does not talk over a thought.
+// The desk then turns to that errand, as if the user had opened its card. Its card stays until it is heard.
+const TOUCHED_QUIET_MS = 1500;
+const ELSEWHERE_QUIET_MS = 5000;
 // The dialogue kept in the conversation beside the state: the last few lines, and none older than this.
 const LINES = 8;
 const LINES_MS = 5 * 60_000;
@@ -496,6 +504,7 @@ export class Desk extends EventTarget {
   // A chain: the replies and tool calls that follow one thing the user said.
   private toolItems: string[] = []; // its calls and their results in the conversation, taken out when it ends
   private rounds = 0; // tool calls made in it
+  private routed = false; // one of them handed the user's words over: what follows in the chain is words, not calls
   private calls = 0; // tools running now
   private acked = false; // the user has heard a word of it ("Checking.")
   private holding = false; // the reply in flight follows a tool: its sound waits for its end (it may only call again)
@@ -519,11 +528,17 @@ export class Desk extends EventTarget {
   private lastSound = 0; // when the microphone last heard anything above SOFT
   private blip = false; // the sound over the desk stopped before that: not a turn
   private overDesk = false; // the sound being heard began while the desk was speaking
-  private ignored = new Set<string>(); // those turns' items: no reply, not logged
+  private ignored = new Set<string>(); // those sounds' items: a turn only if their words say so (BLIP_WORDS)
   private newsWait = 0; // the timer that stops the desk at its next pause for news
   private saying = "";
   private sayingItem = "";
   private about = ""; // the errand being talked about (the user opened it, or the desk last routed to it)
+  private touched = new Set<string>(); // the errands talked about on this line (`about` at some point)
+  private elsewhere = new Map<string, number>(); // errands other than `about` with news to tell: since when
+  private elsewhereWait = 0; // the timer that looks for a moment to tell it (`tellElsewhere`)
+  // The reply being asked for tells the news of an errand the desk turned to for it: that errand's title, and the
+  // errand talked about before (turned back to if the news turns out told already).
+  private switched: { title: string; before: string; opened: boolean } | null = null;
   private opened = false; // ...because the user opened its card,
   private openedAt = 0; // then
   private talkedAt = 0; // when the user last spoke or typed
@@ -841,6 +856,11 @@ export class Desk extends EventTarget {
     return ms;
   }
 
+  /** Sound the desk took for no turn, into penrose's log: there to find words that went missing. */
+  private dropped(text: string, why: "short" | "echo") {
+    if (text) void api("/voice/desk/log", "POST", { role: "dropped", text, why }).catch(() => {});
+  }
+
   /** The user has talked over the desk for long enough: it stops where they heard it end. */
   private bargeIn() {
     window.clearTimeout(this.barge);
@@ -896,6 +916,7 @@ export class Desk extends EventTarget {
   private endChain() {
     for (const id of this.toolItems.splice(0)) this.remove(id);
     this.rounds = 0;
+    this.routed = false;
     this.acked = false;
   }
 
@@ -954,10 +975,33 @@ export class Desk extends EventTarget {
     this.reading = false;
     if (!now || !this.connected || this.active || this.userSpeaking) {
       for (const why of wants) this.wants.add(why);
+      if (this.switched) {
+        // The turn to another errand's news waits for the next quiet moment: the user comes first.
+        this.elsewhere.set(this.about, Date.now());
+        this.about = this.switched.before;
+        this.opened = this.switched.opened;
+        this.switched = null;
+        if (wants.size === 1) this.wants.delete("news"); // it was asked for the switch alone
+        this.tellElsewhere();
+      }
       return;
     }
-    if (!this.about) this.about = now.about;
+    if (!this.about && now.about) this.focusOn(now.about);
     this.due = now.about === this.about ? now.due : [];
+    const switched = this.switched;
+    this.switched = null;
+    if (switched) {
+      if (this.due.length) {
+        const chat = this.about;
+        this.about = switched.before;
+        this.focusOn(chat);
+        this.emit("focus", { chatId: chat, title: switched.title } as Focus);
+      } else {
+        // Told already, or the user put its card away: back to what was being talked about, saying nothing.
+        this.about = switched.before;
+        this.opened = switched.opened;
+      }
+    }
     // News that is told already (the reply before this one had it in its state), or that the user dismissed.
     if (!this.due.length) wants.delete("news");
     // The greeting on picking up is the last of these: said only when nothing else calls for a reply (the user
@@ -969,7 +1013,10 @@ export class Desk extends EventTarget {
     this.prune();
     this.remove(this.stateItem);
     this.stateItem = `state_${++this.seq}`;
-    const text = `${now.text}\n\nWhy you speak now: ${this.reason(why)}`;
+    const aside = why === "news" && switched
+      ? " It is not the errand the user was last talking about: say first which errand it is, in a few words."
+      : "";
+    const text = `${now.text}\n\nWhy you speak now: ${this.reason(why)}${aside}`;
     this.post({
       type: "conversation.item.create",
       item: { id: this.stateItem, type: "message", role: "system", content: [{ type: "input_text", text }] },
@@ -996,7 +1043,10 @@ export class Desk extends EventTarget {
     this.held = [];
     this.active = true;
     // A chain that keeps calling tools gets one last word, without them.
-    this.post(this.rounds >= ROUNDS ? { type: "response.create", response: { tool_choice: "none" } } : { type: "response.create" });
+    // After the user's words have been handed over the desk only speaks: asked to, it used to hand them over again
+    // (one fragment reached an errand three times).
+    const words = this.rounds >= ROUNDS || this.routed;
+    this.post(words ? { type: "response.create", response: { tool_choice: "none" } } : { type: "response.create" });
   }
 
   /** The sound of a reply that was held back (it followed a tool, and did not call another): heard now. */
@@ -1059,16 +1109,15 @@ export class Desk extends EventTarget {
         break;
       case "input_audio_buffer.committed":
         if (this.blip) {
-          // Let go: out of the conversation, so the desk never answers it later either.
+          // Sound over the desk's voice that ended early: a "yeah", or the start of a sentence the microphone
+          // caught faintly. Its words decide which (`transcription.completed`); until they come it is not a turn.
           this.blip = false;
-          if (event.item_id) {
-            this.ignored.add(event.item_id);
-            this.post({ type: "conversation.item.delete", item_id: event.item_id });
-          }
+          if (event.item_id) this.ignored.add(event.item_id);
         } else {
           // The user's words begin a new chain: what follows them is heard at once.
           this.wants.add("user");
           this.rounds = 0;
+          this.routed = false;
           this.acked = false;
           this.timing.turn = Date.now();
           const turn = this.timing.turn;
@@ -1090,12 +1139,34 @@ export class Desk extends EventTarget {
       case "conversation.item.input_audio_transcription.completed": {
         const text = (event.transcript || "").trim();
         if (event.item_id) this.pendingTranscripts.delete(event.item_id);
-        if (event.item_id && this.ignored.delete(event.item_id)) break;
+        let late = false;
+        if (event.item_id && this.ignored.delete(event.item_id)) {
+          const echo = this.isEcho(text);
+          if (echo || text.split(" ").filter(Boolean).length <= BLIP_WORDS) {
+            // Let go: out of the conversation, so the desk never answers it later either.
+            this.remove(event.item_id);
+            this.dropped(text, echo ? "echo" : "short");
+            break;
+          }
+          // More than a "yeah": the user was talking to the desk. It is their turn after all (it used to be thrown
+          // away, and a sentence begun over the greeting lost its first half).
+          this.interrupt("user", "voice");
+          this.line(event.item_id);
+          late = !(this.active && this.why.has("user")) && !this.wants.has("user");
+          if (late) {
+            this.wants.add("user");
+            this.rounds = 0;
+            this.routed = false;
+            this.acked = false;
+            this.timing.turn = Date.now();
+          }
+        }
         if (event.item_id && this.echoes.delete(event.item_id) && this.isEcho(text)) {
           // A turn that began over the desk's voice and is the desk's own words: the microphone heard the
           // loudspeaker. It is nobody's words: out of the conversation, not logged, and not a reason for what the
           // desk says next. A reply to it that nobody has heard yet is dropped.
           this.remove(event.item_id);
+          this.dropped(text, "echo");
           this.stopped = null;
           if (this.active && !this.superseded && !this.player.playing && this.why.size === 1 && this.why.has("user")) {
             this.superseded = true;
@@ -1110,10 +1181,12 @@ export class Desk extends EventTarget {
           void logging.finally(() => this.logging.splice(this.logging.indexOf(logging), 1));
           this.emit("heard", text);
         }
+        if (late) this.drain();
         break;
       }
       case "conversation.item.input_audio_transcription.failed":
         if (event.item_id) this.pendingTranscripts.delete(event.item_id);
+        if (event.item_id && this.ignored.delete(event.item_id)) this.remove(event.item_id);
         break;
       case "response.created":
         this.active = true;
@@ -1269,8 +1342,7 @@ export class Desk extends EventTarget {
       output = done.output;
       failed = !!done.result.error;
       if (done.focus) {
-        if (done.focus.chat_id !== this.about) this.fresh.clear();
-        this.about = done.focus.chat_id;
+        this.focusOn(done.focus.chat_id);
         this.opened = false;
         this.emit("focus", { chatId: done.focus.chat_id, title: done.focus.title } as Focus);
       }
@@ -1285,6 +1357,7 @@ export class Desk extends EventTarget {
     if (item.id) this.toolItems.push(item.id);
     this.toolItems.push(result);
     this.rounds++;
+    if (!failed && ROUTING.has(item.name || "")) this.routed = true;
     this.calls--;
     this.emit("tooled");
     if (failed || !spoke || !ROUTING.has(item.name || "")) {
@@ -1297,7 +1370,8 @@ export class Desk extends EventTarget {
   /** News from the sessions. It is never words to play: it says the state moved. About the errand being talked
    *  about, a question, result or failure calls for a reply (and cuts in on the desk's own acknowledgement at its
    *  next pause, never on the telling of other news); where a working errand is calls for one only when nobody has
-   *  said anything for a while. About any other errand it is a card on the screen, and the desk says nothing. */
+   *  said anything for a while. About any other errand it is a card on the screen, and a question, result or failure
+   *  is told at the next quiet moment (`tellElsewhere`). */
   inject(events: DeskEvent[]) {
     let news = false;
     let progress = false;
@@ -1307,7 +1381,11 @@ export class Desk extends EventTarget {
       if (event.id <= this.cursor) continue;
       this.cursor = event.id;
       if (event.chat_id !== this.about) {
-        if (event.kind !== "progress") others.push(event);
+        if (event.kind !== "progress") {
+          others.push(event);
+          this.fresh.set(event.id, event);
+          if (!this.elsewhere.has(event.chat_id)) this.elsewhere.set(event.chat_id, Date.now());
+        }
       } else if (event.kind === "progress") progress = true;
       else {
         news = true;
@@ -1326,6 +1404,44 @@ export class Desk extends EventTarget {
       if (quiet && Date.now() - Math.max(this.quietSince, this.talkedAt) > PROGRESS_QUIET_MS) this.wants.add("progress");
     }
     this.drain();
+    this.tellElsewhere();
+  }
+
+  /** News of an errand other than the one being talked about (`elsewhere`): at the first quiet moment (see
+   *  TOUCHED_QUIET_MS), the desk turns to that errand and tells it. Until then it looks again every half second. */
+  private tellElsewhere() {
+    for (const chat of this.elsewhere.keys()) if (chat === this.about) this.elsewhere.delete(chat);
+    if (!this.elsewhere.size || !this.connected) {
+      window.clearInterval(this.elsewhereWait);
+      this.elsewhereWait = 0;
+      return;
+    }
+    if (!this.elsewhereWait) this.elsewhereWait = window.setInterval(() => this.tellElsewhere(), 500);
+    const busy = this.active || this.reading || this.userSpeaking || this.player.playing || this.calls || this.rounds || this.wants.size;
+    if (busy) return;
+    const quiet = Date.now() - Math.max(this.quietSince, this.talkedAt);
+    // Errands talked about on this line first, then the oldest news.
+    const ready = [...this.elsewhere]
+      .filter(([chat]) => quiet >= (this.touched.has(chat) ? TOUCHED_QUIET_MS : ELSEWHERE_QUIET_MS))
+      .sort(([a, at], [b, bt]) => Number(this.touched.has(b)) - Number(this.touched.has(a)) || at - bt);
+    if (!ready.length) return;
+    const [chat] = ready[0];
+    this.elsewhere.delete(chat);
+    const title = [...this.fresh.values()].reverse().find((e) => e.chat_id === chat)?.title || "";
+    this.switched = { title, before: this.about, opened: this.opened };
+    this.about = chat; // `focusOn` once the news is known to be untold (`reply`)
+    this.opened = false;
+    this.wants.add("news");
+    this.drain();
+  }
+
+  /** The errand being talked about is now `chat`: its news not yet told stays known; the one before's goes (it
+   *  comes back as cards). */
+  private focusOn(chat: string) {
+    if (chat !== this.about) for (const [id, e] of this.fresh) if (e.chat_id === this.about) this.fresh.delete(id);
+    this.about = chat;
+    this.touched.add(chat);
+    this.elsewhere.delete(chat);
   }
 
   /** The call the user placed has been answered (useDesk.ts `answered`): the desk says hello, as a person picking
@@ -1340,8 +1456,7 @@ export class Desk extends EventTarget {
   /** The user opened a session's card (or answered its notification): that session is now the one being talked
    *  about, and the desk tells what it has. */
   answer(focus: Focus & { session: string }, events: DeskEvent[]) {
-    if (focus.chatId !== this.about) this.fresh.clear();
-    this.about = focus.chatId;
+    this.focusOn(focus.chatId);
     this.opened = true;
     this.openedAt = Date.now();
     this.talkedAt = Date.now();
@@ -1477,6 +1592,10 @@ export class Desk extends EventTarget {
     this.barge = 0;
     window.clearInterval(this.newsWait);
     this.newsWait = 0;
+    window.clearInterval(this.elsewhereWait);
+    this.elsewhereWait = 0;
+    this.elsewhere.clear();
+    this.touched.clear();
     this.turnStart = 0;
     this.pendingTranscripts.clear();
     this.player.use(null); // before its context closes with the microphone
