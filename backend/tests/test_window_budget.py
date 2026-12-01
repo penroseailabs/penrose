@@ -161,6 +161,7 @@ async def test_the_desktop_app_is_asked_and_the_phone_waited_for(phone, monkeypa
     from app.gateway import watch
 
     monkeypatch.undo()  # the real _restart
+    monkeypatch.setattr(budget.settings, "phone_windows_soft", 350)
     monkeypatch.setattr(budget, "last", {})
     monkeypatch.setattr(budget, "no_use", set())
     monkeypatch.setattr(watch, "states", {slot: {"state": watch.READY, "detail": "", "since": 1.0}})
