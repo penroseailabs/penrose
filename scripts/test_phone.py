@@ -85,7 +85,10 @@ def start(data: Path, window: bool, memory: int, grpc: int | None = None):
     logs.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "ANDROID_HOME": str(sdk), "ANDROID_SDK_ROOT": str(sdk), "ANDROID_AVD_HOME": str(golden_home)}
     args = [str(tool(sdk, "emulator", "emulator")), "-avd", GOLDEN, "-port", str(port), "-read-only", "-no-snapshot",
-            "-no-audio", "-no-boot-anim", "-gpu", "host", "-feature", "-Vulkan", "-memory", str(memory),
+            "-no-audio", "-no-boot-anim", "-gpu", "host",
+            # As penrose starts its own phone (desktop/src/main.js has why): Vulkan on Windows, OpenGL ES elsewhere.
+            *(["-feature", "GuestAngle", "-systemui-renderer", "skiavk"] if WINDOWS else ["-feature", "-Vulkan"]),
+            "-memory", str(memory),
             # After an emulator crash the next start asks whether to send the crash report, in a window nobody sees,
             # and waits for the answer before it boots (the reports are shared by every emulator on this computer).
             "-crash-report-mode", "never"]

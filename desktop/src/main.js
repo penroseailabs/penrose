@@ -528,9 +528,20 @@ async function startEmulator() {
   // Audio: the phone has its sound device (calls need it: the gateway hears it over gRPC and relay-bridge feeds
   // penrose's voice in as the mic), but `-audio none` connects it to nothing on this computer: no sound plays
   // here and the computer's microphone is never opened.
-  // No Vulkan inside the phone: the emulator will not save a snapshot while an app (Chrome, any WebView) holds a
-  // Vulkan context ("Not saving state ... UNSUPPORTED_VK_APP"), deletes the old one, and the next start is a cold
-  // boot (25-30 s instead of about 2 s). Without it apps draw with OpenGL ES, on the host GPU all the same.
+  // No Vulkan inside the phone, except on Windows: the emulator will not save a snapshot while an app (Chrome, any
+  // WebView) holds a Vulkan context ("Not saving state ... UNSUPPORTED_VK_APP"), deletes the old one, and the next
+  // start is a cold boot (25-30 s instead of about 2 s). Without it apps draw with OpenGL ES, on the host GPU all
+  // the same.
+  // Windows draws through Vulkan all the same and gives quick boot up (a trial since 2026-11-30). Drawn with OpenGL
+  // ES, every app process costs the computer's OpenGL driver hidden windows that only a new emulator process gives
+  // back (OWN_DESKTOP above): 80 app starts and kills took an emulator from 135 windows to 1,175 with a 17.8 s
+  // freeze on the way, and an idle phone was restarted for it every few hours. With Android's own OpenGL ES on
+  // Vulkan (GuestAngle) and its interface drawn with Vulkan (skiavk) the same 80 went from 54 to 62. A snapshot
+  // saved on this path (-feature VulkanSnapshots) does not load: the phone stays offline. So none is saved or
+  // loaded, and every start is a cold boot.
+  const graphics = process.platform === "win32"
+    ? ["-feature", "GuestAngle", "-systemui-renderer", "skiavk", "-no-snapshot"]
+    : ["-feature", "-Vulkan"];
   const display = process.platform === "win32" ? "-qt-hide-window" : "-no-window";
   const { memory, cores } = phoneSize();
   // Crash reports are never sent and never asked about. After an emulator crash the next start otherwise asks
@@ -540,7 +551,7 @@ async function startEmulator() {
   // freeze or a crash can be matched with what the phone and this computer were doing; the date is in the line
   // written at each start, below.
   const args = ["-avd", androidStatus.avd, "-port", port, display, "-audio", "none", "-no-boot-anim", "-gpu", "host",
-    "-feature", "-Vulkan", "-memory", String(memory), "-cores", String(cores), "-dns-server", "1.1.1.1",
+    ...graphics, "-memory", String(memory), "-cores", String(cores), "-dns-server", "1.1.1.1",
     "-grpc", String(Number(port) + 3000), "-grpc-use-token", "-crash-report-mode", "never", "-log-detailed",
     ...FAST_CLOCK_ARGS];
   const startLine = `\n--- ${new Date().toISOString()} emulator ---\n`;

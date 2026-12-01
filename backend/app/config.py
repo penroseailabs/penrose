@@ -100,7 +100,11 @@ class Settings(BaseSettings):
     # holds it. 350 is a driver pool of 256 in use: the doublings still to come before the second count cost under
     # 3 s and then 41 s of a phone that does not draw. 1,100 is a pool of 1,024: the doubling after that costs
     # minutes, and Android with it, which is worse for a running task than losing its open app. 0: never read.
-    phone_windows_soft: int = Field(default=350, ge=0)
+    # The first count was 350 (a pool of 256 in use) until 2026-11-29: with emulator 37.3.10 a phone that has just
+    # booted and does nothing settles at about 480 within three minutes, so an idle phone was restarted every ten
+    # minutes for ever, also under a task that was waiting for the user's answer. 900 is clear of that resting
+    # count and still under the second.
+    phone_windows_soft: int = Field(default=900, ge=0)
     phone_windows_hard: int = Field(default=1100, ge=0)
     # Decodes the phone's H.264 screen recording into frames for the live view.
     ffmpeg_path: str = "ffmpeg"
