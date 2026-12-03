@@ -532,6 +532,10 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 .you-file-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .you-file-text b { font-size: var(--fs-3); font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
 .you-file-text small { font-size: var(--fs-1); color: var(--ink-3); overflow-wrap: anywhere; }
+/* a file penrose wrote, on a card of its own: a tap saves it (Attachments.tsx WrittenFile) */
+.made-file { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; max-width: min(100%, 420px); padding: 10px 14px; border: 0; border-radius: var(--r-4); box-shadow: var(--e1); color: var(--ink-2); font: inherit; text-align: left; cursor: pointer; }
+.made-file-get { flex: none; margin-left: 4px; color: var(--ink-3); }
+.made-file:hover .made-file-get { color: var(--ink); }
 /* a call penrose made, once it is over: who and how long, the recording to play, what was said (CallCard.tsx) */
 .call { align-self: flex-start; width: min(100%, 420px); border-radius: var(--r-4); padding: 11px 14px 12px; box-shadow: var(--e1); display: flex; flex-direction: column; gap: 9px; }
 .call-head { display: flex; align-items: center; gap: 7px; font-size: var(--fs-2); color: var(--ink-2); }

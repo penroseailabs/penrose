@@ -91,7 +91,9 @@ TOOLS = [
                         ("message", "what the user wants instead, in their words"))},
     {"type": "function", "name": "read_reply", "description": "The session's latest reply in full, to read to the user.",
      "parameters": _arg(True, SESSION)},
-    {"type": "function", "name": "find_errand", "description": "Find earlier sessions by what they were about.",
+    {"type": "function", "name": "find_errand",
+     "description": "Find earlier sessions that the state does not list, by what they were about. It only finds: "
+                    "it checks nothing and answers nothing. Never for a session the state lists.",
      "parameters": _arg(False, "", ("query", "a few words of what the user means"))},
 ]
 
@@ -457,6 +459,10 @@ def repeated(store, name, text):
 
 
 ACTS = ("start_errand", "pass_on", "stop_errand", "resume_errand", "rewind_errand")  # what only the user's words may do
+# A search is not a check: after one, the desk read an errand's old result out as the answer to words that said it
+# had changed.
+FOUND = ("Found, nothing more: nothing was checked or done. Hand the user's words to the one they mean with pass_on, "
+         "or start_errand if none is it.")
 NOT_THEIRS = ("Not done: no words of the user's ask for this. You are telling news from your own work; an event is "
               "never something to pass on or act on. Tell the user the news, then act only on what they say.")
 
@@ -472,7 +478,10 @@ async def perform(store, name, arguments, provider="deepseek", models=None, for_
         args = json.loads(arguments or "{}")
         if not isinstance(args, dict):
             raise ToolError("Bad arguments.")
-        return await _perform(store, name, args, provider, models)
+        result = await _perform(store, name, args, provider, models)
+        if for_user is False and RENAMED.get(name, name) == "find_errand":
+            result.pop("note", None)  # no words of the user's to hand over
+        return result
     except ToolError as exc:
         return {"error": str(exc)}
     except json.JSONDecodeError:
@@ -499,7 +508,7 @@ async def _perform(store, name, args, provider, models):
             {"session": f"s:{short(c['chat_id'])}", "title": c["title"], "date": c["date"],
              "matches": [m["excerpt"][:160] for m in c["matches"][:3]]}
             for c in found
-        ]}
+        ], "note": FOUND}
     if name not in ("pass_on", "stop_errand", "resume_errand", "rewind_errand", "read_reply"):
         raise ToolError(f"No tool called {name}.")
     chat_id = _need(store, args)

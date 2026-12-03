@@ -57,13 +57,18 @@ export type TimelineItem =
 
 /** The source of the message that shows a finished call (backend/app/runtime/call.py): drawn as a card. */
 export const CALL = "Call";
+/** The source of the message that carries a file penrose wrote (backend/app/attachments.py WRITTEN_SOURCE): drawn as
+ *  a card that saves it. */
+export const FILE = "File";
+/** Messages drawn as a card of their own: not a reply, so they take no reasoning into a fold. */
+const CARDS = [CALL, FILE];
 
 const NO_NOTES: string[] = [];
 const NO_TURNS: Thought[] = [];
 
 const isPublic = (message: Message) =>
   message.role === "user" || message.role === "notification" || !message.source ||
-  PUBLIC_STAGES.includes(message.source) || message.source === CALL;
+  PUBLIC_STAGES.includes(message.source) || CARDS.includes(message.source);
 
 export function stepsOf(run: Run): ActivityStep[] {
   const steps: ActivityStep[] = [];
@@ -121,7 +126,7 @@ export function conversation(
   }
   const saved = new Map(messages.filter(isPublic).map((message) => [message.id, message]));
   for (const event of events)
-    if (event.kind === "agent_message" || event.kind === "call_recorded") {
+    if (event.kind === "agent_message" || event.kind === "call_recorded" || event.kind === "file_written") {
       const message = event.payload.message as Message;
       if (!saved.has(message.id)) saved.set(message.id, message);
     }
@@ -185,7 +190,8 @@ function gatherThoughts(items: TimelineItem[]): TimelineItem[] {
       row = [...row, ...item.turns];
       continue;
     }
-    const reply = item.type === "message" && !["user", "notification"].includes(item.message.role) && item.message.source !== CALL;
+    const reply = item.type === "message" && !["user", "notification"].includes(item.message.role) &&
+      !CARDS.includes(item.message.source || "");
     if (row.length && reply) {
       out.push({ ...item, earlier: row });
       row = [];

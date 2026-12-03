@@ -455,25 +455,6 @@ async def test_a_sign_in_handed_to_the_user_parks_the_step_and_their_note_reache
     assert len(model.of("Orchestrator")) == 2
 
 
-async def test_the_last_orchestrator_turn_must_ask_or_finish(store, monkeypatch):
-    monkeypatch.setattr(settings, "max_orchestrator_turns", 2)
-    state = make_state(store)
-    seen = []
-
-    def orchestrator(context, n):
-        seen.append(context)
-        if n == 0:
-            return orch(set_plan(LOGIN), run_step("login"))
-        if n == 1:
-            return orch(run_step("login"))
-        return orch(finish("Out of turns."))
-
-    model = Script(Orchestrator=orchestrator, Subagent=lambda c, n: phone(report("failed", "Blocked.")))
-    await runner_for(store, model).run(state)
-    assert seen[1]["must_conclude"] is True and "last turn" in seen[2]["rejected_decision"]
-    assert state["status"] == "completed"
-
-
 async def test_set_plan_keeps_done_steps_and_replaces_the_rest(store):
     from app.tools.orchestrator import SetPlan
 
@@ -516,7 +497,7 @@ async def test_stop_marks_the_working_step_stopped_and_unconfirmed_actions_uncer
     assert state["nodes"]["login"]["status"] == "stopped"
 
 
-async def test_a_question_step_gets_the_short_time_budget_and_every_brief_says_where_the_phone_is(store):
+async def test_no_step_is_shown_a_budget_and_every_brief_says_where_the_phone_is(store):
     state = make_state(store, request="pharmacy near me", route=None)
     devices = FakeDevices()
     devices.fix = {"lat": 53.443, "lng": -2.2746, "accuracy": 10}
@@ -533,8 +514,7 @@ async def test_a_question_step_gets_the_short_time_budget_and_every_brief_says_w
     def subagent(text, n):
         brief = sections(text)
         assert brief["phone_location"].startswith("GPS at lat 53.4430, lng -2.2746 (the user's computer's position")
-        budget = "1. Clock: T+00:00 of 04:00." if n == 0 else "1. Clock: T+00:00 of 30:00."
-        assert brief["Turn"] == budget, brief["Turn"]
+        assert brief["Turn"] == "1. Clock: T+00:00.", brief["Turn"]  # a question step and an action step alike
         assert ("kind: question" in brief["step"]) is (n == 0)
         return phone(report(summary="ok"))
 
@@ -564,34 +544,31 @@ async def test_without_a_fix_the_brief_says_so_and_nothing_is_asked_of_the_gatew
     assert briefs == ["not set on this phone (no fix was given). Apps may show no position; ask nothing and move nothing."] * 2
 
 
-async def test_a_task_that_used_its_phone_time_must_conclude_until_the_user_writes_again(store, monkeypatch):
-    monkeypatch.setattr(settings, "task_phone_minutes", 1e-9)
+async def test_a_session_that_reaches_its_turn_limit_hands_back_and_the_step_goes_on_without_using_an_attempt(store, monkeypatch):
+    monkeypatch.setattr(settings, "subagent_max_turns", 1)
+    monkeypatch.setattr(settings, "max_step_attempts", 1)
     state = make_state(store, request="find things", route=None)
     seen = []
 
     def orchestrator(context, n):
         seen.append(context)
+        assert "phone_time" not in context and context["must_conclude"] is False  # no budget of time or turns
         if n == 0:
-            assert context["must_conclude"] is False and context["phone_time"]["used_minutes"] == 0
-            return orch(set_plan(step_spec("s1", "Look", kind="question"), step_spec("s2", "Look more", kind="question")), run_step("s1"))
-        if n == 1:
-            assert context["must_conclude"] is True and context["phone_time"]["budget_minutes"] == 1e-9
-            assert context["phone_time"]["left_minutes"] == 0  # never below zero once the budget is used up
-            return orch(run_step("s2"))  # rejected: the task must conclude
-        if n == 2:
-            return orch(ask_user("Shall I go on?"))
-        if n == 3:  # the user answered: a fresh budget
-            assert context["must_conclude"] is False and context["phone_time"]["used_minutes"] == 0
-            return orch(run_step("s2"))
+            return orch(set_plan(step_spec("s1", "Look", kind="question")), run_step("s1"))
+        if n < 4:  # the look-ins: it is getting somewhere, so it goes on, past the attempt limit
+            assert context["latest"]["report"]["handover"]["cause"] == "on_track"
+            return orch(run_step("s1", note="continue"))
         return orch(finish("done"))
 
-    runner = runner_for(store, Script(Orchestrator=orchestrator, Subagent=lambda text, n: phone(report())))
+    def subagent(text, n):
+        if sections(text)["Turn"].startswith("handover"):
+            return phone(handover("Read one more page"))
+        return phone(report()) if n == 6 else phone(log("reading"), click(1))
+
+    runner = runner_for(store, Script(Orchestrator=orchestrator, Subagent=subagent), FakePhone(lambda done: screen_of(f"Screen {done}")))
     await runner.run(state)
-    assert state["status"] == "waiting_user" and "rejected_decision" in seen[2]
-    assert "last turn" in seen[2]["rejected_decision"] and state.get("phone_seconds", 0) > 0
-    state["inbox"] = ["yes"]
-    await runner.run(state)
-    assert state["status"] == "completed" and [s["status"] for s in state["plan"]] == ["done", "done"]
+    assert state["status"] == "completed" and state["plan"][0]["status"] == "done" and len(seen) == 5
+    assert all("rejected_decision" not in c for c in seen) and "phone_seconds" not in state
 
 
 # --- notes to itself: what a turn worked out that the plan, the facts and the journal do not show ------------

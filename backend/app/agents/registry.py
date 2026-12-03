@@ -35,6 +35,7 @@ from ..tools.orchestrator import (
     RunStep,
     SetPlan,
     VerifyStep,
+    WriteFile,
     note_lines,
 )
 from ..tools.recall import Recall
@@ -151,7 +152,9 @@ def orchestrator_turn(text, calls):
     none at all) the text is the final message: a finish. A turn that writes a plan is never that, whatever it
     kept beside the plan: a plan is work still to do, so the words are the reply and the runtime starts its
     first step. A file put on the phone is only ever for a step that uses it, so words beside put_on_phone are
-    the reply of a turn that prepares, and the next turn makes the move. Notes to itself (`note`) change none
+    the reply of a turn that prepares, and the next turn makes the move; so are words beside write_file, whose
+    file may be for a step that sends it (a turn that ends the task with a file calls finish). Notes to itself
+    (`note`) change none
     of this: they go first, wherever among the calls the model wrote them. The trace's `summary` is the reply,
     or what was called."""
     notes = [call for call in calls if call.get("tool") == "note"]
@@ -161,7 +164,7 @@ def orchestrator_turn(text, calls):
     names = [call.get("tool") for call in calls]
     last = calls[-1] if calls else {}
     said = " ".join(text.split())
-    prepares = "put_on_phone" in names or "set_plan" in names
+    prepares = "put_on_phone" in names or "set_plan" in names or "write_file" in names
     if said and not prepares and not ENDS.intersection(names):
         return {"summary": "Answering the user", "actions": [*calls, {"tool": "finish", "answer": text}]}
     if last.get("tool") in ("finish", "ask_user"):
@@ -256,8 +259,8 @@ GATE = Agent(
 
 ORCHESTRATOR = Agent(
     "Orchestrator", "orchestrator", "heavy",
-    tools=(SetPlan, RememberFindings, PutOnPhone, NoteToSelf, RunStep, VerifyStep, AskUser, Finish, LookUp, ReadMemory,
-           Youtube),
+    tools=(SetPlan, RememberFindings, WriteFile, PutOnPhone, NoteToSelf, RunStep, VerifyStep, AskUser, Finish, LookUp,
+           ReadMemory, Youtube),
     turn=OrchestratorTurn, max_actions=5,
     voice=orchestrator_voice, spoken=orchestrator_spoken, notes=orchestrator_notes,
     compose=orchestrator_turn, calling=ORCHESTRATOR_CALLING,

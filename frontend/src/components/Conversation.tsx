@@ -1,12 +1,12 @@
 import AnswerOptions from "./AnswerOptions";
 import CallCard from "./CallCard";
-import { MessageFiles } from "./Attachments";
+import { MessageFiles, WrittenFile } from "./Attachments";
 import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Ban, BellRing, ChevronRight, Coins, Eye, KeyRound, ListEnd, LockKeyhole, MessageSquareText, Minus, MoreHorizontal, Pencil, Plus, Search, Smartphone, Sparkles, Trash2, Wrench, X } from "lucide-react";
 import type { ChatUsage, Event, Message, Thought, UsageRequest } from "../api";
 import { COMPANION } from "../companion/flag";
 import { clock, taskStatus } from "../lib/status";
-import { CALL, type ChatSearch, type TimelineItem } from "../lib/timeline";
+import { CALL, FILE, type ChatSearch, type TimelineItem } from "../lib/timeline";
 import type { Workspace } from "../lib/useWorkspace";
 import Composer, { type ComposerHandle } from "./Composer";
 import ContextUse from "./ContextUse";
@@ -351,6 +351,7 @@ function EntryView({ item, asking, canEdit, dropped, unread, busy, onRewind, onO
       </p>
     );
   if (message.source === CALL) return <CallCard message={message} />;
+  if (message.source === FILE) return <WrittenFile message={message} />;
   if (message.role === "user")
     return <YourMessage message={message} canEdit={canEdit} dropped={dropped} unread={unread} busy={busy} onRewind={onRewind} />;
   const turns = item.thinking || item.notes.length

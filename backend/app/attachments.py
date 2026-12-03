@@ -1,5 +1,5 @@
 """Files on a message: photos and documents the user gives penrose to read, files the user puts on the phone, and
-what penrose itself keeps for the chat (`keep`: a call's recording).
+what penrose itself keeps for the chat (`keep`: a call's recording; `write`: a text file it wrote).
 
 An upload (api/uploads.py) is a row here from the first chunk. It is `done` once its bytes are all there and it has
 been looked at (a photo is made a JPEG, a document's text is read out, a phone file is pushed to the phone), and
@@ -38,6 +38,18 @@ PHONE_FOLDER = "/sdcard/Download/penrose"
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif"}
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".yaml", ".yml", ".ini", ".rtf"}
 DOCUMENT_EXTENSIONS = TEXT_EXTENSIONS | {".pdf", ".docx"}
+
+# A text file penrose wrote itself (`write`, the orchestrator's write_file): its purpose, the source of the chat
+# message that shows it (a card that saves it, frontend components/Attachments.tsx), what it may be, and the most
+# one holds.
+WRITTEN = "written"
+WRITTEN_SOURCE = "File"
+WRITTEN_MIMES = {
+    ".html": "text/html", ".htm": "text/html", ".md": "text/markdown", ".txt": "text/plain", ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values", ".json": "application/json", ".xml": "application/xml",
+    ".ics": "text/calendar", ".vcf": "text/vcard",
+}
+WRITTEN_CHARS = 400_000
 
 # What an agent is told once a message puts files on the phone: where the folder is in Files.
 FILES_HINT = (
@@ -131,6 +143,18 @@ def keep(store, chat_id, path, name, mime, kind, purpose, note=""):
             (chat_id, safe_name(name), mime, kind, path.stat().st_size, purpose, str(path), note, time.time()),
         ).lastrowid
     return get(store, row_id)
+
+
+def write(store, chat_id, name, text):
+    """A text file penrose wrote for the chat (the orchestrator's write_file): kept like any file of the chat
+    (`keep`), with its text, which the agents read again when the user wants it changed (`sent_documents`)."""
+    name = safe_name(name)
+    path = folder(chat_id) / WRITTEN / f"{time.time_ns()}-{name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    row = keep(store, chat_id, path, name, WRITTEN_MIMES.get(extension(name), "text/plain"), "document", WRITTEN)
+    update(store, row["id"], {"text": text[:TEXT_CHARS]})
+    return get(store, row["id"])
 
 
 def get(store, attachment_id, chat_id=None):
@@ -266,10 +290,11 @@ def title_of(content, rows):
 
 
 def sent_documents(store, chat_id):
-    """The text of the chat's documents for the agents: newest in full while it fits, the rest by excerpt."""
+    """The text of the chat's documents for the agents: newest in full while it fits, the rest by excerpt. The
+    user's, and the files penrose wrote (`write`), marked `written_by_you`."""
     rows = store.rows(
-        "SELECT id,name,note,text FROM attachments WHERE chat_id=? AND purpose='read' AND kind='document' AND sent=1 "
-        "AND text<>'' ORDER BY id DESC", (chat_id,))
+        "SELECT id,name,note,text,purpose FROM attachments WHERE chat_id=? AND purpose IN ('read','written') "
+        "AND kind='document' AND sent=1 AND text<>'' ORDER BY id DESC", (chat_id,))
     out, budget = [], CONTEXT_CHARS
     for row in rows:
         text = row["text"]
@@ -277,6 +302,7 @@ def sent_documents(store, chat_id):
             text = text[: max(EXCERPT_CHARS, budget)]
         budget = max(0, budget - len(text))
         out.append({"ref": f"file:{row['id']}", "name": row["name"], "text": text,
+                    **({"written_by_you": True} if row["purpose"] == WRITTEN else {}),
                     **({"cut": True} if len(text) < len(row["text"]) else {})})
     return out[::-1]
 

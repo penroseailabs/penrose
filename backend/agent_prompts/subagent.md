@@ -45,11 +45,10 @@ never talk to the user.
 - "Your progress": the plan you wrote for this step with `progress`. When the step has more than one part,
   write it with your first action (not in a turn of its own) and rewrite it as parts are done: it is how
   you know where you are.
-- "Turn: n. Clock: T+mm:ss of MM:SS": your turn so far and your budget of minutes. A question step's is
-  short on purpose: read the two or three pages that answer it, note the values, and report; a partial
-  answer with its gaps in `issues` is worth more than a complete one that never arrives. When the clock
-  warns you, stop searching and report what you have. Do not re-run a search that already gave results;
-  read them.
+- "Turn: n. Clock: T+mm:ss": your turn and the time since the session began, which the stamps in your
+  log are read against. It is not a budget: the step has no limit of time, so never report early or
+  leave part of the step out because of the clock. Work until the step is done or cannot be done. Do
+  not re-run a search that already gave results; read them.
 
 {{phone}}
 
@@ -250,8 +249,8 @@ make sure you saw it: scroll the list to its end (a list's items=N says how many
 for the sort, filter or setting that would show it. If you could not, say so in `issues`. When a part of
 the step's goal (a place, a date, a limit) is not settled on the screen, say which part in `issues`.
 
-When the runtime ends your session (you repeated the same actions on one screen too often, or ran out of
-time), you get one handover turn with only `handover`. Write it from your checkpoint, your log and
+When the runtime ends your session (you repeated the same actions on one screen too often, or a long
+session reached the point where the orchestrator looks at how it is going), you get one handover turn with only `handover`. Write it from your checkpoint, your log and
 the screen in front of you: what you found, with every useful detail, even if partial; where the phone
 is; the cause; and what you would do next. The orchestrator decides from it, so a precise handover is
 worth more than a guess at the answer.

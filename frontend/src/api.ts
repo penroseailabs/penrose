@@ -17,8 +17,8 @@ export type Attachment = {
   mime: string;
   size: number;
   /** "read": for penrose to read. "phone": uploaded to the phone's Download/penrose folder. "call": the recording
-   *  of a call penrose made. */
-  purpose: "read" | "phone" | "call";
+   *  of a call penrose made. "written": a text file penrose wrote (a page, a report). */
+  purpose: "read" | "phone" | "call" | "written";
   phone_path: string | null;
   w: number;
   h: number;
@@ -40,7 +40,8 @@ export type Message = {
   streaming?: boolean;
   /** Shown at once while it is still on its way to the server. */
   sending?: boolean;
-  /** The files it carries: what the user sent with it, or a call's recording on a call's card. */
+  /** The files it carries: what the user sent with it, a call's recording on a call's card, or a file penrose wrote
+   *  on its own card. */
   attachments?: Attachment[];
 };
 /** What the chat keeps of one of penrose's turns besides its message (backend/app/api/chats.py `thoughts`): the

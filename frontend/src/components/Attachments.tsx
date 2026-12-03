@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { File, FileText, Smartphone, RotateCw, X } from "lucide-react";
-import type { Attachment } from "../api";
+import { Download, File, FileText, Smartphone, RotateCw, X } from "lucide-react";
+import type { Attachment, Message } from "../api";
 import { formatSize, type Purpose } from "../lib/uploads";
 import { usePicture } from "./Rich";
 
@@ -118,6 +118,50 @@ function FileChip({ file }: { file: Attachment }) {
         </small>
       </span>
     </span>
+  );
+}
+
+/** A file penrose wrote (the orchestrator's write_file: a page, a report), on a card of its own. A tap saves it, and
+ *  the user opens it from there: an .html page in their browser. Its text comes as JSON (api/uploads.py `text`), so
+ *  it arrives the same on the computer and over the phone app's tunnel; the browser then saves it as a file. Where
+ *  it goes is the browser's to say (its downloads, or a dialog that asks, as in the desktop app), so the card never
+ *  claims it was saved. */
+export function WrittenFile({ message }: { message: Message }) {
+  const file = message.attachments?.[0];
+  const [state, setState] = useState<"idle" | "saving" | "failed">("idle");
+  if (!file) return null;
+  const save = async () => {
+    if (state === "saving") return;
+    setState("saving");
+    try {
+      const r = await fetch(`/api/uploads/${file.id}/text`);
+      if (!r.ok) throw new Error(String(r.status));
+      const { text } = (await r.json()) as { text: string };
+      const url = URL.createObjectURL(new Blob([text], { type: `${file.mime || "text/plain"};charset=utf-8` }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setState("idle");
+    } catch {
+      setState("failed");
+    }
+  };
+  const hint = { idle: "Tap to save", saving: "Getting it…", failed: "Could not get it. Tap to try again" }[state];
+  return (
+    <button type="button" className="made-file surface appear" onClick={save} aria-label={`Save ${file.name}`}>
+      <FileText size={18} aria-hidden="true" />
+      <span className="you-file-text">
+        <b>{file.name}</b>
+        <small>
+          {formatSize(file.size)} · {hint}
+        </small>
+      </span>
+      <Download size={15} aria-hidden="true" className="made-file-get" />
+    </button>
   );
 }
 

@@ -340,7 +340,8 @@ class Runner:
             **about_user(self.store),
             "google_account": self.store.google_account(),
             **self.store.conversation_context(state["chat_id"]),
-            # What the user attached to their messages: the text of the documents, and the files on the phone.
+            # What the user attached to their messages and what penrose wrote (write_file): the text of the documents,
+            # and the files on the phone.
             **({"attached_files": found} if (found := attachments.sent_documents(self.store, state["chat_id"])) else {}),
             **({"phone_files": found} if (found := attachments.phone_files(self.store, state["chat_id"])) else {}),
             "request": state["request"],

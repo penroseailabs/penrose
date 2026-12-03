@@ -33,6 +33,7 @@ from ..tools.orchestrator import (
     RememberFindings,
     RunStep,
     SetPlan,
+    WriteFile,
     gmail_search,
 )
 from ..tools.recall import searched
@@ -44,7 +45,7 @@ from .memory import for_step, read, remember_findings, unknown
 from .phone import PhoneAgent
 
 # What may come before a turn's last tool.
-PREP = (SetPlan, RememberFindings, PutOnPhone, NoteToSelf)
+PREP = (SetPlan, RememberFindings, WriteFile, PutOnPhone, NoteToSelf)
 NOTES_KEPT = 40  # the orchestrator's notes to itself that a task keeps; a later one drops the oldest
 MEMORIES_READ = 16  # memories read in full that a task keeps before it; a later reading drops the oldest
 # Of what every agent that talks to the user knows (runner.base_context), what changes while a task runs: the
@@ -121,7 +122,9 @@ class Orchestrator:
         self.runner, self.state = runner, state
         self.latest = None  # what the last step, verification or user message brought
         self.done = False
-        self.only_prepared = False  # the last turn only prepared (remember, put_on_phone): the next one must move
+        # The kinds of preparing (note, remember, write_file, put_on_phone) the turns since the last move did
+        # with no move after them: a turn that only prepares must bring one of them these have not had.
+        self.prepared = set()
         # Started beside the gate (Runner.advance): its first decision stays unseen and undone until this is set.
         self.hold = hold
 
@@ -142,19 +145,18 @@ class Orchestrator:
         resumed = next((s for s in state["plan"] if s["status"] == "resume"), None)
         if resumed and not (self.hear() or state.get("inbox")):
             await self.run_step(resumed["id"], "")
-        for n in range(1, settings.max_orchestrator_turns + 1):
+        while True:
             self.hear()
             if any(s["status"] == "waiting_user" for s in state["plan"]) and not state.get("inbox"):
                 return self.runner.wait(state)  # a subagent waits for the user's private entry
             # The phone stays awake while it decides: a decision takes up to minutes of thinking and most often
             # ends in a look-up or a step, and a phone that slept meanwhile is slow for its first searches.
             async with self.runner.awake(state):
-                turn = await self.decide(must_conclude=n == settings.max_orchestrator_turns)
+                turn = await self.decide()
             for action in turn.actions:
                 await action.run(self)
             if self.done:
                 return
-        return self.runner.wait(state)
 
     async def decide(self, must_conclude=False, restarts=0):
         state = self.state
@@ -164,15 +166,12 @@ class Orchestrator:
         self.hear()  # what the user wrote while the last step worked
         trigger = state.pop("trigger", None) or ("user_message" if state.get("inbox") else "step_reported")
         if state.get("inbox"):
-            state["phone_seconds"] = 0  # the user wrote: a fresh budget for what they ask now
             state.pop("looked_up", None)  # and fresh look-ups: what it found is in the context and facts by now
             state.pop("youtube", None)  # and the videos it read: the answer is in the conversation by now
             # A task a notification woke may use only its watch's apps; the user's own message lifts that.
             await self.runner.unlimit(state)
             state.pop("preparing", None)  # and a briefing they answered is an ordinary task from here,
             state.pop("background", None)  # theirs, which gives way to nothing (briefings/prepare.py)
-        used = state.get("phone_seconds", 0) / 60
-        must_conclude = must_conclude or used >= settings.task_phone_minutes
         # In the order of how long each field stays the same: the provider caches the prompt's unchanged prefix, so
         # a field that changes costs every field after it on every call (on Claude it is written to the cache
         # again, which costs more than reading it fresh). In parts (llm.Parts):
@@ -232,9 +231,6 @@ class Orchestrator:
             **({"new_notifications": state["notifications"]} if state.get("notifications") else {}),
             "latest": self.latest,
             "phone_location": await self.runner.phone_location(state),
-            "phone_time": {"used_minutes": round(used, 1),
-                           "left_minutes": round(max(0, settings.task_phone_minutes - used), 1),
-                           "budget_minutes": settings.task_phone_minutes},
             "must_conclude": must_conclude,
             **clock,
         })
@@ -262,15 +258,19 @@ class Orchestrator:
                 if len({type(a) for a in (*gather, last)}) <= len(gather):
                     raise Rejected("One look_up, one youtube and one read_memory at most in a turn: put every "
                                    "query in the one look_up and every video in the one youtube.")
-            # A turn that only prepares (keeps findings or notes, puts files on the phone) is a turn: it is done and the next
-            # decision reads what came of it, as a model that calls tools expects. Once, so it still ends in a move.
-            only_prepares = isinstance(last, PREP) and not self.only_prepared and not must_conclude
+            # A turn that only prepares (keeps findings or notes, writes a file, puts files on the phone) is a turn:
+            # it is done and the next decision reads what came of it, as a model that calls tools expects. Such
+            # turns may follow each other while each brings a kind of preparing the ones before it did not: a
+            # note, then the file written, then the file put on the phone are three turns of work. One that only
+            # repeats (the file written again, more notes) is told to move, so they still end in a move.
+            only_prepares = (isinstance(last, PREP) and not {type(a) for a in turn.actions} <= self.prepared
+                             and not must_conclude)
             if only_prepares:
                 prep = turn.actions
             if (not only_prepares and not isinstance(last, NEXT)) or any(not isinstance(a, PREP) for a in prep):
                 raise Rejected("End the turn with exactly one of run_step, verify_step, ask_user or finish, or with "
                                "look_up, youtube and read_memory (one of them, or several together); only set_plan, "
-                               "remember, put_on_phone and note may come before.")
+                               "remember, write_file, put_on_phone and note may come before.")
             if sum(isinstance(a, SetPlan) for a in prep) > 1:
                 raise Rejected("At most one set_plan in a turn.")
             plan = state["plan"]
@@ -318,8 +318,9 @@ class Orchestrator:
                     # ask the user) rather than the run failing and a resend landing on the same wall.
                     must_conclude = context["must_conclude"] = True
                     context["rejected_decision"] += " Twice now: ask_user or finish, with what the task has done so far."
-        self.only_prepared = isinstance(turn.actions[-1], PREP)
-        if self.only_prepared:
+        only_prepared = isinstance(turn.actions[-1], PREP)
+        self.prepared = self.prepared | {type(a) for a in turn.actions} if only_prepared else set()
+        if only_prepared:
             # Nothing it was told is used up yet: the next decision reads the same messages and the same report,
             # with what the preparing left in the journal.
             state["trigger"] = trigger
@@ -500,6 +501,22 @@ class Orchestrator:
         outcome = await remember_findings(self.runner, self.state, findings)
         log(self.state, "memory: " + outcome)
 
+    def write_file(self, name, content):
+        """Keep a text file the orchestrator wrote as a file of the chat, and show it there at once: a message of its
+        own that carries it, as a call's recording has (runtime/call.py). The journal gives its ref, so a later turn
+        can put it on the phone for a step that sends it."""
+        state, store = self.state, self.runner.store
+        try:
+            row = attachments.write(store, state["chat_id"], name, content)
+        except OSError as exc:
+            log(state, f"could not write {name}: {safe_error(exc)}")
+            return
+        message = store.message(state["chat_id"], "assistant", row["name"], source=attachments.WRITTEN_SOURCE,
+                                attachments=[row["id"]])
+        store.event(state["id"], "file_written", {"message": message})
+        log(state, f"wrote {attachments.ref(row)} ({row['name']}, {attachments.size_text(row['size'])}): "
+                   "the user has it as a card in the chat")
+
     async def put_on_phone(self, refs):
         """Put files of this chat (`file:N`) and pictures the subagents clipped (`image:N`) on the phone, by the route
         the user's own upload takes; the journal says where each went, or why not, so the next decision names the
@@ -517,7 +534,7 @@ class Orchestrator:
             i = int(ref.split(":")[1])
             row = found.get(i)
             if not row:
-                log(state, f"could not put file:{i} on the phone: the user attached no such file to this chat")
+                log(state, f"could not put file:{i} on the phone: this chat has no such file")
                 continue
             try:
                 path = await attachments.put_on_phone(store, self.runner.devices.client, row, slot=state.get("slot"))
@@ -612,11 +629,6 @@ class Orchestrator:
         step["status"] = "running"
         runner.emit(state, "node_status", {"node_id": step_id, "status": "running", "slot": state.get("slot")})
         session = None
-        # A question step reads and reports: a short time budget, then it hands over what it has. An action step
-        # (a login, a cart, a booking) gets the long one. Either way the orchestrator hears back in minutes.
-        question = step.get("kind") == "question"
-        max_turns = settings.subagent_max_turns
-        minutes = settings.question_step_minutes if question else settings.action_step_minutes
         self.works_in(step)
         try:
             await runner.lease(state, step)
@@ -630,7 +642,7 @@ class Orchestrator:
             if not continuing:  # a fresh fix: an app that starts listening now gets it at once
                 await runner.devices.location(state["slot"], refresh=True)
             session = PhoneAgent(
-                runner, state, step, SUBAGENT, brief=self.subagent_brief, max_turns=max_turns, max_seconds=60 * minutes,
+                runner, state, step, SUBAGENT, brief=self.subagent_brief, max_turns=settings.subagent_max_turns,
                 give_up=lambda reason: Report(status="failed", summary=reason), fresh=not continuing,
                 handover=HANDOVER, listens=True,
             )
@@ -639,7 +651,6 @@ class Orchestrator:
             else:
                 report = await session.run()
         except NeedUser as exc:
-            self.clock(session)
             step["status"] = "waiting_user"
             step["question"] = {"question": exc.question, "sensitive": exc.sensitive, **({"kind": exc.kind} if exc.kind else {})}
             log(state, f"{step_id} waits for the user: {exc.question[:200]}")
@@ -650,7 +661,8 @@ class Orchestrator:
                 f"The phone could not be reached or did not answer: {safe_error(exc)} An action may or may not have "
                 "happened: the next attempt must look at the screen first and never repeat an uncertain booking, purchase or message."
             ))
-        self.clock(session)
+        if session and session.checked_in:
+            step["attempts"] = max(0, step.get("attempts", 0) - 1)  # a look-in at the turn limit, not an attempt: the step may go on as often as it needs
         screen = session.driver.screen if session else None
         self.keep_pictures(step, session)
         self.record(step, report, seen_app=screen.header.get("app") if screen else None)
@@ -695,14 +707,6 @@ class Orchestrator:
             if picture["ref"] not in known:
                 kept.append(picture)
                 step.setdefault("pictures", []).append(picture["ref"])
-
-    def clock(self, session):
-        """Add what this session has used since it was last counted to the task's phone time."""
-        if session is None:
-            return
-        used = session.seconds()
-        self.state["phone_seconds"] = self.state.get("phone_seconds", 0) + max(0.0, used - session.mem.get("counted", 0))
-        session.mem["counted"] = used
 
     def works_in(self, step, package=None, said=""):
         """Tell the notification log which app this chat's step works in and what the step is about, so what
@@ -784,7 +788,6 @@ class Orchestrator:
             verdict = await session.run()
         except (DeviceError, httpx.TransportError) as exc:
             verdict = Verdict(passed=False, reason=f"The phone could not be checked: {safe_error(exc)}")
-        self.clock(session)
         self.keep_pictures(step, session)
         step["verification"] = {"passed": verdict.passed, "reason": verdict.reason, "evidence": verdict.evidence}
         if verdict.passed:
