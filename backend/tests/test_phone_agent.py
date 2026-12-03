@@ -588,16 +588,31 @@ async def test_adb_results_and_refusals_come_back_as_results(store):
         phone({"tool": "adb_command", "command": "adb shell uiautomator dump"}),
     ))
     assert s.devices.actions == [{"kind": "adb_command", "command": "adb shell pm list packages"}]
-    assert last_result(s.calls[1]["context"]) == "adb_command -> ok: ran adb shell pm list packages"
-    assert last_result(s.calls[2]["context"]).startswith("adb_command -> NOT RUN: on-screen input")
+    assert last_result(s.calls[1]["context"]) == "adb_command(adb shell pm list packages) -> ok: ran adb shell pm list packages"
+    assert last_result(s.calls[2]["context"]).startswith("adb_command(adb shell input tap 5 5) -> NOT RUN: on-screen input")
     assert incident(s.calls[2]["context"]) is not None
-    assert last_result(s.calls[3]["context"]).startswith("adb_command -> NOT RUN: Screen shows the screen")
+    assert last_result(s.calls[3]["context"]).startswith("adb_command(adb shell uiautomator dump) -> NOT RUN: Screen shows the screen")
     assert [t["command"] for t in s.step["turns"] if t.get("action")][0] == "adb shell pm list packages"
+
+
+async def test_a_command_stays_in_recent_actions_with_its_own_words_cut_in_the_middle_when_long(store):
+    """The record of a command is the command: without it a later turn cannot tell it already ran."""
+    long = "adb shell \"echo '" + "<li>Tent, stakes and a mallet</li> " * 20 + "' >> /sdcard/Download/penrose/list.html\""
+    end, s = await run(store, then_report(
+        phone({"tool": "adb_command", "command": "adb shell wc -l /sdcard/Download/penrose/list.html"}),
+        phone({"tool": "adb_command", "command": long}),
+    ))
+    state = s.calls[2]["context"]
+    recent = state.split("Recent actions", 1)[1].split("Last result:", 1)[0]
+    assert "adb_command(adb shell wc -l /sdcard/Download/penrose/list.html) -> ok" in recent
+    kept = next(line for line in recent.splitlines() if "echo" in line).split(" -> ", 1)[0]
+    assert "adb_command(adb shell \"echo '<li>Tent, stakes" in kept and " … " in kept
+    assert kept.endswith("/sdcard/Download/penrose/list.html\")") and len(kept) < 240
 
 
 async def test_install_app_reports_what_happened(store):
     end, s = await run(store, then_report(phone({"tool": "install_app", "package": "com.dd.doordash"})))
-    assert last_result(s.calls[1]["context"]) == "install_app -> installed: com.dd.doordash installed"
+    assert last_result(s.calls[1]["context"]) == "install_app(com.dd.doordash) -> installed: com.dd.doordash installed"
 
 
 async def test_a_gateway_that_does_not_answer_marks_the_command_uncertain(store):
@@ -608,7 +623,7 @@ async def test_a_gateway_that_does_not_answer_marks_the_command_uncertain(store)
             return await super().action(slot, owner, action)
 
     end, s = await run(store, then_report(phone({"tool": "adb_command", "command": "adb shell am start -d https://x"})), devices=Silent())
-    assert last_result(s.calls[1]["context"]).startswith("adb_command -> FAILED: The gateway did not answer.")
+    assert last_result(s.calls[1]["context"]).startswith("adb_command(adb shell am start -d https://x) -> FAILED: The gateway did not answer.")
     assert [t["status"] for t in s.step["turns"] if t.get("action")] == ["uncertain"]
 
 
@@ -671,8 +686,13 @@ async def test_out_of_turns_also_hands_over(store):
         return phone(click(1))
 
     s = Session(store, decide, phone=FakePhone(lambda done: screen_of(f"Screen {done}")), max_turns=2, handover=HANDOVER)
-    end = await s.run()
-    assert end.status == "unfinished" and end.summary.startswith("The session used all its 2 turns. Found so far: Read two")
+    agent = s.session()
+    end = await agent.run()
+    assert end.status == "unfinished" and agent.checked_in
+    assert end.summary.startswith("The session reached 2 turns, where the orchestrator looks at how it is going "
+                                  "before it goes on. Found so far: Read two")
+    # Its last turn was a turn like any other: nothing told it to wrap up, and what it did ran.
+    assert all("final turn" not in c["context"] for c in s.calls) and len(s.phone.calls) == 2
 
 
 async def test_without_a_valid_handover_what_the_session_kept_goes_back(store):
@@ -851,42 +871,13 @@ async def test_vision_can_be_switched_off(store, monkeypatch):
     assert [c["images"] for c in s.calls] == [[], []]
 
 
-# --- budgets: turns, time, and checkpoints that find nothing new ----------------------------------------
+# --- limits: turns, and checkpoints that find nothing new ----------------------------------------------
 
-async def test_a_time_budget_ends_the_session_with_a_handover(store):
-    def decide(text):
-        assert section(text, "Turn").startswith("handover")
-        return phone(handover("Read one of three pharmacies: Boots, open until 22:00"))
-
-    s = Session(store, decide, handover=HANDOVER)
-    agent = s.session()
-    agent.max_seconds = 300
-    agent.mem["started"] -= 400  # the budget ran out while the last turn was being decided
-    end = await agent.run()
-    assert isinstance(end, Unfinished) and end.handover["why_stopped"] == "The session used its time budget of 05:00 minutes."
-    assert end.summary.startswith("The session used its time budget of 05:00 minutes. Found so far: Read one of three")
-    assert len(s.calls) == 1  # no turn was offered after the budget
-
-
-async def test_the_agent_reads_its_budget_and_is_warned_near_the_end(store):
-    def decide(text):
-        assert section(text, "Turn") == "1. Clock: T+08:20 of 10:00."  # the clock is the budget; no turn ceiling
-        assert re.search(r"Your time budget ends in about (99|100) seconds", section(text, "Notices"))
-        return phone(report())
-
-    s = Session(store, decide)
-    agent = s.session()
-    agent.max_seconds = 600
-    agent.mem["started"] -= 500
-    assert (await agent.run()).status == "completed"
-
-
-async def test_the_wait_for_the_users_code_does_not_count_against_the_budget(store):
+async def test_the_clock_shows_no_budget_and_leaves_out_the_wait_for_the_users_code(store):
     s = Session(store, lambda text: phone({"tool": "ask_for_password_or_code", "question": "The code?"}))
-    agent = s.session()
-    agent.max_seconds = 60
     with pytest.raises(NeedUser):
-        await agent.run()
+        await s.run()
+    assert section(s.calls[0]["context"], "Turn") == "1. Clock: T+00:00."
     s.mem["parked_at"] -= 3600  # the user took an hour to answer
 
     def resumed(text):
@@ -894,9 +885,7 @@ async def test_the_wait_for_the_users_code_does_not_count_against_the_budget(sto
         return phone(report())
 
     s.model.handlers["Subagent"] = lambda text, n: resumed(text)
-    agent = s.session(fresh=False)
-    agent.max_seconds = 60
-    assert (await agent.run()).status == "completed"
+    assert (await s.run(fresh=False)).status == "completed"
 
 
 async def test_two_checkpoints_that_find_the_same_things_end_the_session(store, monkeypatch):

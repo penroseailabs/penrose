@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from .. import attachments
 from ..config import settings
 from ..errors import Rejected
 from ..plan import AppTarget, StepSpec, find, new_step, next_step
@@ -398,6 +399,40 @@ class PutOnPhone(Tool):
     async def run(self, o):
         await o.put_on_phone([f.strip() for f in self.files])
 
+
+class WriteFile(Tool):
+    """Write a text file of your own and keep it in this chat: a page, a report, an itinerary, a table, a calendar
+    entry. The user gets it at once as a card in the chat that saves it; the journal gives its ref (`file:N`), which
+    `put_on_phone` takes when a step is to send, share or upload it. An .html file is one page that stands on its
+    own: its styles in one <style>, no scripts, nothing loaded from elsewhere (fonts, stylesheets, pictures), laid
+    out to read well on a phone and on a computer, each link worded as what it opens. To change a file, write it
+    again, whole, under the same name."""
+
+    tool: Literal["write_file"] = "write_file"
+    name: str = Field(
+        min_length=3, max_length=120,
+        description="Its name with its extension, as the user will see it: 'Austin trip plan.html'. One of "
+        + ", ".join(sorted(attachments.WRITTEN_MIMES)) + ".",
+    )
+    content: str = Field(description="The whole file, as text.")
+
+    def check(self, plan, state):
+        ext = attachments.extension(attachments.safe_name(self.name))
+        if ext not in attachments.WRITTEN_MIMES:
+            raise Rejected(f"write_file writes text files, named with one of {', '.join(sorted(attachments.WRITTEN_MIMES))}.")
+        if not self.content.strip():
+            raise Rejected("write_file needs content: the whole file.")
+        if len(self.content) > attachments.WRITTEN_CHARS:
+            raise Rejected(f"That file is {len(self.content):,} characters; the most is {attachments.WRITTEN_CHARS:,}. "
+                           "Write it shorter.")
+        if ext in (".html", ".htm") and SCRIPT_TAG.search(self.content):
+            raise Rejected("A page you write has no scripts: write it again without <script>.")
+
+    async def run(self, o):
+        o.write_file(attachments.safe_name(self.name), self.content)
+
+
+SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
 
 NEXT = (RunStep, VerifyStep, AskUser, Finish, LookUp, Youtube, ReadMemory)
 # The tools that only gather: they may end a turn together, each once.

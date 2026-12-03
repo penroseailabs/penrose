@@ -152,21 +152,16 @@ class Settings(BaseSettings):
     companion_stream_fps: int = Field(default=4, ge=1, le=15)
     # How this computer introduces itself to a phone (default: its hostname).
     companion_name: str = ""
-    # A step's budget is time: a question step (read and report) gets question_step_minutes, an action step
-    # (log in, build a cart, book) action_step_minutes. When it runs out the subagent hands over what it found,
-    # and the orchestrator reports the partial answer or changes route. Turns are not a budget (a turn takes 3 s
-    # on one model and 20 s on another); subagent_max_turns only stops a session that runs away, and the
-    # subagent is not told it. Checkpoints keep a long session short to read, and the repeat and stall checks end
-    # one that is stuck.
-    subagent_max_turns: int = Field(default=400, ge=1, le=1000)
-    question_step_minutes: float = Field(default=4, gt=0)
-    action_step_minutes: float = Field(default=30, gt=0)
+    # A task has no budget of time or of orchestrator turns. The one limit is on a subagent's session: after
+    # subagent_max_turns turns it hands over (what it found, where the phone is, what it would do next) and the
+    # orchestrator decides whether the step goes on, changes or ends, so a session that loops is seen. The
+    # subagent is not told the limit (shown a budget, it gave up early), and a session that ends on it does
+    # not count as an attempt at its step. Checkpoints keep a long session short to read, and the repeat and
+    # stall checks end one that is stuck.
+    subagent_max_turns: int = Field(default=60, ge=1, le=1000)
     # A subagent whose checkpoint finds nothing new since the one before it is not getting anywhere: its
     # session ends with a handover. 0: never.
     phone_stalled_checkpoints: int = Field(default=2, ge=0, le=10)
-    # Phone time (every subagent and verifier session added up) one task may use before the orchestrator
-    # must ask or finish with what there is. A message from the user starts the clock again.
-    task_phone_minutes: float = Field(default=45, gt=0)
     verifier_max_turns: int = Field(default=20, ge=1, le=100)
     # Phone agents answer with native tool calls. Thinking is on at subagent_reasoning_effort (low);
     # turn it off for one short tool call per turn, which is faster and cheaper.
@@ -194,8 +189,6 @@ class Settings(BaseSettings):
     # The longest a look after an action goes on waiting when the app is plainly not done: it is between two
     # screens, or a spinner stands where its content will be (bridge.screen.loading). 0: never.
     loading_wait_seconds: float = Field(default=8.0, ge=0, le=20)
-    # Orchestrator turns one run may take before it must finish or ask the user. A turn is usually one step.
-    max_orchestrator_turns: int = Field(default=60, ge=2, le=200)
     # Times one step may be started before the orchestrator has to change it, ask the user, or finish.
     max_step_attempts: int = Field(default=3, ge=1, le=5)
     # look_up calls (the home app's search and earlier conversations) the orchestrator may make per user message.

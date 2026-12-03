@@ -515,6 +515,7 @@ export class Desk extends EventTarget {
   // Whom a reply answers. Only the user's words may start, steer or stop an errand: a reply that only tells news
   // once passed a task's own progress back to it as the user's words (2026-11-07). A tool's result inherits it.
   private toolFor = false; // a tool's result waits, from a reply that answered the user
+  private found = false; // that result is a search's (find_errand): the reply after it hands the words over
   private forUser = false; // the reply in flight answers the user
   private telling = false; // the reply in flight tells an errand's news: other news follows it, never cuts it
   private due: number[] = []; // the events the reply in flight has to tell
@@ -933,6 +934,9 @@ export class Desk extends EventTarget {
     if (why === "news") return `${session} has news the user has not been told, and they have said nothing since.`;
     if (why === "answered") return "the user called you and you have just picked up: greet them in two or three words, and nothing else.";
     if (why === "progress") return `${session} is still working and the user has heard nothing for a while: say where it is, in a few words.`;
+    // A search is not a check: asked only to speak after one, the desk read the state's old result out as the
+    // answer to words that said it had changed.
+    if (this.found) return "your find_errand has finished. It only found: nothing is checked or answered yet. Now hand the user's words to the one they mean (`pass_on`; `start_errand` if none is it; `read_reply` if they asked to hear it). Say nothing from the state.";
     return "a tool you called has finished. If it reports no problem and you already said what you are doing, say nothing.";
   }
 
@@ -1046,7 +1050,13 @@ export class Desk extends EventTarget {
     // After the user's words have been handed over the desk only speaks: asked to, it used to hand them over again
     // (one fragment reached an errand three times).
     const words = this.rounds >= ROUNDS || this.routed;
-    this.post(words ? { type: "response.create", response: { tool_choice: "none" } } : { type: "response.create" });
+    // After a search for the user's words the desk hands them over, and nothing else: left free, it spoke instead,
+    // from the state. Once the user has heard a word of the chain, its words on the way to that call are held, and
+    // never heard.
+    const hand = !words && why === "tool" && this.found;
+    this.found = false;
+    const tool_choice = words ? "none" : hand ? "required" : "";
+    this.post(tool_choice ? { type: "response.create", response: { tool_choice } } : { type: "response.create" });
   }
 
   /** The sound of a reply that was held back (it followed a tool, and did not call another): heard now. */
@@ -1362,6 +1372,7 @@ export class Desk extends EventTarget {
     this.emit("tooled");
     if (failed || !spoke || !ROUTING.has(item.name || "")) {
       this.toolFor = this.toolFor || forUser;
+      this.found = !failed && forUser && item.name === "find_errand"; // a reply that only tells news hands nothing over
       this.wants.add("tool");
       this.drain();
     } else if (!this.active && !this.calls && !this.wants.has("tool")) this.endChain();

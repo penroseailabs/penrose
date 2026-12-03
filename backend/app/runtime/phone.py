@@ -50,7 +50,7 @@ from PIL import Image, ImageDraw
 from pydantic import ValidationError
 
 from .. import highways
-from ..bridge.screen import clip_words, options, render, selected_labels, web_pages
+from ..bridge.screen import clip_middle, clip_words, options, render, selected_labels, web_pages
 from ..bridge.tools import MAX_BURST, interactions_text, resolve
 from ..config import settings
 from ..device.driver import Driver, fingerprint
@@ -123,10 +123,6 @@ USER_NOTICE = (
     "The user just wrote, while you worked: \"{message}\". It is now under user_messages in your brief. If it "
     "changes or cancels this step, stop: `report` with status `failed` and a summary that begins \"The user "
     "changed this step:\" and says what they asked and where the phone is; if it adds to this step, use it; if it is about something else, carry on: the orchestrator reads it after your report."
-)
-TIME_NOTICE = (
-    "Your time budget ends in about {left}. Finish what the step asks with what you have: note the values you "
-    "found and report (a partial answer with its gaps in issues beats no answer); do not start a new search."
 )
 # A restarted app has this many seconds to bring its bridge up. New installs are in the bridge's scope from
 # the install itself (Vector's "include new apps"), so a restart is only for an app started without it.
@@ -222,6 +218,20 @@ def call_line(call):
     """A tool call in a few words, for the trace: interact(element=4, interaction=tap)."""
     args = ", ".join(f"{k}={v}" for k, v in (call.get("arguments") or {}).items())
     return f"{call.get('name')}({args})"[:200]
+
+
+ASKED_LENGTH = 200  # of a turn tool's arguments in its record: a command's start and its end
+
+
+def asked(tool):
+    """A turn tool with what it was asked, as its record begins: adb_command(adb shell pm list packages).
+    A tap's record says what the screen then showed, which is all a later turn can know of it; a command is
+    told whole by its own words, and a record without them (`adb_command -> ok: 28 /sdcard/...`) left the
+    agent unable to see it had already run it: one that appended to a file ran five turns in a row
+    (2026-12-03). Cut in the middle when long: the start says what runs, the end where it writes."""
+    given = {k: " ".join(str(v).split()) for k, v in tool.model_dump(exclude={"tool"}).items() if v not in (None, "", [], {})}
+    said = next(iter(given.values())) if len(given) == 1 else ", ".join(f"{k}={v}" for k, v in given.items())
+    return f"{tool.tool}({clip_middle(said, ASKED_LENGTH)})" if said else tool.tool
 
 
 KEY_WORDS = {"back": "Going back", "home": "Going to the home screen", "recents": "Opening the recent apps",
@@ -389,11 +399,10 @@ class PhoneAgent:
     instead of notes. A session parked for the user (NeedUser) stays open on the step and continues where it was."""
 
     def __init__(self, runner, state, step, agent, brief, give_up, max_turns, fresh=True, handover=None,
-                 max_seconds=None, listens=False):
+                 listens=False):
         self.runner, self.state, self.step, self.agent = runner, state, step, agent
         self.listens = listens  # the user's messages sent while the run works reach this agent
         self.brief, self.give_up, self.max_turns, self.handover = brief, give_up, max_turns, handover
-        self.max_seconds = max_seconds  # the session's time budget in seconds; None: turns only
         self.checkpoints = "checkpoint" in agent.classes
         self.checkpoint_due = False  # set when the agent starts repeating itself
         self.devices, self.slot, self.owner, self.node_id = runner.devices, state["slot"], state["id"], step["id"]
@@ -417,7 +426,7 @@ class PhoneAgent:
         self.blank = {}  # url -> looks in a row that read no text
         self.blank_told = set()
         self.anr_waits = 0  # times this session the runtime waited out an app that was not responding
-        self.time_warned = False
+        self.checked_in = False  # the session ended on its turn limit: the orchestrator looks at where it is
         self.image = None  # this turn's screenshot (jpeg), when the agent asked for one
         self.no_shot = ""  # why the screenshot the agent asked for was not taken
         self.seen = Counter()
@@ -452,10 +461,6 @@ class PhoneAgent:
 
     def seconds(self):
         return time.time() - self.mem["started"]
-
-    def time_left(self):
-        """Seconds left of the time budget, or None without one."""
-        return None if not self.max_seconds else max(0.0, self.max_seconds - self.seconds())
 
     async def look(self, after_action=False):
         """Settle, then read the whole display. A screen the bridge cannot read is a state, not an error."""
@@ -912,19 +917,15 @@ class PhoneAgent:
         notices = [*(self.step.get("notices", []) if keep else self.step.pop("notices", [])), *self.notices]
         if final:
             notices.append("This is your final turn: only your final tool is accepted.")
-        left = self.time_left()
-        if left is not None and not closing and not self.time_warned and left <= max(60, 0.25 * self.max_seconds):
-            self.time_warned = True
-            notices.append(TIME_NOTICE.format(left=f"{int(left) // 60} minutes" if left >= 120 else f"{int(left)} seconds"))
         if keep:
             notices.append(CHECKPOINT_NOTICE)
         if notices:
             parts.append("Notices:\n" + "\n".join(f"- {notice}" for notice in notices))
         if not keep:
             self.notices = []
-        budget = f" of {clock(self.max_seconds)[2:]}" if self.max_seconds else ""
-        # The clock is the budget; the turn ceiling only stops a runaway session, so it is not shown.
-        parts.append(f"Turn: {closing or n}. Clock: {self.elapsed()}{budget}.")
+        # No budget is shown: the session has none of time, and its turn limit is only where the orchestrator
+        # looks in. A subagent shown a budget reported "out of time" a third of the way through it (2026-12-03).
+        parts.append(f"Turn: {closing or n}. Clock: {self.elapsed()}.")
         if not keep:  # a checkpoint leaves the events to the turn that acts on them
             events = self.driver.take_events()
             parts.append("Events:\n" + ("\n".join(f"- {e}" for e in events) or "(none)"))
@@ -1242,8 +1243,6 @@ class PhoneAgent:
             runner.cancelled(state)
             if mem["turns"] >= self.max_turns:
                 return await self.end(self.out_of_turns())
-            if self.time_left() == 0:
-                return await self.end(self.out_of_time())
             if self.wants_checkpoint():
                 await self.compact()
                 if self.stalled:
@@ -1253,7 +1252,7 @@ class PhoneAgent:
             self.listen()
             await self.snap()
             menu = options(self.driver.screen or NO_SCREEN, [])
-            text = await self.state_text(n, n == self.max_turns, menu)
+            text = await self.state_text(n, self.last_turn(n), menu)
             content, calls, thought = await runner.act(state, self.agent, text, node_id=self.node_id,
                                                        images=[self.image] if self.image else None)
             mem["thought"] = tail(thought, THOUGHT_KEPT) if thought else ""
@@ -1324,7 +1323,7 @@ class PhoneAgent:
                 clips.append(call)
             else:
                 rest.append(call)
-        final = n == self.max_turns
+        final = self.last_turn(n)
         if self.picture_wanted and self.image and not rest and not reading:
             # Nothing would run between this turn's picture and the next one: it would show the same screen.
             self.picture_wanted = False
@@ -1356,7 +1355,7 @@ class PhoneAgent:
                 self.done(f"{items.tool}: asked the user: {exc.question}")
                 mem["last"] = f"{items.tool} -> asked the user: {exc.question}"
                 raise
-            results.append(f"{items.tool} -> {line}")
+            results.append(f"{asked(items)} -> {line}")
             self.done(results[-1])
             if line.startswith(("FAILED", "NOT")):
                 self.incident(n, "exec_error", line, items.tool)
@@ -1430,11 +1429,17 @@ class PhoneAgent:
             return await self.end(self.out_of_turns())
         return None
 
-    def out_of_turns(self):
-        return f"The session used all its {self.max_turns} turns."
+    def last_turn(self, n):
+        """Whether turn n must end the session with the agent's final tool. Not for an agent that hands over:
+        its turn limit is a look-in by the orchestrator, so its last turn acts like any other."""
+        return n == self.max_turns and self.handover is None
 
-    def out_of_time(self):
-        return f"The session used its time budget of {clock(self.max_seconds)[2:]} minutes."
+    def out_of_turns(self):
+        if self.handover is None:
+            return f"The session used all its {self.max_turns} turns."
+        self.checked_in = True
+        return (f"The session reached {self.max_turns} turns, where the orchestrator looks at how it is going "
+                "before it goes on.")
 
     # --- ending -------------------------------------------------------------------------------------
 

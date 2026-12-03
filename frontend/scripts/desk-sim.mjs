@@ -199,6 +199,10 @@ console.log("\n1. A reply that keeps calling tools is heard once, then gets one 
   const second = await modelReplies({ says: "Let me check which order is active.", calls: "find_errand" });
   check("words on the way to another tool call are never played", played.length === 1, `played ${played.length}`);
   check("...and leave the conversation", sent("conversation.item.delete").some((m) => m.item_id === second.item));
+  check("after a failed tool the desk is told a tool finished", stateTexts()[1].includes("Why you speak now: a tool you called has finished"));
+  check("after a search it is told to hand the words over, not to speak from the state",
+    stateTexts().at(-1).includes("Why you speak now: your find_errand has finished") && stateTexts().at(-1).includes("Say nothing from the state"));
+  check("...and its next reply must be a tool call", sent("response.create").at(-1).response?.tool_choice === "required", JSON.stringify(sent("response.create").at(-1)));
   await modelReplies({ says: "Got it, let me check the right order.", calls: "find_errand" });
   check("still only one reply heard after three tool calls", played.length === 1);
   const last = sent("response.create").at(-1);

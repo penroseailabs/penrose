@@ -470,3 +470,101 @@ def test_a_recording_penrose_kept_is_on_its_message_and_read_back_in_parts(store
         assert [p.status_code for p in parts] == [200, 200, 200, 404]
         assert parts[0].headers["content-type"] == "audio/wav" and b"".join(p.content for p in parts[:3]) == path.read_bytes()
     assert store.conversation("chat") == [] or all("Call with" not in m["content"] for m in store.conversation("chat"))
+
+
+# --- files penrose writes ------------------------------------------------------------------------------------------
+
+PAGE = ("<!doctype html><html><head><meta charset=\"utf-8\"><style>h1{color:teal}</style></head>"
+        "<body><h1>Austin trip</h1><p>Day 1: Barton Springs</p></body></html>")
+
+
+async def test_the_orchestrator_writes_a_file_the_chat_shows_and_a_later_turn_puts_it_on_the_phone(store, monkeypatch, tmp_path):
+    from fakes import FakeDevices, Script, finish, kinds, orch, runner_for
+
+    chat(store)
+    store.execute("DELETE FROM runs")
+    with api_client(store, monkeypatch) as client:
+        state = client.post("/api/chats/chat/messages", json={"content": "make a page of the plan and send it"}).json()
+    pushed = []
+
+    def handler(request):
+        if request.url.path == "/devices":
+            return httpx.Response(200, json=[{"id": "device-1", "connected": True}])
+        pushed.append((request.url.path, request.content))
+        return httpx.Response(200, json={"path": "/sdcard/Download/penrose/Austin trip plan.html", "size": 1})
+
+    class Devices(FakeDevices):
+        client = httpx.AsyncClient(base_url="http://gateway", transport=httpx.MockTransport(handler))
+
+    write = {"tool": "write_file", "name": "Austin trip plan.html", "content": PAGE}
+    # As a model that calls tools does it: a note, the file, the file on the phone, each a turn of its own.
+    model = Script(Orchestrator=[orch({"tool": "note", "notes": "Write the page, then send it."}), orch(write),
+                                 orch({"tool": "put_on_phone", "files": ["file:1"]}), orch(finish("Sent."))])
+    runner = runner_for(store, model, devices=Devices())
+    await runner.run(store.load(state["id"]))
+
+    row = attachments.get(store, 1)
+    assert (row["name"], row["purpose"], row["kind"], row["mime"]) == ("Austin trip plan.html", "written", "document", "text/html")
+    assert row["done"] and row["sent"] and row["text"] == PAGE
+    journal = [j["line"] for j in store.load(state["id"])["journal"]]
+    assert any(line.startswith("wrote file:1 (Austin trip plan.html, ") for line in journal)
+    assert "put file:1 (Austin trip plan.html) on the phone: /sdcard/Download/penrose/Austin trip plan.html" in journal
+    assert pushed == [("/devices/device-1/files/Austin trip plan.html", PAGE.encode())]
+    # The chat shows it at once: a message of its own that carries the file, and its event for the open window.
+    card = store.rows("SELECT * FROM messages WHERE source='File'")[0]
+    assert card["content"] == "Austin trip plan.html" and json.loads(card["attachments"]) == [1]
+    assert "file_written" in kinds(store) and "stage_error" not in kinds(store)
+    # The turn after it read the file back, and so does a later message's task: to change it, it writes it again.
+    after = [c for c in model.calls if c["agent"] == "Orchestrator"][2]["context"]
+    assert after["attached_files"] == [{"ref": "file:1", "name": "Austin trip plan.html", "text": PAGE, "written_by_you": True}]
+    with api_client(store, monkeypatch) as client:
+        got = client.get("/api/uploads/1/text")
+        assert got.status_code == 200 and got.json() == {"name": "Austin trip plan.html", "mime": "text/html", "text": PAGE}
+        listed = client.get("/api/chats/chat").json()
+    shown = next(m for m in listed["messages"] if m.get("source") == "File")
+    assert shown["attachments"][0]["purpose"] == "written" and shown["attachments"][0]["ref"] == "file:1"
+
+
+async def test_a_file_written_again_with_no_move_between_is_told_to_move(store):
+    from fakes import Script, finish, make_state, orch, runner_for
+
+    write = {"tool": "write_file", "name": "Austin trip plan.html", "content": PAGE}
+
+    def orchestrator(context, n):
+        if n < 2:
+            assert "rejected_decision" not in context
+            return orch(write)
+        assert "End the turn with exactly one of" in context["rejected_decision"]
+        return orch(finish("Here is the page."))
+
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=orchestrator)).run(state)
+    assert state["status"] == "completed"
+    assert len(store.rows("SELECT id FROM attachments WHERE purpose='written'")) == 1
+
+
+def test_only_a_file_penrose_wrote_is_read_back_whole(store, monkeypatch):
+    chat(store)
+    with api_client(store, monkeypatch) as client:
+        doc = ready(client, "notes.txt", b"the code is 4821")
+        assert client.get(f"/api/uploads/{doc}/text").status_code == 404
+        assert client.get("/api/uploads/999/text").status_code == 404
+
+
+def test_write_file_takes_text_files_and_a_page_without_scripts():
+    from app.errors import Rejected
+    from app.tools.orchestrator import WriteFile
+
+    WriteFile(name="Austin trip plan.html", content=PAGE).check([], {})
+    WriteFile(name="guests.csv", content="name,plus one\nJordan,yes\n").check([], {})
+    for name, content, why in (
+        ("plan.pdf", "x", "text files"),
+        ("plan", "x" * 10, "text files"),
+        ("plan.html", "   ", "needs content"),
+        ("plan.html", PAGE.replace("<h1>", "<SCRIPT src=x></SCRIPT><h1>"), "no scripts"),
+        ("plan.txt", "x" * (attachments.WRITTEN_CHARS + 1), "the most is"),
+    ):
+        with pytest.raises(Rejected, match=why):
+            WriteFile(name=name, content=content).check([], {})
+    # A script is only what an .html page may not hold: a text file that mentions one is text.
+    WriteFile(name="notes.md", content="Use <script src=...> to load it.").check([], {})

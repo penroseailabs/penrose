@@ -4,7 +4,8 @@ carries one small JSON frame at a time), then the file's pictures. See app/attac
 begin -> chunks (each at its offset; sending one again is harmless) -> complete. A file for the phone is pushed to the
 phone at `complete`, with no agent step. `GET` says how much has arrived, so an upload cut short carries on.
 
-Also what penrose keeps for a chat: a call's recording, read back a part at a time (`audio`)."""
+Also what penrose keeps for a chat: a call's recording, read back a part at a time (`audio`), and a file it wrote,
+read back whole (`text`)."""
 
 import asyncio
 import base64
@@ -136,6 +137,20 @@ def audio(attachment_id: int, part: int = 0):
     if not data:
         raise HTTPException(404, "The recording ends before that part")
     return Response(data, media_type=row["mime"] or "audio/wav", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/{attachment_id}/text")
+def written(attachment_id: int):
+    """A file penrose wrote (the orchestrator's write_file), whole, for its card in the chat to save: as JSON, so it
+    arrives the same on the computer and in the phone app, whose tunnel carries JSON."""
+    row = require(attachment_id)
+    if row["purpose"] != attachments.WRITTEN or not row["done"]:
+        raise HTTPException(404, "That file is not one penrose wrote")
+    try:
+        text = Path(row["path"]).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        raise HTTPException(404, "That file is no longer kept") from None
+    return {"name": row["name"], "mime": row["mime"], "text": text}
 
 
 @router.get("/{attachment_id}/{size}")

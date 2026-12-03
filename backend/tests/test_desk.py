@@ -273,7 +273,8 @@ async def test_a_reply_that_only_tells_news_cannot_act(store):
         assert "never something to pass on" in out["error"]
     assert not store.rows("SELECT 1 FROM inbox")
     assert store.rows("SELECT status FROM runs WHERE chat_id='aaaaaa1111'")[0]["status"] == "running"
-    assert "sessions" in await desk.perform(store, "find_errand", json.dumps({"query": "sofa"}), for_user=False)
+    looked = await desk.perform(store, "find_errand", json.dumps({"query": "sofa"}), for_user=False)
+    assert "sessions" in looked and "note" not in looked  # nothing of the user's to hand over
     # The user's own words (or a page that does not say) still steer.
     told = await desk.perform(store, "pass_on", json.dumps({"session": "s:aaaaaa", "message": "make it two"}), for_user=True)
     assert told["did"] == "steered"
@@ -335,6 +336,8 @@ async def test_read_reply_and_find(store):
     assert more["reply"] == "Ordered from Tony's: 2 pizzas, $31."
     found = await desk.perform(store, "find_errand", json.dumps({"query": "pizza"}))
     assert found["sessions"][0]["session"] == "s:aaaaaa" and found["sessions"][0]["title"] == "DoorDash dinner"
+    # A search is not a check: its result says so, and where the user's words go next.
+    assert "nothing was checked" in found["note"] and "pass_on" in found["note"]
 
 
 # --- events ---------------------------------------------------------------------------------------------------
