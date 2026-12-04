@@ -121,7 +121,7 @@ Your brief comes first. Then:
   waits until the screen stops changing: use it after a tap that loads something you cannot name.
 - Fill a field with interact type (or type_and_submit to type and press its key) on the field's number:
   never tap it first, and never type through the keyboard. Search with type_and_submit. Typing replaces
-  what a field holds.
+  what a field holds; append and prepend add to it, and type with an empty value clears it.
 - A window "not readable" because the bridge is not in that app is restarted by the runtime (Notices say
   so). If it stays unreadable, do not guess at it: go another way or report it.
 

@@ -49,6 +49,8 @@ class PageTab(FakeTab):
         self.asked.append(expression.rsplit(",", 2)[-2].strip('"'))
         if '"prepare"' in expression:
             return {"ok": True, "x": 200, "y": 20, "scrolled": False, "vv": {"x": 0, "y": 0, "w": 400, "h": 800}}
+        if '"aim"' in expression:  # still where prepare measured it
+            return {"ok": True, "x": 200, "y": 20, "vv": {"x": 0, "y": 0, "w": 400, "h": 800}}
         if '"delivered"' in expression:
             if isinstance(self.delivered, Exception):
                 raise self.delivered
@@ -128,7 +130,7 @@ def test_a_tap_that_asks_for_another_page_has_landed_and_the_old_page_is_left_al
     tab = PageTab(on_touch=ask_for_cart)
     r = asyncio.run(pages_with(tab).click(ADD))
     assert r == {"ok": True, "via": "chrome_tap", "navigated": True, "opening": "shop.test/cart"}
-    assert tab.asked == ["prepare"]  # never asked whether it got the touch, never clicked by script
+    assert len(tab.asked) == 2 and tab.asked[0] == "prepare"  # then aim: never asked whether it got the touch, never clicked by script
 
 
 def test_a_page_that_leaves_while_it_is_asked_about_the_touch_has_taken_it():
@@ -150,7 +152,7 @@ def test_a_page_silent_after_the_touch_is_not_tapped_again_by_script():
     tab = PageTab(delivered=TimeoutError())
     pages = pages_with(tab)
     r = asyncio.run(pages.click(ADD))
-    assert r["ok"] is False and "may or may not have happened" in r["error"]
+    assert r == {"ok": True, "via": "chrome_tap", "unconfirmed": True}
     assert "click" not in tab.asked
     assert pages.problems == [("web_tap_unanswered", "the page did not answer")]
 

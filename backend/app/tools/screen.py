@@ -54,6 +54,8 @@ class ReadPage(Tool):
     the text is shown. A list that loads more as you scroll shows only what has loaded."""
 
     tool: Literal["read_page"] = "read_page"
+    start: int = Field(0, description="Where to read on from in a long page: the character its Page text says "
+                                      "the shown part ends at. 0 (the default): from the top.")
 
 
 class AppAction(TurnTool):

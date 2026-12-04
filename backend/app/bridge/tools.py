@@ -12,7 +12,7 @@ import re
 
 MAX_BURST = 4
 WAIT_MAX = 5  # seconds a wait_for may hold the turn
-KEYS = ["back", "home", "recents", "enter", "hide_keyboard"]
+KEYS = ["back", "home", "recents", "enter", "hide_keyboard", "escape"]
 STATUSES = ["done", "needs_input", "blocked", "error"]
 SETTINGS = ["wifi", "mobile_data", "airplane", "bluetooth", "location", "dark_mode", "rotation", "brightness", "dnd", "keep_awake"]
 PACKAGE = re.compile(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+")
@@ -35,10 +35,11 @@ TOOLS = [
          "Act on ONE numbered element of Screen: tap, long-press, type into, scroll or set it. 'Interactions' lists exactly what "
          "each [n] accepts; anything else is rejected with the reason. This is the only way to touch the app itself, and "
          "numbers come from the live view, so you never need coordinates. "
-         "tap: buttons, tabs, list rows, links. type: put `value` into a field (replaces its text). prepend / append: add `value` "
+         "tap: buttons, tabs, list rows, links. type: put `value` into a field (replaces its text; an empty value=\"\" clears "
+         "the field). prepend / append: add `value` "
          "at the start / end of what a field holds, which stays exactly as it is (a line at the top of a note: value=\"Title\\n\"). "
-         "scroll_up/down/left/right: reveal more of a List or Scroll element; scroll_top/scroll_bottom jump a native list to its ends. "
-         "choose: pick the option whose text is `value` in a Select. set_value: `value` is min|max|up|down for a slider, rating bar or picker, "
+         "scroll_up/down/left/right: reveal more of a List or Scroll element; scroll_top/scroll_bottom jump a native list or a web page or area to its ends. "
+         "choose: pick the option whose text is `value` in a Select (a long one takes any of its options by name, also those not shown). set_value: `value` is min|max|up|down for a slider, rating bar or picker, "
          "or an exact date (YYYY-MM-DD), time (HH:mm) or number for a date or time picker or a slider (faster and exact vs. dragging).submit: press the keyboard's action key (search/go/next). focus: focus a field without typing. "
          "Examples: interact(element=12, interaction=\"tap\"); interact(element=3, interaction=\"type\", value=\"oat milk\"); "
          "interact(element=7, interaction=\"scroll_down\"); interact(element=9, interaction=\"choose\", value=\"Large\"); "
@@ -48,7 +49,7 @@ TOOLS = [
          "not depend on what an earlier one changes (tick two checkboxes; clear a field and type); never after a tap that navigates.",
          {"element": {"type": "integer", "description": "The [n] number of the element on Screen."},
           "interaction": {"type": "string", "enum": INTERACTIONS},
-          "value": {"type": "string", "description": "Only for type, choose and set_value."}},
+          "value": {"type": "string", "description": "Only for type, prepend, append, choose and set_value."}},
          ["element", "interaction"]),
     tool("type_and_submit",
          "Type `text` into a field and press its keyboard action key (search/go/done) in ONE step. Search is the most common "
@@ -60,7 +61,7 @@ TOOLS = [
          "Press a phone-level key. back: previous screen, or closes a dialog. home: leave to the launcher. recents: app switcher. "
          "enter: the Enter key. hide_keyboard: close the keyboard WITHOUT leaving the screen; use it, not back, when the keyboard "
          "covers the button you need (only while the keyboard is shown). These are NOT the app's own back arrow, Navigate up or logo: "
-         "those are numbered elements you tap with interact. home does nothing when the launcher is already showing; to start an app "
+         "those are numbered elements you tap with interact. escape (web pages only): the page's Escape key, closes its popup, menu or date picker. home does nothing when the launcher is already showing; to start an app "
          "use open_app. Examples: press_key(key=\"back\"); press_key(key=\"hide_keyboard\") before tapping a Pay button hidden behind the keyboard.",
          {"key": {"type": "string", "enum": KEYS}}, ["key"]),
     tool("swipe",
@@ -106,8 +107,10 @@ TOOLS = [
     #      {"query": {"type": "string", "description": "Part of a package ID or an app name."}}, ["query"]),
     tool("open_link",
          "Open a URL or deep link in the app that handles it, in one call: deep links skip all searching and navigating. "
-         "market://details?id=PACKAGE lands on an app's Play Store page (then tap Install); https://... opens a website when no app "
-         "fits; geo:30.27,-97.74?q=pizza opens Maps; tel:, sms:, mailto: work too. An app's own link scheme (google.navigation:q=PLACE "
+         "market://details?id=PACKAGE lands on an app's Play Store page (then tap Install); https://... opens in the installed app that "
+         "takes that site's links (a shop's app, YouTube, Drive), else in Chrome, and returns once the page has loaded; when you need the "
+         "web page itself (to read it, or because the app is not set up), pass package=\"com.android.chrome\". geo:30.27,-97.74?q=pizza "
+         "opens Maps; tel:, sms:, mailto: work too. An app's own link scheme (google.navigation:q=PLACE "
          "starts navigation in Maps; the ones your `app_skill` gives) opens when an installed app takes such links; when none does, the "
          "result says so: go through the app's screens or its https link. `package` forces one app to handle it. Only call of its turn. "
          "Examples: open_link(uri=\"market://details?id=com.instacart.client\"); "
@@ -116,7 +119,8 @@ TOOLS = [
     tool("wait_for",
          "Wait until the screen meets EVERY condition given, up to `timeout` seconds (default and max 5). It returns the moment the "
          "condition holds, and gives up early once the screen has stopped changing without it (nothing loading): then it is not coming. "
-         "With no condition, it waits for the screen to stop changing. Put it LAST in the turn of the tap, search or open_app that starts "
+         "With no condition, it waits for the screen to stop changing (on a web page: loaded, and still but for parts that keep "
+         "moving by themselves, such as a carousel or a clock). Put it LAST in the turn of the tap, search or open_app that starts "
          "the loading: the action and its wait cost one turn, and the screen you read next is the loaded one. Conditions: text (visible on "
          "screen), gone (no longer visible), activity (part of the screen's name). Name what you expect to see; a guess that never appears "
          "costs the time the screen takes to settle. Do not wait for what is already on screen, or for text inside a frame marked unreadable. "
@@ -263,8 +267,11 @@ def interactions_text(menu):
             if interaction == "type":
                 parts.append("type(any text)")
             elif interaction == "choose":
-                parts.append("choose(" + " | ".join(json.dumps(v, ensure_ascii=False) for v in values[:12]) +
-                             (f" | … {len(values)} in all" if len(values) > 12 else "") + ")")
+                named = [v for v in values if v is not None]
+                # A None entry: the element takes any of its options by name (screen.Element.by_name).
+                more = " | … any other by its name" if None in values else f" | … {len(named)} in all" if len(named) > 12 else ""
+                parts.append("choose(" + (" | ".join(json.dumps(v, ensure_ascii=False) for v in named[:12]) + more
+                                          if named else "any option by its name") + ")")
             elif interaction == "set_value":
                 parts.append("set_value(min|max|up|down)")
             else:
@@ -277,16 +284,19 @@ def op_step(label, op):
     return {"kind": "op", "label": label, "op": op, "run": lambda ops: ops.run(op)}
 
 
-def type_key(n, value, menu, found):
-    """The menu key that types `value` into element n, with the text filled in: (key, None) or (None, why)."""
+def type_key(n, value, menu, found, clear=False):
+    """The menu key that types `value` into element n, with the text filled in: (key, None) or (None, why). With
+    `clear`, an empty value is taken: it empties the field (a native field's setText(""), a web field's select-all
+    and Backspace)."""
     if (n, "type", None) not in found:
         return None, f"[{n}] does not accept type; it accepts: {', '.join(sorted({i for (el, i, _) in found if el == n})) or 'nothing'}."
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not (value or clear):
         return None, f"[{n}] type needs a non-empty value: the text to type."
     key = found[(n, "type", None)]
     description, action = menu[key]
     # The menu is this turn's own copy: the typed text goes into it so Session.execute runs the entry as is.
-    menu[key] = (f"Type {value!r} into [{n}]" + description.split(f"[{n}]", 1)[1].replace(" (replaces what the field holds)", ""),
+    menu[key] = ((f"Type {value!r} into [{n}]" if value else f"Clear [{n}]")
+                 + description.split(f"[{n}]", 1)[1].replace(" (replaces what the field holds)", ""),
                  {**action, "text": value})
     return key, None
 
@@ -314,11 +324,12 @@ def resolve(call, menu):
     if name == "press_key":
         key = args.get("key")
         wanted = {"back": "android_back", "home": "android_home", "recents": "android_recents",
-                  "enter": "enter", "hide_keyboard": "hide_keyboard"}.get(key)
+                  "enter": "enter", "hide_keyboard": "hide_keyboard", "escape": "escape"}.get(key)
         if wanted is None:
             return None, f"press_key.key must be one of {KEYS}."
         if wanted not in menu:
-            return None, "the keyboard is not shown, so hide_keyboard does nothing."
+            return None, ("escape is a web page's key: no Chrome page is on screen." if key == "escape"
+                          else "the keyboard is not shown, so hide_keyboard does nothing.")
         return {"kind": "keys", "keys": [wanted]}, None
     if name == "swipe":
         key = f"swipe_{args.get('direction')}"
@@ -352,12 +363,13 @@ def resolve(call, menu):
         if not offered:
             return None, f"element [{n}] has no interactions on this screen (it may be disabled, covered, or not on the screen)."
         if interaction in ("type", "prepend", "append"):
-            key, why = type_key(n, value, menu, found)
+            key, why = type_key(n, value, menu, found, clear=interaction == "type")
             if key and interaction != "type":  # added before or after what the field holds, which stays as it is
                 description, action = menu[key]
                 where = "start" if interaction == "prepend" else "end"
-                # Its own bridge command: one that does not know it (an older bridge, a web page) refuses it
-                # instead of replacing the whole field.
+                # Its own bridge command: one that does not know it (an older bridge, a WebView page) refuses it
+                # instead of replacing the whole field. A Chrome page takes it as keys with the caret at that end
+                # (chrome.py type_text).
                 menu[key] = (description.replace("Type ", f"Add at the {where} ", 1), {**action, "cmd": "insert_text", "at": where})
             return ({"kind": "keys", "keys": [key]}, None) if key else (None, why)
         if interaction == "set_value" and (n, "set_value", "min") in found and isinstance(value, str) \
@@ -371,6 +383,12 @@ def resolve(call, menu):
         key = found.get((n, interaction, value if needs_value else None))
         if key:
             return {"kind": "keys", "keys": [key]}, None
+        if interaction == "choose" and (n, "choose", None) in found and isinstance(value, str) and value.strip():
+            # An option not listed, by its name: the page matches it (web.js optionFor) or answers with the nearest.
+            free = found[(n, "choose", None)]
+            description, action = menu[free]
+            menu[free] = (description.replace("an option by its name", repr(value.strip())), {**action, "text": value.strip()})
+            return {"kind": "keys", "keys": [free]}, None
         if interaction not in offered:
             return None, f"[{n}] does not accept {interaction}; it accepts: {', '.join(offered)}."
         values = [v for (el, i, v) in found if el == n and i == interaction]

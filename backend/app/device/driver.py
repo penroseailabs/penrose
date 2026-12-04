@@ -12,12 +12,16 @@ import time
 
 from ..bridge.opscatalog import NOTIFIER
 from ..bridge.screen import (
+    DONE_AFTER,
+    UNCONFIRMED,
     body,
     changes,
+    chrome_page,
     collapse,
     describe_event,
     events_for_agent,
     loading,
+    page_in_front,
     performed,
     refusals,
     render,
@@ -289,6 +293,20 @@ class Driver:
             "left": (int(w * .85), h // 2, int(w * .15), h // 2), "right": (int(w * .15), h // 2, int(w * .85), h // 2),
         }[direction]
 
+    async def still_there(self, target):
+        """For a web element the new screen does not list: is it still in the page ("shown": in view, "unseen": out of
+        view) or gone from it (None)? Asked of the page by the element's own identity, not its number. None also
+        for anything else (a native element is found again by its key)."""
+        if target is None or not str(target.h).startswith("cdp:") or self.screen is None:
+            return None
+        if self.screen.find(target.key) or any(e.h == target.h for e in self.screen.elements.values()):
+            return None
+        with contextlib.suppress(DeviceError, OSError):
+            where = await self.device.call("where", h=target.h, process=target.process, timeout=5)
+            if where.get("ok") and where.get("connected"):
+                return "shown" if where.get("shown") else "unseen"
+        return None
+
     async def execute(self, description, action, target=None, look=True):
         """Do one checked action, look again, and set `last_result` to what it changed. `action` is a menu
         action of bridge.screen.options (an element command, a key or a gesture); `target` is the element it was checked
@@ -311,8 +329,26 @@ class Driver:
                     await self.device.swipe(x1, y1, x2, y2, 400)
                 return f"dragged {len(at) - 1} stroke{'s' if len(at) > 2 else ''} in [{action['n']}]"
             if "key" in action:
+                label = action.get("label", action["key"])
+                if self.screen is not None and (action["key"] == "escape" and chrome_page(self.screen)
+                                                or action["key"] == "back" and page_in_front(self.screen)):
+                    # On a Chrome page these are the page's (chrome.py web_key): Back closes its popup first and does
+                    # not silently close a tab with no earlier page. Back goes there only when the page is what is in
+                    # front: over a dialog, Chrome's menu or the keyboard it is Android's, as a person's would be.
+                    custom = "CustomTab" in str(self.screen.header.get("activity") or "")
+                    with contextlib.suppress(DeviceError, OSError):
+                        r = await self.device.call("web_key", h="cdp:root", key=action["key"], custom=custom, timeout=8)
+                        if not r.get("pass"):
+                            if r.get("held"):
+                                return f"held {label}, not pressed — {r.get('error')}"
+                            if not r.get("ok"):
+                                return f"pressed {label} — FAILED: {r.get('error')}"
+                            return f"pressed {label} via {r.get('via')}" + (f" — {r['said']}" if r.get("said") else "") \
+                                + (UNCONFIRMED if r.get("unconfirmed") else "")
+                    if action["key"] == "escape":
+                        return f"pressed {label} — FAILED: the page did not take the key"
                 await self.device.key(action["key"])
-                return f"pressed {action.get('label', action['key'])}"
+                return f"pressed {label}"
             args = {k: v for k, v in action.items() if k not in ("cmd", "n")}
             private = {}
             if isinstance(args.get("text"), str) and (ref := PRIVATE_REF.fullmatch(args["text"].strip())):
@@ -332,9 +368,21 @@ class Driver:
                 response = await self.device.call(action["cmd"], h=target.h, process=target.process, **private, **args)
                 if response.get("error") == "stale handle":
                     # The element was redrawn between reading and acting: find it again by its key.
-                    fresh = render(await self.device.snapshot_display()).find(target.key)
-                    if fresh:
+                    # On a web page only when one element has that key: two look-alikes ("+" beside each traveller,
+                    # after a list was redrawn) cannot be told apart, and the wrong one must not be hit. An app's
+                    # element keeps the first match, as it always has (its key holds its resource id).
+                    redrawn = render(await self.device.snapshot_display())
+                    same = [e for e in redrawn.elements.values() if e.key == target.key]
+                    page = str(target.h).startswith("cdp:")
+                    if len(same) == 1 or same and not page:
+                        fresh = same[0]
                         response = await self.device.call(action["cmd"], h=fresh.h, process=fresh.process, **private, **args)
+                    elif same:
+                        response = {"ok": False, "error": f"the screen changed since it was read and {len(same)} elements now "
+                                                          "look like it: look again and use the new numbers"}
+                    elif page:
+                        response = {"ok": False, "error": "the element is gone since the screen was read: look again "
+                                                          "and use the new numbers"}
             return performed(action, target, response)
 
         kind = action.get("cmd") or action.get("key") or "gesture"
@@ -360,7 +408,28 @@ class Driver:
         await self.observe(after_action=True, settle_in=through, gesture=gesture)
         if self.signin_offer and action.get("cmd") in ("click", "focus"):
             await self.await_signin_offer(before)
-        outcome = changes(before, self.screen, target) if before else ""
+        kept = await self.still_there(target)
+        outcome = changes(before, self.screen, target, kept=kept) if before else ""
+        if outcome and UNCONFIRMED in how:  # the page did not confirm the action, but the look after it changed
+            how = how.replace(UNCONFIRMED, DONE_AFTER)
+        if action.get("cmd") in ("set_text", "insert_text") and " — the field now holds ''" in how and before is not None:
+            # A field that takes no text and opens a search of its own (a read-only "From" that opens a full-screen
+            # picker): it was not the field that dropped the text, the text goes into the field that opened.
+            known = {e.key for e in before.elements.values()}
+            opened = next((e for e in self.screen.elements.values() if e.editable and "focused" in e.flags
+                           and e.key not in known), None)
+            if opened is not None:
+                how = how.split(" — the field now holds ''", 1)[0] + \
+                    f" — this field opens a picker: type into the field that opened, [{opened.n}]"
+        if isinstance(field := (self.screen.snapshot.get("web_after") or {}).get("field"), dict):
+            # A suggestion tapped under the field being typed in (web.js settle): whether it was picked is the field's.
+            said = f"the field{(' ' + repr(field['name'])) if field.get('name') else ''} now " + (
+                f"shows {field['shows']!r}" if field.get("shows") else f"holds {field.get('now', '')!r}")
+            outcome = f"{outcome}; {said}" if outcome else said
+        if not outcome and "drag" in action and before is not None and self.screen is not None \
+                and before.text == self.screen.text:
+            # A canvas or a slider the drag did not reach: say so rather than leave "dragged 1 stroke" as if it took.
+            outcome = "the screen text shows no change (a drawing would not show in it: take a screenshot to check)"
         # What the app showed in answer to the action.
         shown = [describe_event(e) for e in collapse(events_for_agent(self.pending_events))
                  if e.get("type") in ("toast", "snackbar", "dialog_shown", "crash")]

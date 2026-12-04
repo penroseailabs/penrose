@@ -106,6 +106,8 @@ class FrameTab(FakeTab):
             return {"text": "Card chosen"} if context == 2 else {"text": "Pay now"}
         if '"prepare"' in expression:
             return {"ok": True, "x": 35, "y": 115, "scrolled": False, "vv": {"x": 0, "y": 0, "w": 400, "h": 500}}
+        if '"aim"' in expression:
+            return {"ok": True, "x": 35, "y": 115, "vv": {"x": 0, "y": 0, "w": 400, "h": 500}}
         if '"rect"' in expression:
             return {"ok": True, "fo": [0, 320]}  # the sheet slid up a little since the look
         if '"delivered"' in expression:

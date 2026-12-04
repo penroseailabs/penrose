@@ -22,6 +22,7 @@ import re
 import shlex
 import time
 
+from .chrome import CHROME, OPEN_WAIT
 from .devices import KEYS, DeviceError
 from .opscatalog import CATALOG, NOTIFIER, catalog_text, is_change  # noqa: F401
 from .screen import render
@@ -37,6 +38,7 @@ URI_SCHEMES = ("http", "https", "market", "geo", "mailto", "tel", "sms", "smsto"
 URI_REFUSED = ("intent", "android-app", "file", "content", "javascript", "data", "blob", "about", "view-source", "vbscript")
 URI_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]{0,63}")
 BROWSABLE = "-a android.intent.action.VIEW -c android.intent.category.BROWSABLE"
+PERMISSION_DIALOGS = re.compile(r"permissioncontroller$")  # Android's "Allow ... to ...?" dialog, over the app that asks
 # The penrose home app (android/home): the phone's launcher, which knows every app's name and its shortcuts, and
 # is the only app Android lets start one.
 HOME_SOCKET = "relayhome"
@@ -647,6 +649,9 @@ class Ops:
             raise OpError(f"uri must be a link: {', '.join(s + ':' for s in URI_SCHEMES)} or an installed app's own "
                           "link scheme" + (f"; {scheme}: links are never opened" if scheme in URI_REFUSED else ""))
         target = f" -p {package_of(op)}" if op.get("package") else ""
+        chrome = getattr(self.device, "chrome", None)
+        web = scheme in ("http", "https") and chrome is not None and op.get("package") in (None, "", CHROME)
+        before = await chrome.tab_ids() if web else None  # a tab not among these is the one the link opened
         if scheme in URI_SCHEMES:
             how, handler = "-a android.intent.action.VIEW", ""
         else:
@@ -663,7 +668,47 @@ class Ops:
             raise OpError(f"nothing opened {uri[:80]}: {out.splitlines()[-1][:200]}")
         # "android" is the system's "Open with" list: several apps take the link, and the screen asks which.
         where = f" in {handler}" if handler and handler != "android" else ""
+        if web:
+            return await self.opened_web(uri, before, chrome, out)
         return {"summary": f"opened {uri[:100]}{where}"}
+
+    async def opened_web(self, uri, before, chrome, out):
+        """An http(s) link: Android gives it to an app that has claimed the site's links (a shop's app, Drive), else to
+        Chrome; `am start -W` says which (`out`: its "Activity:" line). That is said, with how to get the web page
+        instead. In Chrome the call returns once the page can be read (chrome.opened, at most OPEN_WAIT seconds), so
+        the look after it reads the page and not the app it left; a page that stays blank says so, with what a blank
+        page usually is."""
+        shown = uri[:100]
+        started = re.search(r"^Activity: ([\w.]+)/", out, re.M)
+        taker = started.group(1) if started else ""
+        window, app = await self.front()
+        front = app or window
+        if taker and taker not in (CHROME, "android"):
+            if PERMISSION_DIALOGS.search(taker):
+                said = f"an app took {shown}, and Android asks for one of its permissions first"
+            elif taker in (front, window):
+                said = f"opened {shown} in {taker}: that app takes this site's links"
+            else:  # an app that passes the link on, or that cannot show it now (not set up), and went
+                said = (f"handed {shown} to {taker}, the app that takes this site's links, but {front or 'nothing'} is "
+                        "in front: it did not show it")
+            return {"summary": f"{said}. For the web page itself, open_link it again with package=\"{CHROME}\"",
+                    "app": taker}
+        if front != CHROME:
+            return {"summary": f"opened {shown}"}
+        page = await chrome.opened(uri, before)
+        if page is None:
+            return {"summary": f"opened {shown} in Chrome, which has not shown the page yet: look at the screen"}
+        title = f' "{" ".join(str(page.get("title") or "").split())[:80]}"' if page.get("title") else ""
+        if page.get("why") == "content":
+            return {"summary": f"opened {shown} in Chrome: the page{title} has loaded", "page": page}
+        if page.get("why") == "empty":
+            return {"summary": f"opened {shown} in Chrome: the page{title} finished loading with nothing on it. A blank "
+                               "page is one that draws itself late (wait_for its text once), an error or block page (its "
+                               "title says), or one that shows its content after a tap; opening it again will not help",
+                    "page": page}
+        return {"summary": f"opened {shown} in Chrome: the page{title} is still loading after {OPEN_WAIT:.0f} s "
+                           f"({page.get('ready') or 'no document yet'}). wait_for the text you expect once; do not open "
+                           "it again", "page": page}
 
     async def op_stop(self, op):
         package = package_of(op)
@@ -1048,6 +1093,13 @@ class Ops:
                 pass
         await asyncio.sleep(min(0.4, wait))
 
+    def page_in_front(self, snapshot):
+        """The ChromePages of a Chrome page that is the screen in front (it was just read), else None."""
+        chrome = getattr(self.device, "chrome", None)
+        if chrome is None or not snapshot.get("web_page") or snapshot.get("pkg") != CHROME or chrome.visible is None:
+            return None
+        return chrome
+
     async def wait(self, op, patient):
         """wait_for (patient) or check. A wait ends as soon as its conditions hold, or once the screen has settled
         without them (SETTLED_S with nothing changing and nothing loading): the app has stopped, so holding the
@@ -1062,6 +1114,10 @@ class Ops:
         missing = []
         reading, quiet_since, settled = None, started, False
         read_cost = 0.0  # how long the last read of the screen took
+        # A Chrome page in front says itself when it has stopped changing (chrome.quiet): a carousel, a clock or a
+        # ticker never lets its screen text stay the same, and a wait on it ran to its timeout as "still changing".
+        # None: not asked yet; False: it could not be asked, and the screen text decides as for an app.
+        page_said = None
         while True:
             before = time.monotonic()
             screen, snapshot = await self.screen()
@@ -1072,23 +1128,51 @@ class Ops:
                 reading, quiet_since = seen, now
             if op.get("event") or events:
                 await self.poll_events(snapshot, cursors, events)
-            settled = now - quiet_since >= SETTLED_S and "loading" not in screen.text.lower()
+            page = self.page_in_front(snapshot) if patient and page_said is not False else None
+            settled = page is None and now - quiet_since >= SETTLED_S and "loading" not in screen.text.lower()
             if conditions:
                 met, missing = await self.evaluate(op, screen, snapshot, events)
             else:
                 met, missing = settled, ["the screen was still changing"]
             if met or now >= deadline or settled:
                 break
-            await self.next_change(snapshot, deadline - now)
+            if page is not None:
+                # With a condition, back to the screen as soon as anything new changes on the page (and every
+                # CHANGE_WAIT at most); without one, the page's own quiet is the answer.
+                said = await page.quiet(min(deadline - now, CHANGE_WAIT) if conditions else deadline - now,
+                                        SETTLED_S, on_change=bool(conditions), fresh=page_said is None)
+                page_said = said if said is not None else False
+                if said is not None and said.get("quiet"):
+                    # A short "Loading…" of the page's own, not the word in its address or in a paragraph.
+                    if not re.search(r'"[^"\n]{0,20}\bloading\b[^"\n]{0,20}"', screen.text.lower()):
+                        settled = True  # nothing new since the screen was read: what it showed stands
+                        met = met or not conditions
+                        break
+                    # Still and saying it is loading (a spinner waiting on the site): not settled, read again.
+                    said["ready"], said["quiet"] = "it says it is loading", False
+                    await asyncio.sleep(min(0.4, max(deadline - time.monotonic(), 0)))
+                if said is None:
+                    await self.next_change(snapshot, deadline - now)
+            else:
+                await self.next_change(snapshot, deadline - now)
             # A read that would end past the deadline is not started: on a phone that takes seconds per read (an app
             # hanging, 2026-11-24) a 5 s wait ran 10 s and more. What was read last stands as the outcome.
             if time.monotonic() + read_cost > deadline:
                 break
         waited = int((time.monotonic() - started) * 1000)
+        web = page_said if isinstance(page_said, dict) else None
+        moving = "; " + ", ".join(web["moving"]) + " keeps changing by itself" if web and web.get("moving") else ""
         if met:
-            summary = ("is true now" if not patient else f"the screen settled after {waited}ms" if not conditions
+            summary = ("is true now" if not patient else
+                       f"the page has loaded and stopped changing after {waited}ms{moving}" if web and not conditions
+                       else f"the screen settled after {waited}ms" if not conditions
                        else f"condition met after {waited}ms")
             return {"summary": summary, "waited_ms": waited, "met": True}
+        if web and not conditions:
+            if web.get("ready") == "complete" and web.get("why") != "navigating":
+                return {"summary": f"the page has loaded but was still changing when the wait ended ({waited}ms)"
+                                   f"{moving}: read it as it is", "waited_ms": waited, "met": False, "settled": False}
+            missing = ["the page was still loading" + (f" ({web['ready']})" if web.get("ready") else "")]
         excerpt = "\n".join(screen.text.splitlines()[:12])
         how = ("not true: " if not patient else f"gave up after {waited}ms, the screen settled without it: " if settled
                else f"timed out after {waited}ms: ")

@@ -41,8 +41,38 @@ def test_a_long_page_is_cut_at_a_line_with_a_note():
     page = [web(f"Item {i} costs ${i}00") for i in range(200)]
     text = reading_text(page, 300)
     lines = text.splitlines()
-    assert lines[-1].startswith("(… the rest of the page,") and lines[-1].endswith("more characters, is not shown)")
+    assert lines[-1].startswith("(… the rest of the page,") and "read_page with start=" in lines[-1]
     assert all(line.startswith("Item ") for line in lines[:-1]) and len(text) < 400
+
+
+def test_a_long_page_reads_on_from_where_the_cut_said():
+    page = [web(f"Item {i} costs ${i}00") for i in range(200)]
+    first = reading_text(page, 300)
+    start = int(first.rsplit("start=", 1)[1].rstrip(")"))
+    second = reading_text(page, 300, start).splitlines()
+    shown = [line for line in first.splitlines() if line.startswith("Item ")]
+    assert second[0].startswith("(… the page's first") and second[1] == f"Item {len(shown)} costs ${len(shown)}00"
+    assert "start=" in second[-1]
+
+
+def test_a_line_longer_than_the_limit_is_read_on_in_parts_never_the_same_part_twice():
+    # One paragraph longer than a read (an article's body as one text), between short lines; and one word longer still.
+    page = [web("Intro"), web(" ".join(f"word{i}" for i in range(400))), web("x" * 700), web("Footer")]
+    whole = reading_text(page, 100_000)
+    start, parts = 0, []
+    for _ in range(40):
+        text = reading_text(page, 300, start)
+        body = [line for line in text.splitlines() if not line.startswith("(… ")]
+        parts.append("\n".join(body))
+        if "start=" not in text.splitlines()[-1]:
+            break
+        new = int(text.rsplit("start=", 1)[1].rstrip(")"))
+        assert new > start, "read_page must move on"
+        start = new
+    else:
+        raise AssertionError("never reached the end")
+    assert len(parts[0]) > 150  # the first read is not only the short line before the long one
+    assert "".join("".join(parts).split()) == "".join(whole.split())  # every character once, in order
 
 
 def test_the_page_on_screen_is_the_topmost_one_with_its_process_and_state():
