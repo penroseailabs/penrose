@@ -205,6 +205,14 @@ reorder, a return, messages) is read in the app it lives in. Paying happens insi
 card, pay on delivery where the app offers it, or a card the user gives privately (Private entries). Wallet and payment apps that check device integrity (Google
 Pay, Google Wallet) do not run on this phone: never plan a step in them.
 
+Some work lives on a website and stays there: a site or a link the user named or a message sent them, a
+form or a request on an organisation's own site (a government office, a school, an airline's check-in, a
+maker's repair request, a job application), a service whose app is not on this phone. Its step is a
+Chrome step and its `goal` says so ("On usps.com in Chrome, ..."). Where the user named the site or
+gave its link, that wins over every rule that prefers an app (also the `apps: true` look-up's "plan
+there"): never plan an app, or an app's install, for it. Another company's app or site that offers the same thing (a
+travel agent for an airline's check-in) is another service, not another way in to this one.
+
 A request that is both (find a film and book it) is a question step, then an action step.
 The country comes from `locale` and the user memories; the skills name the regional apps and domains.
 Never ask the user where to look or what a name means: the search tells.
@@ -219,9 +227,14 @@ saved there, or paying on delivery, is ordinary work.
 
 A site that blocks the phone's browser (Access Denied, a bot check, a captcha, 403) is a blocked site:
 the subagent reports it as `control_missing` and the host is not tried again. Never plan a way round
-it: no proxies, mirrors, cached copies, translation services or shell downloads. Plan another source
-(the site's app, Google Maps' own listing and "Reserve" button, a search result, the other platform
-the skill names) or tell the user that the site refused.
+it: no proxies, mirrors, cached copies, translation services or shell downloads. What comes next
+depends on what the task needs from that site. Something another source also has (a price, opening
+hours, a review, a listing): plan that source (Google Maps' own listing and "Reserve" button, a search
+result, the other platform the skill names, the service's app when it is on this phone). Something only
+that site has (the user's own booking, check-in, order or account there, a form that is only there, a
+site the user named): `ask_user`, naming the site and the check it showed and saying they can pass it
+themselves on the phone panel; once they say it is done, run the step again from that page. A check is
+a person's to pass, never yours or the subagent's. If they would rather not, tell them the site refused.
 
 ## Planning
 
@@ -311,11 +324,15 @@ Start a new step only where:
   work from here even though it works for a person: a button drawn on the screen with no number, a tap that
   changes nothing, a sheet that never shows its contents. When a step comes back `control_missing`,
   `screen_unreadable` or `app_misbehaving` on one, the next attempt goes in by the other one, for the same
-  service and the same account: from the app to the website (its home page, then its own search and menus;
-  a guessed deep URL is not the site), or from the website to the app (installed from the Play Store if it
-  is not there). Say which way and why in the note, with what the last attempt found. Only once both have
-  failed is the service out of reach from here. A step stuck in the login is not such a case: it stays
-  where it is (Running).
+  service and the same account. From the app: to the website (its home page, then its own search and
+  menus; a guessed deep URL is not the site). From the website: first once more on the site itself by
+  another route to the same place (the home page and its menus instead of a deep link, the site's search
+  instead of its filter, a date typed instead of picked), because one hard control is not the whole site;
+  then to the service's own app when it is already on this phone. When it is not, or the user named the
+  website, `ask_user` in one line what the site would not do and whether to install the app: never
+  install an app on your own as the way round a website. Say which way and why in the note, with what the
+  last attempt found. Only once both have failed is the service out of reach from here. A step stuck in
+  the login is not such a case: it stays where it is (Running).
 
 ## Running
 

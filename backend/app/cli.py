@@ -6,7 +6,7 @@ the numbered screen and what each element accepts; `--json` for programs.
     relay phone screen [--shot FILE]         the screen now (--shot also saves a masked JPEG)
     relay phone tap N | long-press N | type N TEXT | submit N TEXT | scroll N up|down|left|right|top|bottom
                 choose N TEXT | set N min|max|up|down
-    relay phone key back|home|recents|enter|hide-keyboard | swipe up|down|left|right
+    relay phone key back|home|recents|enter|hide-keyboard|escape | swipe up|down|left|right
     relay phone open APP | link URL [--package ID] | apps QUERY
     relay phone wait [TEXT] [--gone TEXT] [--activity NAME] [--seconds N]
     relay phone setting NAME VALUE | location LAT LNG | grant PACKAGE PERMISSION...
@@ -624,7 +624,7 @@ def parser():
     q = ph.add_parser("set", help="set slider, rating or picker N")
     q.add_argument("n", type=int)
     q.add_argument("value", choices=["min", "max", "up", "down"])
-    ph.add_parser("key", help="a system key").add_argument("key", choices=["back", "home", "recents", "enter", "hide-keyboard"])
+    ph.add_parser("key", help="a system key").add_argument("key", choices=["back", "home", "recents", "enter", "hide-keyboard", "escape"])
     ph.add_parser("swipe", help="a finger swipe across the screen").add_argument("direction", choices=["up", "down", "left", "right"])
     q = ph.add_parser("open", help="open an app by name or package")
     q.add_argument("app", nargs="+")

@@ -14,7 +14,7 @@ def test_a_field_that_drops_words_says_so():
 
 def test_a_field_that_took_it_says_nothing_more():
     result = performed({"cmd": "set_text", "text": "8 servings"}, field(), {"via": "setText", "now": "8 servings"})
-    assert result == "typed into [14] new_servings via setText"
+    assert result == "typed into [14] Servings via setText"
 
 
 def test_a_private_entry_is_never_echoed():
@@ -32,7 +32,7 @@ def test_no_readback_no_claim():
 def test_text_added_to_a_field_is_checked_where_it_was_added():
     note = "9pej0L48OHebXPVJPN3g\n\nInconceivable!\n"
     added = performed({"cmd": "set_text", "text": "9pej0L48OHebXPVJPN3g\n\n", "at": "start"}, field(), {"via": "insert", "now": note})
-    assert added == "typed into [14] new_servings via insert"
+    assert added == "typed into [14] Servings via insert"
     lost = performed({"cmd": "set_text", "text": "Title\n", "at": "end"}, field(), {"via": "insert", "now": "Body"})
     assert "the field now holds 'Body'" in lost
 

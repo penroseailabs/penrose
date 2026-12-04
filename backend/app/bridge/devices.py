@@ -101,7 +101,7 @@ MAX_REPLY_BYTES = 32 * 1024 * 1024
 # a scroll) may already have happened in the app, and is resent only when the bridge was gone before it read
 # the request (the connection closed or broke), never after a timeout.
 READ_ONLY = {"hello", "diag", "snapshot", "settle", "changed", "events", "network", "web_page", "inspect", "prefs_list",
-             "prefs_get", "list_data", "text"}
+             "prefs_get", "list_data", "text", "where"}
 # Window types that are device chrome rather than content.
 SYSTEM_CHROME = {"STATUS_BAR", "STATUS_BAR_ADDITIONAL", "NAVIGATION_BAR", "NAVIGATION_BAR_PANEL", "WALLPAPER",
                  "SCREENSHOT", "SECURE_SYSTEM_OVERLAY", "ACCESSIBILITY_OVERLAY", "DOCK_DIVIDER", "POINTER"}
@@ -119,6 +119,7 @@ ACCESSIBILITY_DUMP = "/data/local/tmp/relay-accessibility.xml"
 # chooser is one of the system's) cannot be restarted to load the bridge, so it is read through accessibility too.
 SYSTEM_PACKAGES = {"android", "com.android.systemui", "com.android.phone", "com.android.stk"}
 UNLISTED_GRACE = 2.5
+PICKER_SHOWN = 2.5  # seconds the look after a file input's tap waits for Android's picker to be the focused window
 LIST_CLASSES = ("ListView", "RecyclerView", "GridView")
 
 
@@ -325,7 +326,25 @@ class XposedDevice:
         layout to be `quiet` ms old, so an app that has just come up is not read mid-layout. `events_since`
         ({process: seq}, unknown processes from 0): each app's events since then come back in "events"
         ({process: {seq, events}}), saving a round trip per app."""
-        settled, left = (await self.settle(settle)) if settle else (None, 0)
+        # An action on a Chrome page: the page settles too (the keyboard, a scroll, suggestions); what it said of
+        # the field a tapped suggestion was for goes into the result (driver.execute). Both at once: the look waits
+        # for the longer of the two, not for one after the other.
+        settled, left, web_after = None, 0, None
+        if settle:
+            (settled, left), web_after = await asyncio.gather(self.settle(settle), self.chrome.settle_after())
+        if isinstance(web_after, dict) and web_after.get("picker") and visible is None:
+            # A file input's tap: Chrome is already hidden, but Android's picker takes a moment more to be the focused
+            # window; read before it, the look showed the page as if nothing had opened. Bounded (PICKER_SHOWN).
+            deadline = time.monotonic() + PICKER_SHOWN
+            while True:
+                visible, bridges = await self.display_and_bridges()
+                focus = next((w for w in visible if w.get("focused")), {})
+                # Anything but Chrome's own screen taking the focus is the change waited for (the picker, or a
+                # permission question, Chrome's own included).
+                left_chrome = focus.get("package") not in (None, CHROME) or focus.get("type") not in (None, "BASE_APPLICATION")
+                if left_chrome or time.monotonic() > deadline:
+                    break
+                await asyncio.sleep(0.25)
         if visible is None or bridges is None:
             read_visible, read_bridges = await self.display_and_bridges()
             visible = read_visible if visible is None else visible
@@ -380,6 +399,7 @@ class XposedDevice:
         await self.read_by_accessibility(composite)
         focused = next((w for w in visible if w["focused"]), visible[0] if visible else {})
         main = snapshots.get(focused.get("process"), {})
+        self.chrome.ime = any(w["type"] == "INPUT_METHOD" for w in visible)
         chrome_problems = await self.attach_chrome_page(composite)
         web_page = chrome_problems is not None
         return {
@@ -392,6 +412,7 @@ class XposedDevice:
             "web_page": web_page,  # a Chrome page is on screen, read over DevTools
             "notifier": NOTIFIER in bridges,
             "settle": settled,
+            "web_after": web_after if isinstance(web_after, dict) else None,
             # When each app's snapshot was taken (its bridge's uptime): `changed` since then is the next change.
             "uptimes": {p: s.get("uptime") for p, s in snapshots.items() if s.get("uptime") is not None},
             "events": {p: {"seq": s.get("events_seq"), "events": s.get("events", [])}

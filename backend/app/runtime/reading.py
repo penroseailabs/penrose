@@ -59,10 +59,12 @@ def words(node):
     return said
 
 
-def reading(nodes, limit):
-    """The page's elements (web_page's tree) as reading text, cut at `limit` characters with a note saying so,
-    and its images by the number the text gives them ({3: node}): the ones big enough to show the user something
-    (pictures.MIN_PICTURE_SIDE), icons and spacers left out."""
+def reading(nodes, limit, start=0):
+    """The page's elements (web_page's tree) as reading text, cut at `limit` characters with a note saying so and
+    where to read on (read_page start=N), and its images by the number the text gives them ({3: node}): the ones
+    big enough to show the user something (pictures.MIN_PICTURE_SIDE), icons and spacers left out. `start`: the
+    character to show the text from (one inside a word moves back to its line's start). A line longer than a read
+    is cut between words, so each read moves on."""
     lines, images = [], {}
 
     def walk(node, depth):
@@ -81,12 +83,29 @@ def reading(nodes, limit):
         walk(node, 0)
     kept = [line for i, line in enumerate(lines) if i == 0 or line.strip() != lines[i - 1].strip()]
     text = "\n".join(kept)
-    if len(text) > limit:
-        cut = text[:limit].rsplit("\n", 1)[0]
-        text = cut + f"\n(… the rest of the page, {len(text) - len(cut)} more characters, is not shown)"
-        images = {n: node for n, node in images.items() if f"(image {n})" in cut or f'(image {n} "' in cut}
-    return text, images
+    first = 0
+    if 0 < start < len(text):
+        # A start this gave (after a line's end or a space) is kept as is; one inside a word goes back to the start of
+        # its line, or of its word, when that is near (a word longer than a read was cut inside it: no further back).
+        line = text.rfind("\n", 0, start) + 1
+        word = max(line, text.rfind(" ", 0, start) + 1)
+        first = start if text[start - 1].isspace() else line if start - line < limit // 2 else \
+            word if start - word < limit // 2 else start
+    rest = text[first:]
+    if len(rest) > limit:
+        head = rest[:limit]
+        cut = head.rsplit("\n", 1)[0] if "\n" in head else ""
+        if len(cut) < limit // 2:  # a line longer than a read follows: it is cut between words, so the read moves on
+            space = head.rfind(" ")
+            cut = head[:space] if space > len(cut) else cut or head
+        on = first + len(cut) + (1 if rest[len(cut)].isspace() else 0)
+        rest = cut + f"\n(… the rest of the page, {len(rest) - len(cut)} more characters: read_page with start={on})"
+    if first:
+        rest = f"(… the page's first {first} characters, read before, are not shown again)\n" + rest
+    if first or len(text) > limit:
+        images = {n: node for n, node in images.items() if f"(image {n})" in rest or f'(image {n} "' in rest}
+    return rest, images
 
 
-def reading_text(nodes, limit):
-    return reading(nodes, limit)[0]
+def reading_text(nodes, limit, start=0):
+    return reading(nodes, limit, start)[0]

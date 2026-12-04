@@ -78,6 +78,8 @@ class Socket:
             return {"text": doc["text"]}
         if '"prepare"' in expression:
             return {"ok": True, "x": 35, "y": 15, "scrolled": False, "vv": VV}
+        if '"aim"' in expression:
+            return {"ok": True, "x": 35, "y": 15, "vv": VV}
         if '"rect"' in expression:
             element = int(expression.rsplit(".act(", 1)[1].split(",")[1])
             return {"ok": True, "fo": self.rects[(session, element)]}

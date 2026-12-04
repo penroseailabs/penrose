@@ -101,8 +101,9 @@ BLOCK_PAGE = re.compile(
 BLOCKED_NOTICE = (
     'The page at {host} is blocking this browser ("{title}"). That is final for this host in this session: do not '
     "reload it, open it through a proxy, mirror, cache, translation service or other site, or fetch it with a shell "
-    "command. Use another source (a search result, the app, Google Maps), or report it as a blocked site "
-    "(cause control_missing)."
+    "command. If the step only needs information, use another source (a search result, Google Maps). If its work "
+    "can only be done on this site, leave the page open and report it as a blocked site (cause control_missing) "
+    "with the check's words: the user can pass it on the phone panel."
 )
 # Android's "<app> isn't responding" dialog: its Wait button's id, how many times the runtime waits it out per look,
 # and how long it gives the app each time (see PhoneAgent.wait_out_not_responding).
@@ -708,10 +709,11 @@ class PhoneAgent:
     def forget_page(self):
         self.page_text, self.page_url, self.page_images = "", "", {}
 
-    async def read_page(self, auto=False):
+    async def read_page(self, auto=False, start=0):
         """read_page: the whole web page on screen as reading text (runtime/reading.py), shown in the next turn's
         state and every turn after it while the screen stays on that page. Returns the line for the agent's
-        Last result. `auto`: the runtime reads a page that has just opened (read_new_page)."""
+        Last result. `auto`: the runtime reads a page that has just opened (read_new_page). `start`: the character
+        of a long page's text to show it from (the part before it was shown by an earlier read)."""
         page = page_on_screen(self.driver.screen)
         label = "read_page (by the runtime: a new page opened)" if auto else "read_page"
         if page is None:
@@ -725,7 +727,7 @@ class PhoneAgent:
             answer = await self.driver.device.call("web_page", process=page.process, h=page.handle, timeout=15)
             if not answer.get("ok"):
                 return False, f"FAILED: {answer.get('error') or 'the page could not be read'}", {}
-            text, self.page_images = reading(answer.get("nodes") or [], settings.page_read_chars)
+            text, self.page_images = reading(answer.get("nodes") or [], settings.page_read_chars, start)
             if not text:
                 return True, "the page has no readable text: look at the screen, or request_screenshot", {}
             title, url = answer.get("title") or page.title, answer.get("url") or page.url
@@ -1281,6 +1283,7 @@ class PhoneAgent:
         results, notes = [], []
         place = self.place()  # the screen this turn was decided on, which its log line is about
         logged = reading = False
+        page_start = 0
         # Log lines, notes, progress, a checkpoint, read_page and a screenshot request may join any turn and cost
         # no phone action; the picture is taken and the page read after the turn's actions.
         rest, clips = [], []
@@ -1293,6 +1296,10 @@ class PhoneAgent:
                     logged = True
             elif name == "read_page" and "read_page" in self.agent.classes:
                 reading = True
+                try:
+                    page_start = max(0, int((call.get("arguments") or {}).get("start") or 0))
+                except (TypeError, ValueError):
+                    page_start = 0
             elif name == "checkpoint" and self.checkpoints:
                 if (tool := own_tool(self.agent, "checkpoint", [call])) and self.apply_checkpoint(tool):
                     results.append("checkpoint kept")
@@ -1384,7 +1391,7 @@ class PhoneAgent:
                 mem["last"] = "; ".join(results)
                 return await self.end(reason)
         if reading and not end and kind != "final":
-            results.append(await self.read_page())
+            results.append(await self.read_page(start=page_start))
         elif not end and kind in ("screen", "op", "solo") and "read_page" in self.agent.classes:
             if line := await self.read_new_page():
                 results.append(line)

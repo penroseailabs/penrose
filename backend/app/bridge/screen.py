@@ -31,7 +31,8 @@ SCROLL_FLAGS = {"can_scroll_down": "down", "can_scroll_up": "up", "can_scroll_ri
 SCROLL_ENDS = {"can_scroll_up": "top", "can_scroll_down": "bottom", "can_scroll_left": "left end", "can_scroll_right": "right end"}
 SCROLL_BEYOND = {"can_scroll_up": "above", "can_scroll_down": "below", "can_scroll_left": "to the left", "can_scroll_right": "to the right"}
 SHOWN_FLAGS = ["checked", "selected", "focused", "disabled", "password", "spinner",
-               "covered", "required", "readonly", "invalid", "loading", "modal", "blocked_frame", "picker"]
+               "covered", "required", "readonly", "invalid", "loading", "modal", "blocked_frame", "picker",
+               "offscreen"]  # a page control outside the visible part (under the keyboard, past an edge: web.js)
 MAX_SCREEN_CHARS = 14000
 # The word before a web text line that says what kind of words they are.
 LEADS = {"heading": "heading ", "dialog": "dialog ", "alert": "alert ", "status": "status ", "progress": "progress "}
@@ -141,6 +142,15 @@ def clip_middle(s, limit, tail=50):
     return clip_words(s, limit - len(end) - 3).rstrip("…") + " … " + end
 
 
+def label_of(words, node):
+    """An element's label, at most 160 characters. An app's row keeps its end (clip_middle: the price comes last); a
+    web control is cut at its end and says so, since its middle is often what tells two apart (a card's departure
+    time): read_page has the whole of it."""
+    if node.get("dom") and len(words) > 160:
+        return clip_words(words, 150).rstrip("…") + "… (cut)"
+    return clip_middle(words, 160)
+
+
 TIME_OF_DAY = re.compile(r"\b\d{1,2}:\d{2}\b")
 
 
@@ -218,8 +228,17 @@ class Element:
 
     @property
     def adjustable(self):
-        """A slider, rating bar or number picker the bridge can set to a value directly."""
-        return "adjust" in self.flags and not {"disabled", "covered"} & self.flags and not self.node.get("dom")
+        """A slider, rating bar or number picker the bridge can set to a value directly; a web slider on a Chrome
+        page too (chrome.py set_value), not one in an app's WebView."""
+        return "adjust" in self.flags and not {"disabled", "covered"} & self.flags and (
+            not self.node.get("dom") or str(self.h).startswith("cdp:"))
+
+    @property
+    def by_name(self):
+        """A Chrome page's select longer than its listed choices: any option is chosen by its name (web.js optionFor).
+        An app's WebView runs its own copy of the page script, which may match exact names only: listed choices there."""
+        total = self.node.get("nchoices") or len(self.node.get("choices") or [])
+        return str(self.h).startswith("cdp:") and total > 12
 
     @property
     def native_list(self):
@@ -249,7 +268,7 @@ class Element:
         parts = [self.role + (f"<{c}>" if not self.label and (c := app_class(self.node)) and c != self.role else "")]
         if self.label:
             parts.append(f'"{self.label}"')
-        if self.node.get("dom") and {"edit", "select"} & self.flags and self.node.get("text"):
+        if self.node.get("dom") and {"edit", "select", "adjust"} & self.flags and self.node.get("text"):
             parts.append(f'value="{clip_words(clean(self.node["text"]), 80)}"')
         if self.node.get("hint") and self.node.get("hint") != self.label:
             parts.append(f'hint="{self.node["hint"]}"')
@@ -274,8 +293,16 @@ class Element:
         if self.node.get("webview") and (wait := web_wait(self.node)):
             parts.append(f'waiting="{wait}"')
         if choices and self.node.get("choices"):
-            shown = self.node["choices"][:12]
-            parts.append("choices=[" + " | ".join(shown) + (f" | … {len(self.node['choices'])} in all" if len(self.node["choices"]) > 12 else "") + "]")
+            shown, total = self.node["choices"][:12], self.node.get("nchoices") or len(self.node["choices"])
+            parts.append("choices=[" + " | ".join(shown) + (f" | … {total} in all" + (", any by name" if self.by_name else "")
+                                                             if total > 12 else "") + "]")
+            if self.node.get("multi"):
+                parts.append("several allowed (choose adds one, choose a chosen one drops it)")
+        if self.node.get("dom") and isinstance(self.node.get("range"), list) and len(self.node["range"]) == 3:
+            lo, hi, step = self.node["range"]
+            if self.node.get("now") is not None:
+                parts.append(f"value={self.node['now']}")
+            parts.append(f"range={lo}..{hi}" + (f" step={step}" if step not in (1, 0) else ""))
         if self.node.get("state"):
             parts.append(f"state={self.node['state']}")
         if self.node.get("progress"):
@@ -380,9 +407,22 @@ def walk_nodes(nodes):
         yield from walk_nodes(node.get("c", []))
 
 
+def offers_nothing(node):
+    """Chrome's bar above the keyboard (its keyboard_accessory) when it offers nothing to fill: only its icon buttons
+    that open the saved passwords, payment methods and addresses sheets. Listed on every keyboard screen it was noise;
+    a saved sign-in or address it offers is a button with words of its own (a name), and then it is listed."""
+    if not str(node.get("id") or "").endswith("keyboard_accessory") or node.get("dom"):
+        return False
+    buttons = [n for n in walk_nodes(node.get("c", [])) if set(n.get("f", [])) & {"click", "long"}]
+    return all(not n.get("text") for n in buttons)
+
+
 def web_wait(node):
     """What a web page is still waiting for after the last tap, in words, or "": the page its tab has asked for
-    (chrome.py `awaiting`), or the site's answer to what the tap sent (`waiting`)."""
+    (chrome.py `awaiting`), or the site's answer to what the tap sent (`waiting`), or the page itself, too busy to
+    be read (`busy`: chrome.py BUSY), which read as an empty page and was reloaded."""
+    if node.get("busy"):
+        return "the page is busy and has not answered yet: wait_for it, do not reload"
     if (awaiting := node.get("awaiting")) is not None:
         return "the next page" + (f" ({awaiting['url']})" if awaiting.get("url") else "") + " has not arrived yet"
     if waiting := node.get("waiting"):
@@ -624,6 +664,8 @@ def render(snapshot, events=()):
             return list(dict.fromkeys(t for text in adopted.get(id(node), []) for t in own_text(text)))
 
         def walk(node, depth, ancestors, list_info, covered):
+            if offers_nothing(node):
+                return
             flags = set(node.get("f", []))
             li = node.get("li")
             if li is not None and list_info:
@@ -643,7 +685,7 @@ def render(snapshot, events=()):
                     label_words = list(dict.fromkeys([*label_words, *extra]))[:6]
                 el = Element(
                     n=n, h=node["h"], node=node, window=w.get("kind", ""), role=role(node),
-                    label=clip_middle(" · ".join(label_words), 160), flags=flags, process=w.get("process"),
+                    label=label_of(" · ".join(label_words), node), flags=flags, process=w.get("process"),
                     list_pos=f"{list_info['name']}#{list_info['row'] + 1}"
                     + (f"/{list_info['items']}" if (list_info.get("items") or 0) > 0 else "")
                     if list_info and "row" in list_info and (list_info.get("items") or 0) != 1 else "",
@@ -675,7 +717,11 @@ def render(snapshot, events=()):
                 elif words:
                     extra = f"  ·{node['id']}" if node.get("id") else ""
                     lead = LEADS.get(node.get("wrole"), "")
-                    lines.append(f'{indent}{lead}"{" · ".join(words)[:200]}"{extra}' + (f" {{{', '.join(marks)}}}" if marks else ""))
+                    said = " · ".join(words)
+                    if len(said) > 200 or node.get("cut"):
+                        # Cut as other long text is, and said so: the whole words are in Page text (read_page).
+                        said = clip_words(said, 200).rstrip("…") + ("… (cut: read_page has all of it)" if node.get("dom") else "…")
+                    lines.append(f'{indent}{lead}"{said}"{extra}' + (f" {{{', '.join(marks)}}}" if marks else ""))
                 elif "spinner" in flags:
                     lines.append(f"{indent}(loading spinner)")
                 elif node.get("webview"):  # a page that fits its WebView has no scroll flag to number it by
@@ -716,7 +762,8 @@ def render(snapshot, events=()):
     for el, _, _ in numbered:
         tally[(el.role, el.label)] = tally.get((el.role, el.label), 0) + 1
     for el, node, ancestors in numbered:
-        if (tally[(el.role, el.label)] > 1 or not el.label) and not container(node):
+        # A web group's first member says the group's words (web.js gfirst): a calendar's month over bare day numbers.
+        if (tally[(el.role, el.label)] > 1 or not el.label or node.get("gfirst")) and not container(node):
             el.ctx = clip_words(context(node, ancestors, lent), 80)
 
     text = "\n".join(lines)
@@ -755,6 +802,9 @@ def context(node, ancestors, lent=None):
     """Words near a node: from the nearest ancestor that holds other text (its own, or words drawn
     elsewhere that belong to it), stopping at a list row so one row's context never leaks into another's."""
     lent = lent or {}
+    if node.get("grp"):  # the question a web checkbox or radio answers (its group's legend or lead words)
+        # True: a later member of a group whose first listed member says it (web.js): nothing to repeat.
+        return node["grp"] if isinstance(node["grp"], str) else ""
     for ancestor in reversed(ancestors):
         words = [t for t in dict.fromkeys([*lent.get(id(ancestor), []), *subtree_texts(ancestor, skip=node)])
                  if t not in own_text(node)]
@@ -921,23 +971,36 @@ def options(screen, inputs):
         if (el.tappable or el.node.get("virtual") and "click" in el.flags and not dead) and not rows_listed:
             menu[f"tap_{n}"] = (f"Tap [{n}] {s}", {"cmd": "click", "n": n})
         if el.choosable:
-            for i, choice in enumerate(el.node["choices"][:25]):
+            by_name = el.by_name
+            for i, choice in enumerate(el.node["choices"][:12 if by_name else 25]):
                 menu[f"pick_{n}_{i}"] = (
                     f"Choose {choice!r} in [{n}] {el.summary(choices=False)}",
                     {"cmd": "select", "n": n, "text": choice},
                 )
+            if by_name:
+                # Any other option by its name (the page matches it: exact, then ignoring case, then a unique start or
+                # part): a select of 250 countries is not listed whole. Filled in when the call is resolved.
+                menu[f"pick_{n}"] = (f"Choose an option by its name in [{n}] {el.summary(choices=False)}",
+                                     {"cmd": "select", "n": n, "text": None})
+        elif (str(el.h).startswith("cdp:") and "listbox" in str(el.node.get("state") or "") and not dead
+              and not el.editable):
+            # A custom list (a button or combobox that opens a listbox): chosen by name, by taps (chrome.py choose).
+            menu[f"pick_{n}"] = (f"Choose an option by its name in [{n}] {el.summary(choices=False)}",
+                                 {"cmd": "select", "n": n, "text": None})
+        # Set by value, not typed into; a read-only page field takes no keys (a tap opens what fills it).
+        web_slider = el.adjustable and el.node.get("dom") or el.node.get("dom") and "readonly" in el.flags
         if "long" in el.flags and "disabled" not in el.flags:
             menu[f"long_{n}"] = (f"Long press [{n}] {s}", {"cmd": "long_click", "n": n})
-        if el.editable:
+        if el.editable and not web_slider:
             for i, value in enumerate(inputs):
                 menu[f"type_{n}_{i}"] = (
                     f"Type {value!r} into [{n}] {s} (replaces what the field holds)",
                     {"cmd": "set_text", "n": n, "text": value},
                 )
-        if el.editable:
+        if el.editable and not web_slider:
             # Free text (the model chooses it): the value is filled in when the call is resolved (tools.resolve).
             menu[f"type_{n}"] = (f"Type text into [{n}] {s} (replaces what the field holds)", {"cmd": "set_text", "n": n, "text": None})
-        if el.editable:
+        if el.editable and not web_slider:
             menu[f"focus_{n}"] = (f"Focus [{n}] {s} without typing", {"cmd": "focus", "n": n})
             # A Compose field is a virtual node: the bridge cannot send its keyboard action, Enter does it.
             # A web field is submitted by its page (web.js: Enter on the field, then its form).
@@ -949,9 +1012,11 @@ def options(screen, inputs):
         for flag, direction in SCROLL_FLAGS.items():
             if flag in el.flags:
                 menu[f"scroll_{direction}_{n}"] = (f"Scroll {direction} in [{n}] {s}", {"cmd": "scroll", "n": n, "dir": direction})
-        if el.native_list and "can_scroll_up" in el.flags:
+        # A Chrome page's scroll area (or the page) jumps to its ends too (web.js scrollBy).
+        web_scroller = str(el.h).startswith("cdp:")
+        if (el.native_list or web_scroller) and "can_scroll_up" in el.flags:
             menu[f"scroll_top_{n}"] = (f"Jump to the first row of [{n}] {s}", {"cmd": "scroll_to", "n": n, "pos": "top"})
-        if el.native_list and "can_scroll_down" in el.flags:
+        if (el.native_list or web_scroller) and "can_scroll_down" in el.flags:
             menu[f"scroll_bottom_{n}"] = (f"Jump to the last row of [{n}] {s}", {"cmd": "scroll_to", "n": n, "pos": "bottom"})
         if el.adjustable:
             for word, text in (("min", "its minimum"), ("max", "its maximum"), ("up", "one step up"), ("down", "one step down")):
@@ -975,6 +1040,8 @@ def options(screen, inputs):
     for direction in ("up", "down", "left", "right"):
         menu[f"swipe_{direction}"] = (f"Swipe a finger {direction} across the screen", {"gesture": direction})
     menu["enter"] = ("Press the Enter key", {"key": "enter", "label": "Enter"})
+    if chrome_page(screen):
+        menu["escape"] = ("Press Escape in the web page: closes its popup, menu or date picker", {"key": "escape", "label": "Escape"})
     if screen.header.get("keyboard"):
         menu["hide_keyboard"] = (
             "Hide the on-screen keyboard without leaving the screen (the system Back key may leave it instead)",
@@ -1001,13 +1068,88 @@ def typed_differs(typed, now, at=None):
     """What a text field holds after a type, when that is not what was typed (a number-only field that dropped the
     words, a length limit, a mask that reformatted it), else None. Read back by the bridge at the moment of typing,
     so even a burst of types without a look shows it. A private entry is never echoed back, nor compared."""
-    if not isinstance(typed, str) or not isinstance(now, str) or "{private:" in typed:
+    if not isinstance(typed, str) or not isinstance(now, str) or "{private:" in typed or now in HIDDEN_VALUES:
         return None
     if at == "start" and now.startswith(typed) or at == "end" and now.endswith(typed):
         return None  # added to what the field held: the rest is its own
     if not at and (now == typed or now.strip() == typed.strip()):
         return None
+    if same_content(typed, now, at):
+        return None  # only formatted: typed_shown says how
     return now if len(now) <= 80 else now[:77] + "..."
+
+
+# A read-back that is not the value: a password field, a privately typed value.
+HIDDEN_VALUES = ("[redacted]", "[private]")
+# What a field may add around the characters typed into it without changing them: a phone mask's brackets, spaces
+# and dashes, a date's dots and slashes.
+# A currency field's sign in front of the amount ("$84,000") is formatting too: every typed digit is still there.
+FORMATTING = re.compile(r"[\s()\-./ $€£]")
+THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
+
+def same_content(typed, now, at=None):
+    """Does the field hold what was typed, with only formatting ADDED to it (FORMATTING)? Every typed character must
+    still be there, in order: "1.5" read back as "15" lost its point. Also when it put the country code it shows in
+    front of a number typed without one ("4155550132" shown as "+1 415-555-0132"), or took the code typed into its
+    own country control ("+14155550132" -> "415-555-0132"). Added at an end (`at`), only that end is held to it."""
+    typed, now = typed.strip(), now.strip()
+    if not typed:
+        return not now
+    if "," not in typed:  # a thousands separator the field put in ("84000" -> "84,000"); never a decimal comma ("1,5")
+        now = THOUSANDS.sub("", now)
+    if at == "end":
+        return added_only(typed[::-1], now[::-1], partial=True)
+    if at == "start":
+        return added_only(typed, now, partial=True)
+    if added_only(typed, now):
+        return True
+    if not typed.startswith("+") and (shown := re.match(r"\+\d{1,3}", now)):
+        return added_only(typed, now[shown.end():])
+    if (code := re.match(r"\+\d{1,3}", typed)) and not now.startswith("+"):
+        return any(added_only(typed[i:], now) for i in range(2, code.end() + 1))
+    return reformatted(typed, now)
+
+
+def reformatted(typed, now):
+    """A mask put its own separators in place of the ones typed ("214-555-0142" shown as "(214) 555-0142"): the
+    letters and digits are the same, and the field holds no fewer separators than were typed. One that was only
+    dropped ("1.5" read back as "15", "a.b@x.com" as "ab@x.com") stays a difference."""
+    bare_typed, bare_now = FORMATTING.sub("", typed), FORMATTING.sub("", now)
+    return bare_typed == bare_now and len(now) - len(bare_now) >= len(typed) - len(bare_typed) > 0
+
+
+def added_only(typed, now, partial=False):
+    """`typed` is in `now` in order, and every other character of `now` is formatting; with `partial`, `now` may go
+    on after the last typed character with anything (the text the field held)."""
+    i = 0
+    for c in now:
+        if i < len(typed) and c == typed[i]:
+            i += 1
+        elif i == len(typed) and partial:
+            return True
+        elif not FORMATTING.fullmatch(c):
+            return False
+    return i == len(typed)
+
+
+def typed_shown(typed, now, at=None):
+    """How the field shows what was typed when it only formatted it ("(619) 555-0142"), else None."""
+    if not isinstance(typed, str) or not isinstance(now, str) or "{private:" in typed or now in HIDDEN_VALUES:
+        return None
+    if now.strip() == typed.strip() or (at == "start" and now.startswith(typed)) or (at == "end" and now.endswith(typed)):
+        return None
+    if not same_content(typed, now, at):
+        return None
+    return now if len(now) <= 80 else now[:77] + "..."
+
+
+# An action sent to a busy page that has not confirmed it yet (chrome.py: a tap, a key, a type whose read-back timed
+# out): neither done nor failed. The look after it decides (device driver: DONE_AFTER when it shows a change).
+UNCONFIRMED = " — the page was busy and has not confirmed it; the screen below is after it: check it before repeating"
+DONE_AFTER = " — done: the page was slow to confirm it, but changed after it"
+PARTIAL = (" — the page stopped answering while the keys were sent, so the field may hold all of the text or only part "
+           "of it; the screen below is after it: read the field before typing again")
 
 
 def performed(action, target, response):
@@ -1023,22 +1165,50 @@ def performed(action, target, response):
                 "select": f"chose {action.get('text', '')!r} in", "scroll": f"scrolled {action.get('dir', '')} in",
                 "ime_action": "pressed the keyboard action in", "scroll_to": f"jumped to the {action.get('pos')} of",
                 "set_value": f"set to {action.get('value')}:"}[cmd]
-        label = target.node.get("id") or target.label[:40] or target.role
-        text = f"{verb} [{target.n}] {label}" + (f" ({target.list_pos})" if target.list_pos else "") + f" via {via}"
+        if cmd == "set_text" and action.get("text") == "":
+            # "cleared" only when the field reads back empty: a native field may refuse the empty text.
+            now = response.get("now")
+            verb = "cleared" if isinstance(now, str) and not now.strip() else "tried to clear" if isinstance(now, str) \
+                else "sent empty text to"
+        label = target.label[:40] or target.node.get("id") or target.role  # what the screen calls it ("Block"), not its id
+        text = f"{verb} [{target.n}] {label}" + (f" ({target.list_pos})" if target.list_pos else "") + (f" via {via}" if via != "?" else "")
         if cmd == "set_value" and response.get("ok", True) and "to" in response:
             text += f" ({response.get('from')} -> {response['to']})"
             if response.get("at_limit"):
                 text += " — it was already at the limit of its range; nothing more to set"
+            elif response.get("refused"):
+                others = response.get("others")
+                text += (f" — the slider stayed at {response['to']}: the page did not take {action.get('value')}"
+                         + (f" (the other handle is at {' and '.join(map(str, others))})" if others else ""))
+            elif response.get("held") is not None:
+                text += f" — the page took it only as far as the other handle allows (the other handle is at {response['held']})"
             elif response.get("limited"):
                 text += " — the control stopped there: that is the limit of its range"
     if not response.get("ok", True):
         text += f" — FAILED: {response.get('error')}"
-    elif cmd == "insert_text" and response.get("via") != "insert":
+    elif response.get("partial"):
+        text += PARTIAL
+    elif response.get("unconfirmed"):
+        text += UNCONFIRMED
+    elif cmd == "insert_text" and response.get("via") != "insert" and not response.get("added"):
         text += " — FAILED: the text was not added (this field or bridge cannot add to its text): type the whole text"
+    elif response.get("read_as"):  # a web date or time input: what the typed words were read as (web.js setDate)
+        text += f" — set to {response['read_as']}" + (f" ({response['now']})" if response.get("now") != response["read_as"] else "")
+    elif cmd == "set_text" and action.get("text") == "" and isinstance(response.get("now"), str) and response["now"].strip():
+        now = response["now"]
+        text += f" — the field still holds {now if len(now) <= 80 else now[:77] + '...'!r}: it put text back"
     elif cmd in ("set_text", "insert_text") and (held := typed_differs(action.get("text"), response.get("now"), action.get("at"))) is not None:
         text += f" — the field now holds {held!r}, not what was typed: the app changed or dropped part of it"
+    elif cmd in ("set_text", "insert_text") and (shown := typed_shown(action.get("text"), response.get("now"), action.get("at"))):
+        text += f" — the field shows it as {shown!r}"
     elif response.get("opening"):  # a web tap after which the tab asked for another page (chrome.py click)
         text += f", which asked for {response['opening']}"
+    elif response.get("said"):  # what a web scroll moved, as the page measured it (web.js scrollBy)
+        text += f" — {response['said']}"
+    elif response.get("picker") is True:  # a web file input (chrome.py click)
+        text += " — Android's file picker (or its permission question) opened over the page"
+    elif response.get("picker") is False:
+        text += " — no file picker came up within 3 s"
     return text
 
 
@@ -1058,6 +1228,28 @@ def web_pages(screen: Screen):
     return found
 
 
+def chrome_page(screen: Screen):
+    """Whether a Chrome page (read over DevTools) is on the screen."""
+    def walk(node):
+        return bool(node.get("chrome")) or any(walk(c) for c in node.get("c", []))
+    snapshot = getattr(screen, "snapshot", None) or {}
+    return any(walk(n) for w in snapshot.get("windows", []) for n in w.get("nodes", []))
+
+
+def page_in_front(screen: Screen):
+    """Whether a Chrome page is what a person's Back would act on: the window that holds it is focused and on top
+    (no dialog, menu, permission question or other app's window over it) and the keyboard is down (with it up,
+    Back hides the keyboard)."""
+    def walk(node):
+        return bool(node.get("chrome")) or any(walk(c) for c in node.get("c", []))
+    snapshot = getattr(screen, "snapshot", None) or {}
+    if snapshot.get("ime_visible"):
+        return False
+    windows = [w for w in snapshot.get("windows", []) if w.get("kind") != "keyboard"
+               and w.get("wm_type") not in ("INPUT_METHOD", "TOAST")]
+    return bool(windows) and bool(windows[-1].get("focused")) and any(walk(n) for n in windows[-1].get("nodes", []))
+
+
 def body(text):
     """Screen lines below the header."""
     lines = text.splitlines()
@@ -1065,18 +1257,26 @@ def body(text):
     return lines[start:]
 
 
-def selected_labels(screen: Screen):
-    """The labels of the numbered elements marked selected (a tab, a date, a chip), in screen order."""
-    return list(dict.fromkeys(e.label for e in screen.elements.values() if "selected" in e.flags and e.label))
+def selected_labels(screen: Screen, within=None):
+    """The labels of the numbered elements marked selected (a tab, a date, a chip), in screen order; with `within`,
+    only those in that list (an element's list_pos before its '#')."""
+    return list(dict.fromkeys(e.label for e in screen.elements.values() if "selected" in e.flags and e.label
+                              and (within is None or e.list_pos.split("#", 1)[0] == within)))
 
 
-def selection_moved(before: Screen, after: Screen, target=None):
+def selection_moved(before: Screen, after: Screen, target=None, same_list=False):
     """"selected now: Sun · 11 · Apr (was Sat · 10 · Apr)" when the selection moved somewhere other than the
     target (whose own flags are reported already): a swipe on a pager or a tap elsewhere can change the tab,
-    the date or the filter the screen shows, and the text alone would not say so. "" when it did not move."""
+    the date or the filter the screen shows, and the text alone would not say so. "" when it did not move.
+    With `same_list`, only a move among the target's own list's rows (none when it is in no list)."""
     own = target.label if target is not None else None
-    was = [label for label in selected_labels(before) if label != own]
-    now = [label for label in selected_labels(after) if label != own]
+    within = None
+    if same_list:
+        if not (target is not None and target.list_pos):
+            return ""
+        within = target.list_pos.split("#", 1)[0]
+    was = [label for label in selected_labels(before, within) if label != own]
+    now = [label for label in selected_labels(after, within) if label != own]
     if set(was) == set(now) or not now:
         return ""
     shown = ", ".join(clip_words(label, 40) for label in now[:3])
@@ -1099,9 +1299,41 @@ def words_shown(lines, limit=2):
     return found
 
 
-def changes(before: Screen, after: Screen, target=None):
+def host_of(url):
+    """A web address's site, without "www." ("shop.example"); "" for anything else (about:blank, data:)."""
+    m = re.match(r"(?:https?://)?([^/?#:\s]+\.[^/?#:\s]+)", str(url or ""))
+    return m[1].lower().removeprefix("www.") if m else ""
+
+
+CONTAINER = re.compile(r'\s*(dialog|alert) "([^"]*)"')
+
+
+def closed_with(before: Screen, after: Screen, target):
+    """A tapped control that went away together with what held it (a dialog's Decline, a banner's Close): "the
+    dialog "X" closed", or "it and the text around it are gone" when the words beside it went too. "" otherwise."""
+    lines = body(before.text)
+    i = next((k for k, line in enumerate(lines) if line.lstrip().startswith(f"[{target.n}] ")), None)
+    if i is None:
+        return ""
+    now = {line.strip() for line in body(after.text)}
+    depth = len(lines[i]) - len(lines[i].lstrip())
+    for line in reversed(lines[:i]):  # the line that holds it: the nearest one above it indented less
+        if len(line) - len(line.lstrip()) < depth:
+            if (m := CONTAINER.match(line)) and line.strip() not in now:
+                return f'the {m[1]} "{clip_words(m[2], 40)}" closed'
+            break
+    # Its neighbours' words (text lines, not numbered controls, whose numbers change) at its own depth.
+    near = [lines[k].strip() for k in range(max(0, i - 2), min(len(lines), i + 3))
+            if k != i and len(lines[k]) - len(lines[k].lstrip()) == depth and lines[k].strip().startswith('"')]
+    if near and not any(words in now for words in near):
+        return "it and the text around it are gone"
+    return ""
+
+
+def changes(before: Screen, after: Screen, target=None, kept=None):
     """A one-line outcome: what the screen text shows changed after the last action, or "" when it
-    shows nothing (which does not mean nothing happened)."""
+    shows nothing (which does not mean nothing happened). `kept`: for a web element the new screen does not list,
+    what its page says of it ("shown", "unseen"; None: gone, or not asked)."""
     notes = []
     # A new screen is named by its class and by its first words, which say which film, product or chat it is.
     headline = " | ".join(f'"{w}"' for w in words_shown(body(after.text)))
@@ -1120,28 +1352,13 @@ def changes(before: Screen, after: Screen, target=None):
     if before.header.get("keyboard") != after.header.get("keyboard"):
         notes.append("keyboard " + ("opened" if after.header.get("keyboard") else "closed"))
     pages_before, pages_after = web_pages(before), web_pages(after)
-    if pages_after and pages_before != pages_after:
+    # Not when either look could not read the page (busy, or under a dialog of the page): the same page, unread.
+    if pages_after and pages_before != pages_after and any(pages_after[0]) and (not pages_before or any(pages_before[0])):
         title, url = pages_after[0]
+        was, now = host_of(pages_before[0][1]) if pages_before else "", host_of(url)
+        if was and now and was != now:  # another site: said plainly, the address alone is easily read past
+            notes.append(f"the tab left {was} for {now}")
         notes.append(f'page now "{title}" {clip_words(url, 90)}' if title else f"page now {clip_words(url, 90)}")
-    if target is not None:
-        same = after.find(target.key) or next((e for e in after.elements.values() if e.h == target.h), None)
-        if same is None:
-            notes.append("the element is gone")
-        else:
-            for attr in ("text", "icon", "state", "progress"):
-                a, b = target.node.get(attr), same.node.get(attr)
-                if a != b:
-                    notes.append(f"{attr} {a!r} -> {b!r}")
-            for flag in ("checked", "selected", "focused", "disabled"):
-                if (flag in target.flags) != (flag in same.flags):
-                    notes.append(("now " if flag in same.flags else "no longer ") + flag)
-            # A list or page that could scroll a way and now cannot has reached that end (the app's own
-            # canScrollVertically, or the page's scroll offset): said outright, so no scroll is spent finding out.
-            for flag, end in SCROLL_ENDS.items():
-                if flag in target.flags and flag not in same.flags:
-                    notes.append(f"now at the {end}: nothing more {SCROLL_BEYOND[flag]}")
-    if moved := selection_moved(before, after, target):
-        notes.append(moved)
     old, new = set(body(before.text)), set(body(after.text))
     if pages_after:
         # A tap on a web control mostly changes the page elsewhere (a counter, a message): say
@@ -1149,6 +1366,59 @@ def changes(before: Screen, after: Screen, target=None):
         fresh = [line.strip() for line in body(after.text) if line not in old and line.strip().startswith(('"', *LEADS.values()))]
         if fresh:
             notes.append("page text now: " + " | ".join(clip_words(line, 70) for line in fresh[:3]))
+    # What happened to the element itself comes after what changed around it. Its focus, and where it went when the
+    # screen no longer lists it, are told only when nothing else changed (a tap that opened a dialog or the next step
+    # of a form did its work; "the element is gone" then reads as a failure), or for a field (typed into).
+    # A dialog of the page (alert, confirm, prompt, "leave site?") is up: Chrome draws it, the page under it cannot
+    # be read, and its elements are not gone, only unread.
+    def js_dialog(screen):
+        return next((n["js_dialog"] for w in screen.snapshot.get("windows", []) for n in walk_nodes(w.get("nodes", []))
+                     if isinstance(n.get("js_dialog"), dict)), None)
+    js = js_dialog(after)
+    if js is not None and js_dialog(before) is None:
+        notes.insert(0, f"opened a dialog of the page: {clip_words(js.get('message') or '', 80)!r}; the page waits "
+                        "until it is answered with the dialog's buttons")
+    changed = bool(notes)
+    if target is not None and js is None:
+        by_handle = next((e for e in after.elements.values() if e.h == target.h), None)
+        # A web element keeps its handle across looks, and look-alikes share a key (three fields in a row): its handle
+        # first, or a type into the second would be said of the first. An app's element is found by its key as before.
+        same = (by_handle or after.find(target.key)) if target.node.get("dom") else (after.find(target.key) or by_handle)
+        if same is None:
+            # Only what was seen: a web element still in its page has scrolled out of view or is not listed now; one
+            # whose page was replaced went with it, which "page now" already says.
+            if target.node.get("dom") and pages_before != pages_after:
+                pass  # its page went (another page, another tab in front): "page now" says so, or the screen does
+            elif kept is None and (closed := closed_with(before, after, target)):
+                notes.insert(0, closed)  # a Close, a Decline: the tap did its work, said first
+            elif changed and not target.editable:
+                pass
+            elif kept == "unseen":
+                notes.append("the element is out of view now")
+            elif kept == "shown":
+                notes.append("the element is in the page but not listed now")
+            elif not (target.node.get("dom") and pages_after and pages_before != pages_after):
+                notes.append("the element is gone")
+        else:
+            for attr in ("text", "icon", "state", "progress"):
+                a, b = target.node.get(attr), same.node.get(attr)
+                if a != b:
+                    notes.append(f"{attr} {'' if a is None else a!r} -> {'' if b is None else b!r}")
+            for flag in ("checked", "selected", "focused", "disabled"):
+                if (flag in target.flags) != (flag in same.flags) and not (flag == "focused" and changed):
+                    notes.append(("now " if flag in same.flags else "no longer ") + flag)
+            # A list or page that could scroll a way and now cannot has reached that end (the app's own
+            # canScrollVertically, or the page's scroll offset): said outright, so no scroll is spent finding out.
+            for flag, end in SCROLL_ENDS.items():
+                if flag in target.flags and flag not in same.flags:
+                    notes.append(f"now at the {end}: nothing more {SCROLL_BEYOND[flag]}")
+    # On a web page a tap re-renders much of it, and a selection elsewhere (a tab bar, another widget) is not what the
+    # action did: only one in the target's own list is told, and none after a key, a swipe (no target) or a scroll
+    # of the whole page.
+    if not (target is None and pages_after) and (
+            moved := selection_moved(before, after, target, same_list=bool(target is not None and (
+                target.node.get("dom") or target.node.get("webview"))))):  # a scroll of the page itself: no list of its own
+        notes.append(moved)
     if not notes and old != new:
         fresh = words_shown([line for line in body(after.text) if line not in old])
         notes.append(f"screen changed ({len(new - old)} new lines" + (f": {' | '.join(repr(w) for w in fresh)})" if fresh else ")"))
