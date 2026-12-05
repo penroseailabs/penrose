@@ -115,6 +115,8 @@ Sources:
 - [The Appliance Desk, "Top 20 Quiet Dishwashers"](https://www.example.com/quiet-dishwashers)
 - YouTube: [Bench Tests](https://www.youtube.com/watch?v=dQw4w9WgXcQ)
 - Wikipedia, Dishwasher: [noise ratings](https://en.wikipedia.org/wiki/Dishwasher)
+- YouTube: [Bench Tests](https://www.youtube.com/watch?v=aaaaaaaaaab), [Sound Lab](https://www.youtube.com/watch?v=aaaaaaaaaac) (noise tests), [Top 10 quiet dishwashers](https://www.youtube.com/watch?v=aaaaaaaaaad). Two of the reviewers were sent free units.
+- Reddit, quiet dishwashers: [first impressions](https://www.reddit.com/r/Appliances/comments/aaa/), [after a month](https://www.reddit.com/r/Appliances/comments/bbb/)
 - Product pages of the two shops
 
 I haven't checked prices or stock. I can look them up if you'd like.`,

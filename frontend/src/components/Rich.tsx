@@ -182,7 +182,7 @@ const COMPONENTS: Components = {
   th: "th",
   td: "td",
   a: ({ node: _node, href, children, ...props }) => {
-    const marks = props as { "data-phone"?: string; "data-intl"?: string; "data-source"?: string; "data-lead"?: string };
+    const marks = props as { "data-phone"?: string; "data-intl"?: string; "data-source"?: string; "data-lead"?: string; "data-note"?: string };
     if (marks["data-phone"])
       return (
         <PhoneChip number={marks["data-phone"]} intl={marks["data-intl"]}>
@@ -191,7 +191,7 @@ const COMPONENTS: Components = {
       );
     if (marks["data-source"] !== undefined && href)
       return (
-        <SourceChip href={href} lead={marks["data-lead"]}>
+        <SourceChip href={href} lead={marks["data-lead"]} note={marks["data-note"]}>
           {children}
         </SourceChip>
       );

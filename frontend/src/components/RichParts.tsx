@@ -162,7 +162,7 @@ export function PhoneChip({ number, intl, children }: { number: string; intl?: s
 
 /** A source under "Sources:": a small chip led by the site's icon (its first letter when there is none), the words
  *  that named it ("YouTube", "Reddit, r/x"), its title, and the caret that opens its card. */
-export function SourceChip({ href, lead, children }: { href: string; lead?: string; children?: ReactNode }) {
+export function SourceChip({ href, lead, note, children }: { href: string; lead?: string; note?: string; children?: ReactNode }) {
   const streaming = useContext(StreamingContext);
   let host = "";
   try {
@@ -178,6 +178,7 @@ export function SourceChip({ href, lead, children }: { href: string; lead?: stri
       <SiteMark host={host} className="src-mono" iconClass="src-icon" />
       {lead && <span className="src-lead">{lead}</span>}
       <span className="src-t">{children}</span>
+      {note && <span className="src-lead">{note}</span>}
     </a>
   );
   return web ? (
