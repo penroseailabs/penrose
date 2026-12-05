@@ -196,6 +196,7 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
   box-decoration-break: clone; -webkit-box-decoration-break: clone; transition: background 0.15s, box-shadow 0.15s;
 }
 .relay .lchip:hover { background: color-mix(in oklab, var(--accent) 18%, var(--elevated)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 28%, transparent); }
+.relay a .lchip-icon { display: inline-block; width: 14px; height: 14px; margin: 0 5px 0 0; vertical-align: -2px; border-radius: 3px !important; object-fit: contain; }
 .relay .lchip > a, .relay .lchip > a:hover { padding: 0; margin: 0; border-radius: 0; background: none; box-shadow: none; }
 .lpeek {
   position: relative; display: inline-flex; align-items: center; justify-content: center; width: 1.5em; height: 1.15em;
