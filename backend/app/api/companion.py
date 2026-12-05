@@ -33,13 +33,13 @@ async def set_origin(body: Origin):
 
 
 @router.get("")
-def status():
+async def status():  # on the event loop, where the tunnel changes what this reads
     tunnel = require()
     return {**tunnel.status(), "phones": tunnel.identity.phones()}
 
 
 @router.post("/pairings", status_code=201)
-def new_pairing():
+async def new_pairing():
     tunnel = require()
     if not tunnel.identity.origin:
         raise HTTPException(503, "The companion is not set up on this computer")

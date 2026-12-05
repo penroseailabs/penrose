@@ -9,7 +9,8 @@ import time
 
 import httpx
 import pytest
-from app.api import common, desk as desk_api, voice
+from app.api import common, voice
+from app.api import desk as desk_api
 from app.config import settings
 from app.plan import new_step
 from app.runtime import desk, deskstate

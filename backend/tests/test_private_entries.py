@@ -179,3 +179,31 @@ async def test_type_private_types_an_entry_into_the_focused_field(store):
     assert all("482913" not in c["context"] for c in s.calls)
     end, s = await run(store, then_report(phone({"tool": "type_private", "entry": 7})))
     assert "there is no private entry #7" in last_result(s.calls[1]["context"])
+
+
+async def test_a_private_value_is_never_typed_with_no_field_focused(monkeypatch):
+    import pytest
+    from app.gateway import actions, core
+    from fastapi import HTTPException
+
+    typed, keyboard = [], {"up": b"  mInputShown=false\n"}
+
+    async def shell(slot, *args):
+        if args[:2] == ("dumpsys", "input_method"):
+            return keyboard["up"]
+        typed.append(args)
+        return b""
+
+    monkeypatch.setattr(core, "shell", shell)
+    monkeypatch.setattr(core, "redactions", {"s": Redactions()})
+    with pytest.raises(HTTPException) as refused:
+        await actions.type_text("s", "482913", sensitive=True)
+    assert refused.value.status_code == 422 and "no text field has focus" in refused.value.detail and typed == []
+    keyboard["up"] = b"  mInputShown=true\n"
+    await actions.type_text("s", "482913", sensitive=True)
+    assert typed == [("input", "text", "482913")]
+    # A phone whose dump does not say is not held back, and plain typing is never checked.
+    keyboard["up"] = b""
+    await actions.type_text("s", "1", sensitive=True)
+    await actions.type_text("s", "hi", sensitive=False)
+    assert len(typed) == 3

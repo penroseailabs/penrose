@@ -64,8 +64,9 @@ class Copy:
 
     def __init__(self, slot, package, name, folder=DATABASES):
         self.slot, self.package, self.name, self.folder = slot, package, name, folder
-        elsewhere = "" if folder == DATABASES else "-" + folder.replace("/", "_") + "-" + name
-        self.dir = settings.user_dir / "gateway" / "app-db" / f"{slot}-{package}{elsewhere}"
+        # A folder per database: an app with two (WhatsApp's messages and its names) keeps a copy of each.
+        elsewhere = "" if folder == DATABASES else "-" + folder.replace("/", "_")
+        self.dir = settings.user_dir / "gateway" / "app-db" / f"{slot}-{package}{elsewhere}-{name}"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.main_stamp = self.side_stamps = self.work_stamp = None
 
@@ -116,7 +117,7 @@ def stamp_of(main, sides):
 
 async def fetch(copy, part, remote):
     """Copy one of the app's files to this computer through the root staging folder, deleted again at once."""
-    staged = f"{STAGING}/{copy.slot}-{copy.package}-{part}"
+    staged = f"{STAGING}/{copy.slot}-{copy.package}-{copy.name}-{part}"
     await sh(copy.slot, f"mkdir -p {STAGING} && cp {remote} {staged} && chmod 644 {staged}")
     try:
         await pull(copy.slot, staged, copy.path(part))

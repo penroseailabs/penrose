@@ -1,26 +1,63 @@
+import { useSyncExternalStore } from "react";
 import type { Event, Message, Run, Step, Thought } from "../api";
 
-/** Add a batch of streamed events, keeping one preview per model call (they replace each other). One new array
- *  per batch, however many events it holds. */
+/** Add a batch of streamed events, keeping one preview and one piece of reasoning per model call: a newer preview
+ *  replaces the call's, and a newer piece of reasoning is added to the call's (so a long task's list stays short,
+ *  and its reasoning is not put together again on every frame). One new array per batch, however many events it
+ *  holds. */
 export function collectEvents(previous: Event[], batch: Event[]): Event[] {
   if (!batch.length) return previous;
   const seen = new Set(previous.map((event) => event.id));
   const fresh = batch.filter((item) => !seen.has(item.id) && seen.add(item.id));
   if (!fresh.length) return previous;
   const next = [...previous];
-  // Where each call's preview sits, so a newer one replaces it in place.
+  // Where each call's preview and its reasoning sit, so a newer one goes in the same place.
   const deltas = new Map<unknown, number>();
-  next.forEach((event, i) => event.kind === "stage_delta" && deltas.set(event.payload.call_id, i));
+  const thinking = new Map<unknown, number>();
+  next.forEach((event, i) => {
+    if (event.kind === "stage_delta") deltas.set(event.payload.call_id, i);
+    if (event.kind === "stage_thinking") thinking.set(event.payload.call_id, i);
+  });
   for (const item of fresh) {
-    const at = item.kind === "stage_delta" ? deltas.get(item.payload.call_id) : undefined;
-    if (at !== undefined) next[at] = item;
-    else {
-      if (item.kind === "stage_delta") deltas.set(item.payload.call_id, next.length);
+    const places = item.kind === "stage_delta" ? deltas : item.kind === "stage_thinking" ? thinking : undefined;
+    const at = places?.get(item.payload.call_id);
+    if (at === undefined) {
+      places?.set(item.payload.call_id, next.length);
       next.push(item);
-    }
+    } else if (item.kind === "stage_delta") next[at] = item;
+    // A piece older than what is held was added already (its own id went with the piece that took its place).
+    else if (item.id > next[at].id) next[at] = { ...item, payload: { ...item.payload, text: thinkingText(next[at], item), reset: false } };
   }
   return next;
 }
+
+/** A call's reasoning with one more piece of it. A piece marked `reset` starts the reasoning over. */
+function thinkingText(held: Event | undefined, piece: Event): string {
+  if (piece.payload.reset) return "";
+  return (held && !held.payload.reset ? String(held.payload.text || "") : "") + String(piece.payload.text || "");
+}
+
+/**
+ * The latest task's streamed events, kept outside the window's state: they change on every frame while a reply is
+ * written, and only what draws them (the conversation, the developer view) is drawn again, not the whole window.
+ */
+export class EventStream {
+  private events: Event[] = [];
+  private readonly listeners = new Set<() => void>();
+  get = () => this.events;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  };
+  set(events: Event[]) {
+    if (events === this.events) return;
+    this.events = events;
+    this.listeners.forEach((listener) => listener());
+  }
+}
+
+/** The stream's events as they are now; the component is drawn again when they change. */
+export const useEvents = (stream: EventStream) => useSyncExternalStore(stream.subscribe, stream.get);
 
 /** The newest event id seen, to resume a stream after it. */
 export function lastEventId(events: Event[]) {

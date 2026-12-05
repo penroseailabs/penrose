@@ -45,7 +45,6 @@ if (startsInVoice()) {
   void import("./voice/desk").then((desk) => desk.openEarly());
 }
 
-(navigator.platform);
 const MAC = /Mac/.test(navigator.platform);
 const SHORTCUT = MAC ? "⌘" : "Ctrl";
 
@@ -266,6 +265,10 @@ function Window() {
     [],
   );
 
+  // The workspace is a new object on every render (every streamed frame): the shortcuts read the latest through
+  // a ref, so their listener is not taken off and put back each time.
+  const latest = useRef(ws);
+  latest.current = ws;
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (!(MAC ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey) return;
@@ -277,7 +280,7 @@ function Window() {
       } else if (key === "n") {
         event.preventDefault();
         setSheet("");
-        ws.newTask();
+        latest.current.newTask();
         requestAnimationFrame(() => composer.current?.focus());
       } else if (key === "k") {
         event.preventDefault();
@@ -290,7 +293,7 @@ function Window() {
     };
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [ws, voice, narrow]);
+  }, [voice, narrow]);
 
   function setDevMode(on: boolean) {
     setDevModeState(on);

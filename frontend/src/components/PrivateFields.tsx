@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CreditCard, Hash, KeyRound, LockKeyhole, X } from "lucide-react";
 import SecretInput from "./SecretInput";
+import { useSwipeAway } from "./swipeAway";
 
 export type PrivateKind = "card" | "password" | "code" | "other";
 export type PrivateEntry = { label: string; value: string };
@@ -13,6 +14,8 @@ type Props = {
   onSend: (entries: PrivateEntry[]) => Promise<boolean>;
   busy?: boolean;
   onDone?: () => void;
+  /** Withdraws penrose's question without answering it. */
+  onDismiss?: () => Promise<boolean> | void;
 };
 
 const KINDS: { kind: PrivateKind; name: string; icon: typeof CreditCard }[] = [
@@ -24,13 +27,16 @@ const KINDS: { kind: PrivateKind; name: string; icon: typeof CreditCard }[] = [
 
 /** Values given privately: penrose's model learns that they came and their names, never what they are; the phone
  * types them where the task needs them. Each kind gets a form shaped for it: a card, a password with its eye, a code. */
-export default function PrivateFields({ ask, onSend, busy, onDone }: Props) {
+export default function PrivateFields({ ask, onSend, busy, onDone, onDismiss }: Props) {
   const [kind, setKind] = useState<PrivateKind>(ask?.kind || "card");
   const [entries, setEntries] = useState<PrivateEntry[] | null>(null);
   const [round, setRound] = useState(0); // a fresh, empty form after each send
+  // penrose's question is swiped away like the other cards that wait for the user; the user's own form is closed with ✕.
+  const swipe = useSwipeAway(() => onDismiss?.(), !!onDismiss && !busy);
 
   return (
     <form
+      {...(onDismiss ? swipe : {})}
       className="ask surface appear private-fields"
       onSubmit={async (e) => {
         e.preventDefault();
@@ -45,8 +51,15 @@ export default function PrivateFields({ ask, onSend, busy, onDone }: Props) {
       <div className="label">
         <LockKeyhole size={12} />
         {ask ? ask.label || "Private answer" : "Send privately"}
-        {onDone && (
-          <button type="button" className="ib private-close" onClick={onDone} aria-label="Close" title="Close">
+        {(onDone || onDismiss) && (
+          <button
+            type="button"
+            className="ib private-close"
+            onClick={() => void (onDone || onDismiss)?.()}
+            disabled={!onDone && busy}
+            aria-label={onDone ? "Close" : "Dismiss"}
+            title={onDone ? "Close" : "Dismiss"}
+          >
             <X size={13} />
           </button>
         )}
@@ -130,7 +143,7 @@ function CardForm({ onChange }: { onChange: (entries: PrivateEntry[] | null) => 
     const v = { number, expiry, cvv, name, ...next };
     const good =
       v.number.length >= 12 && luhn(v.number) && /^(0[1-9]|1[0-2])\/\d{2}$/.test(v.expiry) &&
-      /^\d{3,4}$/.test(v.cvv) && (!v.name || /^[\x20-\x7e]+$/.test(v.name));
+      (brandOf(v.number) === "Amex" ? /^\d{4}$/ : /^\d{3,4}$/).test(v.cvv) && (!v.name || /^[\x20-\x7e]+$/.test(v.name));
     onChange(
       good
         ? [

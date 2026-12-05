@@ -1,4 +1,4 @@
-"""The subagent's own tools: how it ends its step, and how it asks the user for a code privately."""
+"""The subagent's own tools: how it ends its step, and how it asks the user for a code or a password."""
 
 from typing import Literal
 
@@ -72,25 +72,35 @@ def unseen_rows(session):
 
 
 class AskForPasswordOrCode(TurnTool):
-    """The way to get a password or a one-time code the screen asks for (an SMS or email OTP, a bank's payment
-    OTP, a code from an authenticator app). The user types it into a sealed box in the chat; penrose types it into
-    the field that has focus on the phone. You never see it, and it never appears anywhere. Focus the field first
-    (skip that if it is focused already). Use this, not report needs_input, whenever a screen wants a password or
-    a code: a report would end your step and send the user's code through the chat. For anything else you need
-    from the user, report needs_input."""
+    """Ask the user for a one-time code or a password the screen wants. Your session waits and goes on when they
+    answer; you then enter it yourself.
+    - kind "code": a one-time code (an SMS or email OTP, a bank's payment OTP, a code from an authenticator app).
+      The user answers in the conversation and you read the code in a notice ("From the user: 482913"): tap the
+      code box and type it as any text, submit, and read what the screen says. Ask only once the screen says the
+      code was sent. The answer may be words instead of a code ("resend it", "use the other card"): act on them.
+    - kind "password": a password, PIN or passcode that stays valid. The user types it into a sealed box; you
+      never see it. It becomes a private entry and a notice gives its number: tap the field, then type
+      `{private:N}` (or `type_private`).
+    Use this, not report needs_input, whenever a screen wants a code or a password: a report would end your step.
+    For anything else you need from the user, report needs_input."""
 
     tool: Literal["ask_for_password_or_code"] = "ask_for_password_or_code"
+    kind: Literal["code", "password"] = Field(description="code: a one-time code, which you will read and type yourself. password: a password, PIN or passcode, which you never see.")
     question: str = Field(description="What to enter and where it comes from, e.g. 'The code Instacart texted to +1 512…', 'The 6-digit code from your authenticator app for Amazon' or 'Your Instagram password'.")
 
     async def run(self, session):
-        raise NeedUser(self.question.strip() or "Enter the code.", sensitive=True)
+        question = self.question.strip() or ("Enter the code." if self.kind == "code" else "Enter the password.")
+        if self.kind == "code":
+            raise NeedUser(question, kind="code")
+        session.step["private_ask"] = {"label": question}
+        raise NeedUser(question, sensitive=True)
 
 
 class TypePrivate(TurnTool):
     """Type the user's private entry N (`private_entries` in your brief) into the field that has focus, through the
-    keyboard. For a field Screen gives no number to (a card verification or payment provider's code box the phone cannot read,
-    which a screenshot showed you): tap or focus it first. A numbered field takes interact type {private:N}
-    instead. You never see the value; the field then reads [private] where it can be read."""
+    keyboard: tap the field first so it has focus (with none focused nothing is typed, and this says so). A numbered
+    field can also take interact type {private:N}. You never see the value; the field then reads [private] where it
+    can be read."""
 
     tool: Literal["type_private"] = "type_private"
     entry: int = Field(ge=1, le=99, description="The private entry's number, e.g. 5 for #5.")
@@ -102,8 +112,12 @@ class TypePrivate(TurnTool):
             have = ", ".join(f"#{e['n']} {e['label']}" for e in session.runner.store.private_labels(state["chat_id"]))
             return f"FAILED: there is no private entry #{self.entry}" + (f"; the user gave: {have}" if have else "")
         session.typed_private()
-        await session.devices.action(session.slot, session.owner, {"kind": "type_text", "text": value, "sensitive": True})
-        del value
+        try:
+            await session.devices.action(session.slot, session.owner, {"kind": "type_text", "text": value, "sensitive": True})
+        except ValueError as exc:  # refused before typing (no field has focus)
+            return f"FAILED: {exc}"
+        finally:
+            del value
         return f"typed private entry #{self.entry} into the focused field through the keyboard"
 
 
@@ -115,7 +129,10 @@ class AskLogin(TurnTool):
     contacts, a "confirm on your other device"), or a login flow that has not worked after two tries.
     Leave the app on its sign-in screen first. The user may instead answer with their user id and ask
     you to go on with their password: then choose the password sign-in, enter the id, focus the password
-    field and ask_for_password_or_code for the password."""
+    field and ask_for_password_or_code for the password.
+    Only for signing in to an app the user is signed out of. Never for a payment, card or bank verification
+    (a bank's OTP at checkout): tap its code box and use ask_for_password_or_code; if the box cannot be reached,
+    report failed and say so."""
 
     tool: Literal["ask_login"] = "ask_login"
     app: str = Field(description="The app's name as the user knows it, e.g. 'Instagram'.")

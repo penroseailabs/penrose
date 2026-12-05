@@ -175,7 +175,8 @@ async def wake(runner, watch, note, ring=None):
     origin = store.load(watch["run_id"])
     if not origin:
         return None
-    zone, named = store.zone() or timezone.utc, "" if store.zone() else " UTC"
+    zone = store.zone()
+    zone, named = zone or timezone.utc, "" if zone else " UTC"
     context = {
         "locale": store.user_locale(),
         "watch": {"waits_for": watch["what"], "then": watch["todo"],

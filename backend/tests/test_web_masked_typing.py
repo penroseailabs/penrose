@@ -59,7 +59,7 @@ class MaskTab(TypingTab):
         return await super().send(method, params, timeout, stop, session)
 
     async def evaluate(self, expression, timeout=None, await_promise=False, context=None, stop=None, devtools=False, session=None):
-        call = expression.rsplit(".act(", 1)[1][:-1]
+        call = expression.rsplit(".act(", 1)[1].rstrip(")")  # the call ends the expression, inside its brackets
         action = json.loads(call.split(",", 3)[2])
         if action == "keyed":
             assert await_promise
@@ -256,7 +256,7 @@ class RangeTab(TypingTab):
         self.now, self.block = now, block
 
     async def evaluate(self, expression, timeout=None, await_promise=False, context=None, stop=None, devtools=False, session=None):
-        call = expression.rsplit(".act(", 1)[1][:-1]
+        call = expression.rsplit(".act(", 1)[1].rstrip(")")  # the call ends the expression, inside its brackets
         _, _, action, args = call.split(",", 3)
         action, args = json.loads(action), json.loads(args)
         if action == "slider":

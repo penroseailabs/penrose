@@ -17,6 +17,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -226,6 +227,8 @@ def seconds_of(text):
         total = 0
         for part in text.split(":"):
             total = total * 60 + float(part)
+        if not math.isfinite(total) or total < 0:  # float() reads "nan", "inf" and "-5" too
+            raise ValueError(text)
         return total
     except ValueError:
         raise YouTubeError(f"{text!r} is not a time: write it as 12:05 or 1:02:30.") from None

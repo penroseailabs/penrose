@@ -53,13 +53,7 @@ class Devices:
 
     async def holders(self):
         """{slot: owner} for each connected phone that someone holds; empty when the gateway cannot say."""
-        try:
-            r = await self.client.get("/devices")
-        except httpx.TransportError:
-            return {}
-        if r.is_error:
-            return {}
-        return {d["id"]: d["owner"] for d in r.json() if d.get("connected") and d.get("owner")}
+        return {d["id"]: d["owner"] for d in await self.phones() if d.get("connected") and d.get("owner")}
 
     async def release(self, owner):
         r = await self.client.delete(f"/leases/{owner}")

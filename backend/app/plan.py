@@ -150,7 +150,8 @@ def step_view(step):
         view["uncertain_actions"] = uncertain[-5:]
     if step["status"] == "waiting_user" and step.get("question"):
         view["waiting_for"] = ("the user's private entry" if step["question"].get("sensitive")
-                               else "the user to sign in on the phone" if step["question"].get("kind") == "login" else "the user")
+                               else "the user to sign in on the phone" if step["question"].get("kind") == "login"
+                               else "the user's one-time code" if step["question"].get("kind") == "code" else "the user")
     return view
 
 

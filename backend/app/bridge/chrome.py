@@ -60,8 +60,11 @@ from pathlib import Path
 import httpx
 import websockets
 
+from .screen import WEBVIEW_HANDLE, devtools_handle  # noqa: F401  (handles read over DevTools)
+
 WEB_JS = Path(__file__).resolve().parent / "web.js"
 SCRIPT_VERSION = "14"  # Web.SCRIPT_VERSION: both install window.__relay under this version
+NO_SCRIPT = "relay:no-script"  # what a call answers in a document that does not hold the script yet (Chrome.scripted)
 CONSENT_JS = Path(__file__).resolve().parent / "autoconsent.js"  # a build of @duckduckgo/autoconsent, see NOTICE
 REJECT_COOKIE_BANNERS = True
 FRAME_DEPTH = 4  # frames inside frames that are read: a frame of the page, a frame inside that one, and so on
@@ -548,8 +551,10 @@ class Frame:
 
 
 class ChromePages:
-    def __init__(self, adb):
+    def __init__(self, adb, socket=SOCKET, prefix="cdp"):
         self.adb = adb
+        # The DevTools socket read and what handles start with: Chrome's own, or an app's WebView (webframes.py).
+        self.socket, self.prefix = socket, prefix
         self.port = None
         self.tabs: dict[str, Tab] = {}
         self.visible: Tab | None = None
@@ -584,11 +589,24 @@ class ChromePages:
         except (ChromeError, TimeoutError, websockets.WebSocketException) as exc:
             self.problems.append(("cookie_script_failed", str(exc)))
 
-    def script(self, call):
-        """The same expression Web.script builds: the page's API (installed on first use), then `call`."""
+    def script(self, call, whole=True):
+        """The same expression Web.script builds: the page's API (installed on first use), then `call`. Not `whole`:
+        without the script itself, for a document that holds it; one that does not answers NO_SCRIPT."""
+        held = f"window.__relay&&window.__relay.v==='{SCRIPT_VERSION}'"
+        if not whole:
+            return f"(!({held})?{json.dumps(NO_SCRIPT)}:window.__relay.{call})"
         if self._source is None:
             self._source = WEB_JS.read_text(encoding="utf-8").rstrip().rstrip(";")
-        return f"(window.__relay&&window.__relay.v==='{SCRIPT_VERSION}'?window.__relay:{self._source}).{call}"
+        return f"({held}?window.__relay:{self._source}).{call}"
+
+    async def scripted(self, tab, expression, **how):
+        """Evaluate `expression(script)` in `tab` (`how`: as Tab.evaluate), where `script(call)` writes a call of the
+        page's API. The script is 160 KB of text, and a tap makes three or four calls: it goes only to a document
+        that answers it does not hold it yet (a new page, a frame not read before), not along with every call."""
+        value = await tab.evaluate(expression(lambda call: self.script(call, whole=False)), **how)
+        if value == NO_SCRIPT:
+            value = await tab.evaluate(expression(self.script), **how)
+        return value
 
     async def close(self):
         for tab in self.tabs.values():
@@ -602,7 +620,7 @@ class ChromePages:
     async def targets(self):
         for attempt in range(2):
             if self.port is None:
-                out = (await self.adb.run("forward", "tcp:0", f"localabstract:{SOCKET}")).strip()
+                out = (await self.adb.run("forward", "tcp:0", f"localabstract:{self.socket}")).strip()
                 if not out.isdigit():
                     raise ChromeError(f"adb forward returned {out!r}")
                 self.port = int(out)
@@ -851,8 +869,9 @@ class ChromePages:
         if self.visible is None:
             raise ChromeError("no Chrome tab is visible")
         try:
-            return await self.visible.evaluate(self.script(expression_call), timeout, await_promise=await_promise,
-                                               context=context, stop=stop, devtools=devtools, session=session)
+            return await self.scripted(self.visible, lambda script: script(expression_call), timeout=timeout,
+                                       await_promise=await_promise, context=context, stop=stop, devtools=devtools,
+                                       session=session)
         except websockets.WebSocketException:
             await self.tabs.pop(self.visible.target_id, self.visible).close()
             self.visible = None
@@ -901,10 +920,12 @@ class ChromePages:
                 "expect": expect, "typed": typed}
         # A page under something else (Chrome's menu, a dialog, another app) is not waited on: its timers are slowed
         # and nothing the action did is shown on it.
-        settle = f"((document.hidden||!document.hasFocus())?{{ok:true,why:'away'}}:{self.script(f'settle({json.dumps(spec)})')})"
+        def settle(script):
+            return f"((document.hidden||!document.hasFocus())?{{ok:true,why:'away'}}:{script(f'settle({json.dumps(spec)})')})"
+
         try:
-            said = await tab.evaluate(settle, timeout=SETTLE_MAX + 1, await_promise=True,
-                                      stop=lambda: tab.pending is not None)
+            said = await self.scripted(tab, settle, timeout=SETTLE_MAX + 1, await_promise=True,
+                                       stop=lambda: tab.pending is not None)
             return await self.loads_after(tab, after["at"] + LOADS_MAX, said)
         except Moved:  # it started to navigate while settling
             with contextlib.suppress(ChromeError, TimeoutError, websockets.WebSocketException):
@@ -931,8 +952,8 @@ class ChromePages:
             # What the answer draws: an opened dialog or list filling (watched for changes), else 200 ms of quiet.
             spec = {"quiet": 200, "max": int(left * 1000), "first": 200}
             call = f"filled({int(left * 1000)})" if said.get("empty") else f"settle({json.dumps(spec)})"
-            more = await tab.evaluate(self.script(call), timeout=left + 1, await_promise=True,
-                                      stop=lambda: tab.pending is not None)
+            more = await self.scripted(tab, lambda script: script(call), timeout=left + 1, await_promise=True,
+                                       stop=lambda: tab.pending is not None)
             if isinstance(more, dict):
                 said = {**said, "loads": more.get("why"), "empty": False if more.get("why") == "filled" else said.get("empty")}
         return said
@@ -955,7 +976,7 @@ class ChromePages:
         self.box = page_node.get("b")
         page_node["webview"] = True
         page_node["chrome"] = True
-        page_node["h"] = "cdp:root"
+        page_node["h"] = f"{self.prefix}:root"
         try:
             if await self.find_visible() is None:
                 if self.busy:
@@ -1150,7 +1171,7 @@ class ChromePages:
                                          ("can_scroll_up", scroll.get("y", 0) > 0)) if yes]
                 if more:
                     n["f"] += more
-                    n["h"] = f"cdp:{d['epoch']}:0:{key}"
+                    n["h"] = f"{self.prefix}:{d['epoch']}:0:{key}"
             self.frames.pop(key, None)  # the newest last: the oldest are the ones forgotten
             self.frames[key] = Frame(frame["session"], frame["context"], frame["id"], handle, origin)
             for old in list(self.frames)[:-FRAMES_KEPT]:
@@ -1183,7 +1204,7 @@ class ChromePages:
         n["b"] = [*to_screen(b[0], b[1]), *to_screen(b[2], b[3])]
         n["dom"] = n["virtual"] = True
         if "i" in j:
-            n["h"] = f"cdp:{epoch}:{j['i']}" + (f":{frame}" if frame is not None else "")
+            n["h"] = f"{self.prefix}:{epoch}:{j['i']}" + (f":{frame}" if frame is not None else "")
         if "c" in j:
             n["c"] = [self.convert(c, to_screen, epoch, frame) for c in j["c"]]
         return n
@@ -1248,7 +1269,7 @@ class ChromePages:
     async def command(self, cmd, h, args):
         if self.visible is None:
             await self.find_visible()
-        if h == "cdp:root":
+        if h == f"{self.prefix}:root":
             if cmd in ("scroll", "scroll_to"):
                 # The step is sized at most from what the last look showed (vv: the visual viewport then).
                 seen = (self.vv or {}).get("h") or 0

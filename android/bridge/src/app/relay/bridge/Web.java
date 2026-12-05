@@ -46,7 +46,7 @@ import de.robv.android.xposed.XposedBridge;
  * thread and hop to it only for the call itself, so the page's answer never blocks the UI.
  */
 final class Web {
-    static final String SCRIPT_VERSION = "11";
+    static final String SCRIPT_VERSION = "14";
     private static final long EVAL_MS = 2500;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -57,6 +57,24 @@ final class Web {
     static void register(WebView v) {
         views.add(new WeakReference<>(v));
         views.removeIf(r -> r.get() == null);
+        debuggable();
+    }
+
+    private static volatile boolean debugging;
+
+    /** Turns on the process's WebView DevTools socket (@webview_devtools_remote_<pid>), once, from the first
+     * WebView's constructor (the UI thread). The page script above runs in the main frame only: a cross-origin
+     * frame (a bank's OTP page inside a checkout) is blank to it, and the host reads such frames over this socket
+     * instead (backend bridge/webframes.py), as it reads Chrome's. Chromium's socket accepts only root and shell
+     * (adb) peers, the same check as Chrome's own @chrome_devtools_remote: apps on the phone cannot connect. */
+    private static void debuggable() {
+        if (debugging) return;
+        debugging = true;
+        try {
+            WebView.setWebContentsDebuggingEnabled(true);
+        } catch (Throwable t) {
+            Problems.record("web_debugging_failed", "setWebContentsDebuggingEnabled", t);
+        }
     }
 
     // ---- talking to the page -----------------------------------------------------------------

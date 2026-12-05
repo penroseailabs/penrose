@@ -30,6 +30,7 @@ import os
 import shutil
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -251,7 +252,7 @@ def show_status(out):
 def phone(args, relay):
     client = client_id()
     if args.command == "status":
-        out = relay.call("GET", f"/api/phone/status?client={client}", timeout=20)
+        out = relay.call("GET", f"/api/phone/status?client={urllib.parse.quote(client)}", timeout=20)
         return out, show_status(out), EXIT_OK
     if args.command == "release":
         out = relay.call("POST", "/api/phone/release", {"client": client}, timeout=60)
@@ -477,8 +478,15 @@ def register_claude_app(entry=None, path=None):
     servers = config.get("mcpServers") if isinstance(config.get("mcpServers"), dict) else {}
     config["mcpServers"] = {**servers, MCP_NAME: entry or mcp_entry()}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    write_config(path, config)
     return path
+
+
+def write_config(path, config):
+    """Replace the JSON file whole: written beside it, then moved into place."""
+    partial = path.with_name(path.name + ".relay-tmp")
+    partial.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    os.replace(partial, path)
 
 
 def unregister_claude_app(path=None):
@@ -490,7 +498,7 @@ def unregister_claude_app(path=None):
     if MCP_NAME not in (config.get("mcpServers") or {}):
         return False
     del config["mcpServers"][MCP_NAME]
-    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    write_config(path, config)
     return True
 
 
@@ -547,7 +555,7 @@ def doctor(args):
     try:
         info = discover()
         check(True, f"penrose API: {info['url']}")
-        out = Relay(info).call("GET", f"/api/phone/status?client={client_id()}", timeout=20)
+        out = Relay(info).call("GET", f"/api/phone/status?client={urllib.parse.quote(client_id())}", timeout=20)
         check(True, "integration token: accepted")
         phone = out.get("phone", {})
         check(bool(phone.get("connected")), "phone: connected" if phone.get("connected") else "phone: not connected (penrose's window starts it)")

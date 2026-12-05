@@ -381,6 +381,10 @@ class Runner:
             await self.afterwards(state)
         finally:
             early.cancel()
+            # The save bookkeeping is the run's own: kept, it grew by an entry for every run of the worker's life.
+            # A run that is continued later starts with a whole save, as a new one does.
+            self.saved.pop(state["id"], None)
+            self.unsaved.discard(state["id"])
 
     async def wake_phone(self, state, seconds=WAKE_FOR_TASK_SECONDS):
         with contextlib.suppress(Exception):
@@ -626,26 +630,6 @@ class Runner:
             await self.devices.ops(slot, owner, [{"op": "animations", "value": "off"}, {"op": "rotation", "value": "portrait"}])
         except (ValueError, DeviceError, httpx.TransportError):
             self.prepared.discard(slot)  # try again with the next step
-
-    async def type_secret(self, state, step):
-        """The user's private entry goes straight into the focused field: never through a model or an event."""
-        secret = self.store.consume_secret(state["id"], step["id"])
-        if not secret:
-            return
-        if not state.get("phone_kept", True):
-            # The focused field may now belong to another app: never type a private value blind.
-            del secret
-            step.setdefault("notices", []).append(
-                "The user's private entry was NOT typed: another task used the phone while this step waited. "
-                "Get back to the field it is for, then ask for it again."
-            )
-            return
-        await self.devices.action(state["slot"], state["id"], {"kind": "type_text", "text": secret, "sensitive": True})
-        del secret
-        step["turns"].append({"summary": "Entered the user's private entry into the focused field."})
-        step.setdefault("notices", []).append(
-            "The runtime typed the user's private entry into the focused field (it shows as [private]). Continue from the screen."
-        )
 
     async def installed_apps(self, state):
         """Every app with an icon on the phone ([{"name", "package", "shortcuts"}]), so that finding an app, its

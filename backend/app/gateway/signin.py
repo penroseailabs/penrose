@@ -15,6 +15,7 @@ One sign-in per phone, kept in memory: the window polls GET for its state."""
 
 import asyncio
 import contextlib
+import logging
 import re
 import time
 import typing
@@ -431,7 +432,10 @@ async def run(slot, job):
     except asyncio.CancelledError:
         raise
     except Exception:
+        logging.getLogger("gateway.signin").exception("%s: the Google sign-in stopped on an error", slot)
         job.update("manual", HAND_OVER["error"])
+    finally:
+        job.password = job.answer = None  # typed once or never: not kept past the sign-in
 
 
 class SignInRequest(BaseModel):

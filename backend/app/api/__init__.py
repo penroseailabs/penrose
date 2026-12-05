@@ -13,6 +13,8 @@
     voice.py     voice mode: hearing the user (a transcription session), placing what they said, speaking replies
     updates.py   what the window shows besides the open chat (health, the phone, the chat list), pushed as it changes
     foryou.py    the "For you" list's actions: opening and dismissing a briefing, the apps to be briefed on
+    desk.py      the voice reception desk (runtime/desk.py)
+    uploads.py   files for a message, uploaded in parts (app/attachments.py)
     common.py    the database, the gateway client and run bookkeeping the routers share
 """
 
@@ -56,6 +58,7 @@ from . import (
 
 @asynccontextmanager
 async def lifespan(app):
+    common.store.checkpoint_in_background()  # not at the end of a commit on this loop
     common.store.execute("CREATE TABLE IF NOT EXISTS web_sessions (token_hash TEXT PRIMARY KEY, expires REAL NOT NULL)")
     # Events the API writes itself (stopped, queued, resumed) wake its streams at once too, and the worker: they
     # follow every write that queues or stops a run.
@@ -93,6 +96,7 @@ async def lifespan(app):
     if phone.devices:
         await phone.devices.close()
     await common.gateway.aclose()
+    common.store.stop_checkpoints()
 
 
 app = FastAPI(title="penrose API", lifespan=lifespan)

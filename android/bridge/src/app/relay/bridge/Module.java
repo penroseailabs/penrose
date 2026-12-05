@@ -33,7 +33,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * happens on the host, so the APK rarely needs rebuilding.
  */
 public class Module implements IXposedHookLoadPackage {
-    static final String VERSION = "0.5.21";
+    static final String VERSION = "0.5.22";
 
     static String pkg = "";
     static String process = "";
@@ -281,6 +281,10 @@ public class Module implements IXposedHookLoadPackage {
             all(android.webkit.WebView.class, "setWebViewClient", after(p -> Web.hookClient(p.args[0], false)));
             all(android.webkit.WebView.class, "setWebChromeClient", after(p -> Web.hookClient(p.args[0], true)));
         });
+        // An app that turns its WebViews' DevTools socket off (release builds often do) would hide the frames of
+        // other sites in its pages from the host again (Web.debuggable): it stays on.
+        install("webview_debugging", () ->
+            all(android.webkit.WebView.class, "setWebContentsDebuggingEnabled", before(p -> p.args[0] = true)));
 
         Server.start();
     }

@@ -128,6 +128,7 @@ export class Tunnel extends EventTarget {
     if (this.state !== "pending") this.set("connecting");
     ws.onopen = () => {
       this.attempt = 0;
+      window.clearInterval(this.pingTimer); // a socket replaced while it was closing leaves its timer running
       this.pingTimer = window.setInterval(() => this.ping(PONG_MS), PING_MS);
     };
     ws.onmessage = (event) => this.receive(event.data as string | ArrayBuffer).catch((e) => this.fail(e));

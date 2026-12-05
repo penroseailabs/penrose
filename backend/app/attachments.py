@@ -1,5 +1,5 @@
 """Files on a message: photos and documents the user gives penrose to read, files the user puts on the phone, and
-what penrose itself keeps for the chat (`keep`: a call's recording; `write`: a text file it wrote).
+what penrose itself keeps for the chat (`keep`: a call's recording; `write`: a file it wrote).
 
 An upload (api/uploads.py) is a row here from the first chunk. It is `done` once its bytes are all there and it has
 been looked at (a photo is made a JPEG, a document's text is read out, a phone file is pushed to the phone), and
@@ -39,17 +39,21 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", "
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".yaml", ".yml", ".ini", ".rtf"}
 DOCUMENT_EXTENSIONS = TEXT_EXTENSIONS | {".pdf", ".docx"}
 
-# A text file penrose wrote itself (`write`, the orchestrator's write_file): its purpose, the source of the chat
+# A file penrose wrote itself (`write`, the orchestrator's write_file): its purpose, the source of the chat
 # message that shows it (a card that saves it, frontend components/Attachments.tsx), what it may be, and the most
-# one holds.
+# one holds. Each is written as text. A PRINTED one (.pdf) is written as an .html page and kept as the desktop
+# app's print of that page (`pdf_of`); the page stays its text, so it is read back and written again like the rest.
 WRITTEN = "written"
 WRITTEN_SOURCE = "File"
 WRITTEN_MIMES = {
     ".html": "text/html", ".htm": "text/html", ".md": "text/markdown", ".txt": "text/plain", ".csv": "text/csv",
     ".tsv": "text/tab-separated-values", ".json": "application/json", ".xml": "application/xml",
-    ".ics": "text/calendar", ".vcf": "text/vcard",
+    ".ics": "text/calendar", ".vcf": "text/vcard", ".pdf": "application/pdf",
 }
 WRITTEN_CHARS = 400_000
+PRINTED = {".pdf"}
+PAGE_BYTES = 1_400_000  # of a page to print: what the desktop app takes (desktop/src/pdf.js MAX_HTML)
+PDF_BYTES = 2_500_000  # of its PDF: the card that saves it gets it whole, as base64 in one frame of the phone app's tunnel
 
 # What an agent is told once a message puts files on the phone: where the folder is in Files.
 FILES_HINT = (
@@ -145,16 +149,44 @@ def keep(store, chat_id, path, name, mime, kind, purpose, note=""):
     return get(store, row_id)
 
 
-def write(store, chat_id, name, text):
-    """A text file penrose wrote for the chat (the orchestrator's write_file): kept like any file of the chat
-    (`keep`), with its text, which the agents read again when the user wants it changed (`sent_documents`)."""
+def write(store, chat_id, name, text, printed=None):
+    """A file penrose wrote for the chat (the orchestrator's write_file): kept like any file of the chat
+    (`keep`), with its text, which the agents read again when the user wants it changed (`sent_documents`).
+    `printed`: the bytes to keep in place of the text, for a page that was printed to a PDF (`pdf_of`)."""
     name = safe_name(name)
     path = folder(chat_id) / WRITTEN / f"{time.time_ns()}-{name}"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    path.write_bytes(text.encode("utf-8") if printed is None else printed)
     row = keep(store, chat_id, path, name, WRITTEN_MIMES.get(extension(name), "text/plain"), "document", WRITTEN)
     update(store, row["id"], {"text": text[:TEXT_CHARS]})
     return get(store, row["id"])
+
+
+async def pdf_of(page):
+    """The .html page `page` as a PDF: printed by the desktop app's own browser (desktop/src/pdf.js, where the page
+    runs no script and fetches nothing), so it looks as the page does, in any language. Raises Rejected, in words
+    the orchestrator reads in its journal."""
+    if not (settings.desktop_control_url and settings.desktop_pdf_token):
+        raise Rejected("A PDF is printed by the penrose app on the computer, which is not running here. "
+                       "Write it as an .html page instead.")
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            reply = await client.post(
+                f"{settings.desktop_control_url}/pdf", content=page.encode("utf-8"),
+                headers={"Authorization": f"Bearer {settings.desktop_pdf_token}",
+                         "Content-Type": "text/html; charset=utf-8"})
+    except httpx.HTTPError:
+        raise Rejected("The penrose app did not answer, so the PDF was not made. Write it once more.") from None
+    if reply.is_error or not reply.content.startswith(b"%PDF"):
+        try:
+            why = str(reply.json().get("error") or "")
+        except (ValueError, AttributeError):
+            why = ""
+        raise Rejected(f"The page could not be printed to a PDF. {why}".strip())
+    if len(reply.content) > PDF_BYTES:
+        raise Rejected(f"The PDF came to {size_text(len(reply.content))}; the most is {size_text(PDF_BYTES)}. "
+                       "Write it shorter, or with smaller pictures.")
+    return reply.content
 
 
 def get(store, attachment_id, chat_id=None):
@@ -374,8 +406,14 @@ def thumb(path, longest):
     return out.getvalue()
 
 
+DOCX_XML_LIMIT = 50 * 1024 * 1024  # bytes of a Word document's text, unpacked
+
+
 def docx_text(path):
     with zipfile.ZipFile(path) as archive:
+        # The size the archive declares for it: a small file can unpack to gigabytes.
+        if archive.getinfo("word/document.xml").file_size > DOCX_XML_LIMIT:
+            raise Rejected("That Word document is too large to read.")
         root = ElementTree.fromstring(archive.read("word/document.xml"))
     w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     paragraphs = ["".join(t.text or "" for t in p.iter(f"{w}t")) for p in root.iter(f"{w}p")]
@@ -477,9 +515,10 @@ async def pick_slot(client, preferred=None):
         return preferred
     try:
         r = await client.get("/devices")
-    except httpx.TransportError:
+        listed = r.json() if r.is_success else []
+    except (httpx.TransportError, ValueError):  # no answer, or one that is not JSON
         return None
-    return next((d["id"] for d in (r.json() if r.is_success else []) if d.get("connected")), None)
+    return next((d["id"] for d in listed if d.get("connected")), None)
 
 
 async def push(client, slot, path, name):

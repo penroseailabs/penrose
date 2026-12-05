@@ -18,6 +18,7 @@ exceptions, so a caller can show them to a model as they are.
 
 import asyncio
 import json
+import math
 import re
 import shlex
 import time
@@ -37,6 +38,8 @@ URI_SCHEMES = ("http", "https", "market", "geo", "mailto", "tel", "sms", "smsto"
 # intent instead of an address.
 URI_REFUSED = ("intent", "android-app", "file", "content", "javascript", "data", "blob", "about", "view-source", "vbscript")
 URI_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]{0,63}")
+ACTIVITY = re.compile(r"\.?[A-Za-z_][\w$]*(\.[A-Za-z_][\w$]*)*")
+EXTRA_NAME = re.compile(r"[A-Za-z_][\w.]{0,63}")
 BROWSABLE = "-a android.intent.action.VIEW -c android.intent.category.BROWSABLE"
 PERMISSION_DIALOGS = re.compile(r"permissioncontroller$")  # Android's "Allow ... to ...?" dialog, over the app that asks
 # The penrose home app (android/home): the phone's launcher, which knows every app's name and its shortcuts, and
@@ -47,10 +50,10 @@ HOME_REPLY_BYTES = 1024 * 1024
 SHORTCUT_WAIT = 4.0  # seconds a shortcut's app has to start coming to the front
 SHORTCUT_DRAWN = 30.0  # seconds its first screen then has to show, as a plain launch gets (Amazon: 10 to 20 s, 2026-11-22)
 SHORTCUTS_SHOWN = 10
-# The keys an op may press: the device's own, never navigation (the phone agent's) or typing.
 WAIT_MAX = 5  # seconds a wait_for may hold
 CHANGE_WAIT = 1.0  # seconds a wait_for blocks on the app in front before reading the screen again regardless
 SETTLED_S = 1.5  # seconds the screen stays the same (nothing loading) before a wait concludes the app has stopped
+# The keys an op may press: the device's own, never navigation (the phone agent's) or typing.
 DEVICE_KEYS = ("power", "wake", "sleep", "volume_up", "volume_down", "mute")
 ON = {"on", "true", "yes", "1", "enable", "enabled"}
 OFF = {"off", "false", "no", "0", "disable", "disabled"}
@@ -279,6 +282,8 @@ class Ops:
             result = await handler(op)
         except OpError as exc:
             result = {"ok": False, "error": str(exc), "summary": f"{name} not done: {exc}"}
+        except (ValueError, TypeError) as exc:  # int("two"), float(None): a parameter of the wrong kind
+            result = {"ok": False, "error": f"bad parameter: {exc}", "summary": f"{name} not done: bad parameter: {exc}"}
         except (DeviceError, ConnectionError, OSError, asyncio.TimeoutError) as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "summary": f"{name} failed: {exc}"}
         result.setdefault("ok", True)
@@ -331,10 +336,9 @@ class Ops:
         return False, value
 
     async def screen(self):
-        """(Screen, snapshot) of the display now, reading the window list and sockets once."""
-        windows = await self.device.display()
-        bridges = await self.device.bridges()
-        snapshot = await self.device.snapshot_display(windows, bridges)
+        """(Screen, snapshot) of the display now. The device reads the window list and the sockets itself,
+        in one adb call."""
+        snapshot = await self.device.snapshot_display()
         return render(snapshot), snapshot
 
     async def process_for(self, op):
@@ -640,7 +644,27 @@ class Ops:
                 # part of one, a name before a package ID).
                 "best": [app["package"] for how, app in found if how == found[0][0]]}
 
+    async def open_screen(self, op):
+        """One of an app's own screens by its class name, with text extras: how a Highway (app/highways) opens what
+        the app has no link for (a WhatsApp group's chat). It is started as the shell user, not as root, so only a
+        screen the app itself offers to other apps starts. No agent tool passes `activity`: open_link sends a uri."""
+        package = package_of(op)
+        activity, extras = str(op.get("activity") or ""), op.get("extras") or {}
+        if not ACTIVITY.fullmatch(activity):
+            raise OpError("activity must be a class name such as .Conversation")
+        if not isinstance(extras, dict) or len(extras) > 8 or not all(
+                isinstance(k, str) and EXTRA_NAME.fullmatch(k) and isinstance(v, str) and len(v) <= 300
+                and not any(c in v for c in "\n\r\0") for k, v in extras.items()):
+            raise OpError("extras must be a few name: text pairs")
+        words = "".join(f" --es {shlex.quote(k)} {shlex.quote(v)}" for k, v in extras.items())
+        out = await self.sh(f"am start -W -n {shlex.quote(package + '/' + activity)}{words}", timeout=30)
+        if re.search(r"Error|Exception|does not exist|aborted", out):
+            raise OpError(f"{package} did not open that screen: {out.splitlines()[-1][:200]}")
+        return {"summary": f"opened {package}'s {activity.rsplit('.', 1)[-1]} screen"}
+
     async def op_open(self, op):
+        if op.get("activity"):
+            return await self.open_screen(op)
         uri = str(op.get("uri") or "").strip()
         scheme = uri.split(":", 1)[0].lower() if ":" in uri else ""
         if len(uri) > 2000 or any(c in uri for c in "\n\r\0"):
@@ -1006,7 +1030,7 @@ class Ops:
             used += len(head) + len(body) + 8
         wanted = " and ".join(filter(None, (f"URL has {address!r}" if address else "", f"body has {needle!r}" if needle else "")))
         summary = (f"network {process}: {len(recorded)} responses kept, {len(matched)} with a text body"
-                   + (f" where {wanted}" if wanted else "") + (f"; newest first:\n" + "\n".join(parts) if parts else ""))
+                   + (f" where {wanted}" if wanted else "") + ("; newest first:\n" + "\n".join(parts) if parts else ""))
         if not parts:
             urls = list(dict.fromkeys(excerpt(masked(str(c.get("url") or "").split("?")[0]), 90) for c in reversed(recorded)))
             summary += "; the latest URLs: " + " | ".join(urls[:8])
@@ -1107,7 +1131,10 @@ class Ops:
         conditions = [c for c in self.CONDITIONS if op.get(c) not in (None, "", False)]
         if not conditions and not patient:
             raise OpError("give at least one condition: " + ", ".join(self.CONDITIONS))
-        timeout = min(max(float(op.get("timeout") or WAIT_MAX), 0.5), WAIT_MAX) if patient else 0
+        asked = float(op.get("timeout") or WAIT_MAX)
+        if not math.isfinite(asked):  # NaN would never reach the deadline
+            asked = WAIT_MAX
+        timeout = min(max(asked, 0.5), WAIT_MAX) if patient else 0
         deadline = time.monotonic() + timeout
         started = time.monotonic()
         cursors, events = {}, []

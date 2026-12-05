@@ -393,7 +393,7 @@ async def test_the_gate_and_orchestrator_see_the_photo_and_the_document_and_can_
     journal = [j["line"] for j in store.load(state["id"])["journal"]]
     assert f"put file:{photo} (p.png) on the phone: /sdcard/Download/penrose/p.jpg" in journal
     assert any("could not put file:999" in line for line in journal)
-    assert pushed == [f"/devices/device-1/files/p.png"]
+    assert pushed == ["/devices/device-1/files/p.png"]
     # The next message's agents are told where it is.
     assert runner.base_context(store.load(state["id"]))["phone_files"] == [
         {"ref": f"file:{photo}", "name": "p.png", "path": "/sdcard/Download/penrose/p.jpg"}]
@@ -558,8 +558,10 @@ def test_write_file_takes_text_files_and_a_page_without_scripts():
     WriteFile(name="Austin trip plan.html", content=PAGE).check([], {})
     WriteFile(name="guests.csv", content="name,plus one\nJordan,yes\n").check([], {})
     for name, content, why in (
-        ("plan.pdf", "x", "text files"),
-        ("plan", "x" * 10, "text files"),
+        ("plan.docx", "x", "text files and PDFs"),
+        ("plan", "x" * 10, "text files and PDFs"),
+        ("plan.pdf", PAGE.replace("<h1>", "<script>x()</script><h1>"), "no scripts"),
+        ("plan.pdf", PAGE + "🎸" * (attachments.PAGE_BYTES // 4 + 1), "A page to print holds"),
         ("plan.html", "   ", "needs content"),
         ("plan.html", PAGE.replace("<h1>", "<SCRIPT src=x></SCRIPT><h1>"), "no scripts"),
         ("plan.txt", "x" * (attachments.WRITTEN_CHARS + 1), "the most is"),
@@ -568,3 +570,69 @@ def test_write_file_takes_text_files_and_a_page_without_scripts():
             WriteFile(name=name, content=content).check([], {})
     # A script is only what an .html page may not hold: a text file that mentions one is text.
     WriteFile(name="notes.md", content="Use <script src=...> to load it.").check([], {})
+    # A .pdf is a page too: the same text, printed.
+    WriteFile(name="Jordan Avery resume.pdf", content=PAGE).check([], {})
+
+
+PDF = b"%PDF-1.7\n" + bytes(range(256)) + b"\n%%EOF"
+
+
+def printer(monkeypatch, reply=None, token="pdf-token"):
+    """The desktop app's control server, as attachments.pdf_of reaches it; returns the requests it got."""
+    from app.config import settings
+
+    asked = []
+
+    def handler(request):
+        asked.append((request.method, request.url.path, request.headers.get("authorization"), request.content))
+        return reply or httpx.Response(200, content=PDF, headers={"content-type": "application/pdf"})
+
+    # Only a client made with no transport of its own (pdf_of's) is answered here; the tests' other clients keep theirs.
+    real = httpx.AsyncClient
+    monkeypatch.setattr(attachments.httpx, "AsyncClient", lambda **kw: real(**{"transport": httpx.MockTransport(handler), **kw}))
+    monkeypatch.setattr(settings, "desktop_control_url", "http://desktop")
+    monkeypatch.setattr(settings, "desktop_pdf_token", token)
+    return asked
+
+
+async def test_a_pdf_is_the_page_printed_by_the_desktop_app_and_saved_as_its_bytes(store, monkeypatch):
+    from pathlib import Path
+
+    from fakes import Script, finish, make_state, orch, runner_for
+
+    asked = printer(monkeypatch)
+    write = {"tool": "write_file", "name": "Jordan Avery resume.pdf", "content": PAGE}
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=[orch(write), orch(finish("Here is the résumé."))])).run(state)
+
+    assert asked == [("POST", "/pdf", "Bearer pdf-token", PAGE.encode())]
+    row = store.rows("SELECT * FROM attachments WHERE purpose='written'")[0]
+    assert (row["name"], row["mime"], row["kind"], row["size"]) == ("Jordan Avery resume.pdf", "application/pdf", "document", len(PDF))
+    # The file is the print; its text is the page, which a later turn reads to write it again.
+    assert Path(row["path"]).read_bytes() == PDF and row["text"] == PAGE
+    assert any(j["line"].startswith(f"wrote file:{row['id']} (Jordan Avery resume.pdf, ") for j in store.load(state["id"])["journal"])
+    with api_client(store, monkeypatch) as client:
+        got = client.get(f"/api/uploads/{row['id']}/text").json()
+    assert set(got) == {"name", "mime", "base64"} and got["mime"] == "application/pdf"
+    assert base64.b64decode(got["base64"]) == PDF
+
+
+@pytest.mark.parametrize("reply, said", [
+    (None, "which is not running here. Write it as an .html page instead."),
+    (httpx.Response(422, json={"error": "Drawing the page took too long."}), "could not be printed to a PDF. Drawing the page took too long."),
+    (httpx.Response(200, content=b"<html>not a pdf</html>"), "could not be printed to a PDF."),
+    (httpx.Response(200, content=b"%PDF" + b"x" * attachments.PDF_BYTES), "the most is"),
+])
+async def test_a_pdf_that_cannot_be_printed_is_not_kept_and_the_journal_says_why(store, monkeypatch, reply, said):
+    from fakes import Script, finish, make_state, orch, runner_for
+
+    if reply is not None:
+        printer(monkeypatch, reply)
+    write = {"tool": "write_file", "name": "Jordan Avery resume.pdf", "content": PAGE}
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=[orch(write), orch(finish("I could not make the PDF."))])).run(state)
+
+    assert store.rows("SELECT id FROM attachments WHERE purpose='written'") == []
+    assert store.rows("SELECT id FROM messages WHERE source='File'") == []
+    line = next(j["line"] for j in store.load(state["id"])["journal"] if j["line"].startswith("could not write"))
+    assert line.startswith("could not write Jordan Avery resume.pdf: ") and said in line

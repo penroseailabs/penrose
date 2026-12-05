@@ -116,6 +116,44 @@ test("a damaged download is refused and tried again later", async () => {
   assert.equal((await store.look(running)).kind, "content");
 });
 
+test("the download goes to the disk in pieces, and one longer than the feed says is cut off", async () => {
+  // The server sends the pack in pieces, one each time it is asked: `sent` counts the pieces asked for.
+  const serve = (...texts) => {
+    const served = { sent: 0 };
+    served.response = new Response(new ReadableStream({
+      pull(controller) {
+        if (served.sent === texts.length) return controller.close();
+        controller.enqueue(new Uint8Array(Buffer.from(texts[served.sent++])));
+      },
+    }, { highWaterMark: 0 }));
+    return served;
+  };
+  let server = null;
+  let checked = null;
+  const { home, bundled, served } = setup();
+  const store = contentStore({
+    home, bundled, feedBase: "https://example.com/releases/",
+    fetch: async () => server.response,
+    check: async (dir, zip) => {
+      checked = fs.readFileSync(zip, "utf8");
+      folder(dir, NEW);
+    },
+  });
+  const packs = () => fs.readdirSync(home).filter((name) => name.endsWith(".pack"));
+  store.resolve();
+
+  server = serve("the ", "zip", " and more than the feed says", " and more still", " and more");
+  await assert.rejects(store.download(served.feed), (error) => /damaged/.test(error.message) && !error.unusable);
+  assert.equal(server.sent, 3, "nothing is asked for past the piece that went over the feed's size");
+  assert.equal(checked, null);
+  assert.deepEqual(packs(), []);
+
+  server = serve("the ", "zip");
+  assert.equal((await store.download(served.feed)).build, NEW);
+  assert.equal(checked, "the zip");
+  assert.deepEqual(packs(), []);
+});
+
 test("content this copy cannot load is removed and marked", async () => {
   const { store, home } = setup({ check: async () => Promise.reject(new Error("No module named x")) });
   const running = store.resolve();

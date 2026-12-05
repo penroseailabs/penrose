@@ -199,3 +199,24 @@ def test_cookie_script_failure_never_fails_the_look():
     pages.visible = EvalTab(fail=True)
     asyncio.run(pages.consent_now())
     assert pages.problems == [("cookie_script_failed", "slow page")]
+
+
+def test_the_page_script_is_sent_only_to_a_document_without_it():
+    """A call goes out without the script; only a document that answers it holds none is sent it, once."""
+    holds, asked = set(), []
+
+    class Page(FakeTab):
+        async def evaluate(self, expression, timeout=1, await_promise=False, context=None, **_):
+            asked.append(len(expression))
+            if "function" in expression:  # the whole script came along: the document holds it from here on
+                holds.add(context)
+            return {"ok": True} if context in holds else chrome.NO_SCRIPT
+
+    pages = ChromePages(adb=None)
+    pages.visible = Page("1")
+    script = len(pages.script("dump({})"))
+    for _ in range(3):
+        assert asyncio.run(pages.call("dump({})")) == {"ok": True}
+    assert asyncio.run(pages.call("dump({})", context=7)) == {"ok": True}  # a frame: a document of its own
+    assert [size > script // 2 for size in asked] == [False, True, False, False, False, True]
+    assert sum(asked) < 3 * script  # six calls before: six scripts

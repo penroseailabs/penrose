@@ -8,7 +8,6 @@ import pytest
 from app.bridge import devices
 from app.bridge.devices import DeviceError, StaleReply, XposedDevice
 from app.device.driver import Driver
-
 from phone import FakePhone, snapshot
 
 

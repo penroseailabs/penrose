@@ -30,6 +30,7 @@ RECOVER_SECONDS = 30
 
 async def main():
     store, owner = Store(), uid()
+    store.checkpoint_in_background()  # not at the end of a commit on this loop
     runner = Runner(store)
     # Tell the API when a run has new events, so the window's streams show them at once.
     bell = Bell(settings.api_url, settings.gateway_token)
@@ -158,6 +159,7 @@ async def main():
         for pass_ in memory_passes:
             pass_.cancel()
         store.execute("DELETE FROM workers WHERE id=?", (owner,))
+        store.stop_checkpoints()
         await runner.close()
         await bell.close()
 

@@ -26,7 +26,7 @@ import { type Catalog, effectivePicks, type Picks, storedPicks, storePicks } fro
 import { releaseToComputer, sendPhoneLocation, usePhoneLocation } from "./location";
 import { onUpdate } from "./updates";
 import { ACTIVE } from "./status";
-import { collectEvents, conversation, lastEventId } from "./timeline";
+import { collectEvents, conversation, EventStream, lastEventId } from "./timeline";
 
 type Detail = {
   messages: Message[];
@@ -94,7 +94,9 @@ export function useWorkspace() {
   // What the chat's model requests cost, each and in all.
   const [usage, setUsage] = useState<ChatUsage | null>(null);
   const [requests, setRequests] = useState<UsageRequest[]>([]);
-  const [events, setEvents] = useState<Event[]>([]);
+  // The latest task's streamed events: not state of the window, which would be drawn again whole on every frame of
+  // a reply being written (lib/timeline.ts EventStream).
+  const [stream] = useState(() => new EventStream());
   // The user's messages shown at once, before the server has them.
   const [outbox, setOutbox] = useState<Message[]>([]);
   const [health, setHealth] = useState<Health | null>(null);
@@ -130,13 +132,15 @@ export function useWorkspace() {
   const latest = runs.at(-1);
   const running = !!latest && ACTIVE.includes(latest.status);
   const sending = outbox.length > 0;
-  const timeline = useMemo(() => {
+  /** The conversation as it shows with these streamed events (Conversation reads them from `stream`). */
+  const timelineOf = useMemo(() => {
     // A sent message shows until the server's copy arrives.
     const waiting = outbox.filter(
       (local) => !messages.some((m) => m.role === "user" && m.content === local.content && m.created >= local.created - 5),
     );
-    return conversation(waiting.length ? [...messages, ...waiting] : messages, runs, events, running, thoughts);
-  }, [messages, outbox, runs, events, running, thoughts]);
+    const shown = waiting.length ? [...messages, ...waiting] : messages;
+    return (events: Event[]) => conversation(shown, runs, events, running, thoughts);
+  }, [messages, outbox, runs, running, thoughts]);
   const device = devices.find((d) => d.id === deviceId);
   const chat = chats.find((c) => c.id === chatId);
   // What a task would run on now, and the agent's provider (the memory panel uses it).
@@ -274,9 +278,9 @@ export function useWorkspace() {
   // The latest task's events, streamed: added once per frame, and resumed after the last one this window saw.
   useEffect(() => {
     const runId = latest?.id;
-    if (!runId) return setEvents([]);
+    if (!runId) return stream.set([]);
     const known = runEvents.current.get(runId) || [];
-    setEvents(known);
+    stream.set(known);
     const after = lastEventId(known);
     const source = new EventSource(`/api/runs/${runId}/stream${after ? `?after=${after}` : ""}`);
     const opened = Date.now();
@@ -288,11 +292,9 @@ export function useWorkspace() {
       frame = 0;
       const items = batch;
       batch = [];
-      setEvents((previous) => {
-        const next = collectEvents(previous, items);
-        remember(runEvents.current, runId, next);
-        return next;
-      });
+      const next = collectEvents(stream.get(), items);
+      remember(runEvents.current, runId, next);
+      stream.set(next);
     };
     source.onmessage = (message) => {
       const event = JSON.parse(message.data) as Event;
@@ -314,7 +316,7 @@ export function useWorkspace() {
       window.clearTimeout(reload);
       if (batch.length) remember(runEvents.current, runId, collectEvents(runEvents.current.get(runId) || [], batch));
     };
-  }, [latest?.id, streamKey, reloadChat]);
+  }, [latest?.id, streamKey, reloadChat, stream]);
 
   const where = usePhoneLocation(device?.id, !!device?.connected);
 
@@ -472,7 +474,7 @@ export function useWorkspace() {
         }));
       // What streamed in for the dropped part is gone from the server: start the stream over.
       if (latest) runEvents.current.delete(latest.id);
-      setEvents([]);
+      stream.set([]);
       setStreamKey((n) => n + 1);
       await Promise.all([reloadChat(chatId), refreshChats().catch(() => {})]);
       return true;
@@ -523,8 +525,6 @@ export function useWorkspace() {
       await reload();
     }
   }
-  /** Open a briefing: its chat, begun (the first time) with what arrived and a task on what can be done about it.
-   *  Returns the chat's id, or "" when it could not be opened. */
   /**
    * Open a briefing (a card, or its notification, which knows only the id): its chat, begun with a task on it. One
    * request, which answers with the chat itself: on the phone app each request crosses the tunnel. The phone's
@@ -659,7 +659,7 @@ export function useWorkspace() {
   }
 
   return {
-    chats, chat, chatId, messages, runs, latest, events, timeline, running, sending, privateAsk, loginAsk, rewindable,
+    chats, chat, chatId, messages, runs, latest, stream, timelineOf, running, sending, privateAsk, loginAsk, rewindable,
     pending, watches, usage, requests, health, forYou, opening, shownBriefing, device, googleAccount, needsGoogle, provider, catalog, models, busy, error, where,
     setError, setModels, selectChat, prefetchChat, newTask, ensureChat, send, sendPrivate, rewind, stop, unqueue, stopWatching, openBriefing, showBriefing, closeBriefing, answerBriefing, dismissBriefing, dismissWaiting, discard, deleteChat, phoneAction,
   };

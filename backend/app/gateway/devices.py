@@ -123,11 +123,20 @@ signin.ended.append(lambda: [recheck_accounts(slot, delay=0.5) for slot in core.
 async def read_accounts(slot):
     """Read the phone's Google accounts again; pushed to the window when they changed."""
     with contextlib.suppress(Exception):
-        output = (await core.adb(slot, "shell", "dumpsys account", timeout=8)).decode(errors="replace")
-        found = google_accounts(output)
-        if accounts_seen.get(slot) != found:
-            accounts_seen[slot] = found
-            watch.notify()
+        await current_accounts(slot)
+
+
+async def current_accounts(slot):
+    """The Google accounts on the phone now (`dumpsys account`), remembered and pushed when they changed."""
+    output = (await core.adb(slot, "shell", "dumpsys account", timeout=8)).decode(errors="replace")
+    found = google_accounts(output)
+    if accounts_seen.get(slot) != found:
+        accounts_seen[slot] = found
+        watch.notify()
+    return found
+
+
+background = set()  # tasks left to run: asyncio itself keeps only a weak reference to a task
 
 
 def recheck_accounts(slot, delay=2.0):
@@ -137,7 +146,9 @@ def recheck_accounts(slot, delay=2.0):
         await read_accounts(slot)
 
     if watch.ready(slot):
-        asyncio.create_task(later())
+        task = asyncio.create_task(later())
+        background.add(task)
+        task.add_done_callback(background.discard)
 
 
 @router.put("/devices/{slot}/setup")
@@ -342,12 +353,7 @@ async def accounts(slot: str):
     """Google accounts signed in on the device (`dumpsys account`): read-only, so it needs no lease and
     waits for no action. The app's sign-in gate and the agents' briefs read it."""
     core.require_slot(slot)
-    output = (await core.adb(slot, "shell", "dumpsys account", timeout=8)).decode(errors="replace")
-    found = google_accounts(output)
-    if accounts_seen.get(slot) != found:
-        accounts_seen[slot] = found
-        watch.notify()
-    return {"accounts": found}
+    return {"accounts": await current_accounts(slot)}
 
 
 @router.get("/devices/{slot}/packages")

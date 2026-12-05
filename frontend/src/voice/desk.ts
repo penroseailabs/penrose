@@ -262,6 +262,16 @@ class Microphone {
     return !!this.stream;
   }
 
+  /** The processing it is ready for (`prepare`): the browser's echo cancellation, the earpiece's. */
+  get processed() {
+    return !this.cancels;
+  }
+
+  /** Once an `open` under way has ended, either way: what is closed after it stays closed. */
+  async settled() {
+    await this.opening?.catch(() => {});
+  }
+
   /** Give the microphone back. The context stays. */
   close() {
     this.mic?.close();
@@ -291,7 +301,8 @@ class Player {
   private shared: AudioContext | null = null; // the microphone's (Microphone.context), while there is one
   private gain: GainNode | null = null; // what is playing now goes through it, so a stop can fade it out
   private next = 0;
-  private sources = new Set<AudioBufferSourceNode>();
+  // What is still to be heard, each with the time its first sample falls at (in its context's clock).
+  private sources = new Map<AudioBufferSourceNode, number>();
   private startedAt = 0;
   private replyStart = -1;
   private quietFrom = -1; // reply time a silence began, while in one
@@ -341,10 +352,59 @@ class Player {
   /** Play in `ctx` (the microphone's, so the echo canceller hears exactly what plays), or in its own (null). */
   use(ctx: AudioContext | null) {
     if (ctx === this.shared) return;
-    this.flush();
+    // A reply being heard (the output changed in the middle of it) carries on in the other context from where it
+    // was: what was to play there is stopped, and played here from this moment.
+    const from = this.playing ? this.ctx : null;
+    const then = from?.currentTime ?? 0;
+    const unheard = from ? [...this.sources].map(([source, at]) => ({ buffer: source.buffer!, at })) : [];
+    if (!from) this.flush();
+    for (const source of this.sources.keys()) {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {}
+    }
+    this.sources.clear();
     this.shared = ctx;
     this.ctx = null;
     this.gain = null;
+    if (!from) return;
+    this.unlock();
+    const to = this.ctx!;
+    // Each context has its own clock: the reply's times move by the difference, so its timeline (how much was heard,
+    // where its pauses fell: both counted from its start) reads the same.
+    const shift = to.currentTime + 0.02 - then;
+    this.startedAt += shift;
+    if (this.replyStart >= 0) this.replyStart += shift;
+    this.next = Math.max(this.next, then) + shift;
+    for (const { buffer, at } of unheard) {
+      const skip = Math.max(0, then - at);
+      if (skip < buffer.duration) this.schedule(to, buffer, at + shift, skip);
+    }
+    if (!this.sources.size) {
+      this.playing = false;
+      this.onIdle(true);
+    }
+  }
+
+  /** Play `buffer` in `ctx`, its first sample at `at`, from `skip` seconds into it. */
+  private schedule(ctx: AudioContext, buffer: AudioBuffer, at: number, skip = 0) {
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    if (!this.gain) {
+      this.gain = ctx.createGain();
+      this.gain.connect(playback(ctx));
+    }
+    source.connect(this.gain);
+    source.onended = () => {
+      this.sources.delete(source);
+      if (!this.sources.size && this.playing) {
+        this.playing = false;
+        this.onIdle(true);
+      }
+    };
+    this.sources.set(source, at);
+    source.start(at + skip, skip);
   }
 
   private sinkId = ""; // the output device the user picked ("" for the phone's own choice)
@@ -396,13 +456,6 @@ class Player {
     }
     const buffer = ctx.createBuffer(1, samples.length, RATE);
     buffer.copyToChannel(samples, 0);
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    if (!this.gain) {
-      this.gain = ctx.createGain();
-      this.gain.connect(playback(ctx));
-    }
-    source.connect(this.gain);
     const at = Math.max(ctx.currentTime + 0.02, this.next);
     if (!this.playing) {
       this.playing = true;
@@ -412,15 +465,7 @@ class Player {
     // Sound that came late leaves a gap of silence that is in no chunk.
     if (this.spoken && this.quietFrom < 0 && this.next && at - this.next > 0.05) this.quietFrom = this.next - this.replyStart;
     this.listen(samples, at - this.replyStart);
-    source.onended = () => {
-      this.sources.delete(source);
-      if (!this.sources.size && this.playing) {
-        this.playing = false;
-        this.onIdle(true);
-      }
-    };
-    this.sources.add(source);
-    source.start(at);
+    this.schedule(ctx, buffer, at);
     this.next = at + buffer.duration;
   }
 
@@ -455,7 +500,7 @@ class Player {
       level.linearRampToValueAtTime(0, end);
       this.gain = null; // the next reply plays through a fresh one
     }
-    for (const source of this.sources) {
+    for (const source of this.sources.keys()) {
       try {
         source.stop(end || undefined);
       } catch {}
@@ -670,6 +715,34 @@ export class Desk extends EventTarget {
       // While the line is still opening, it reports this when it is up (onopen).
       if (this.state !== "connecting") this.set("error", this.micError);
     }
+  }
+
+  private rerouting: Promise<void> = Promise.resolve();
+
+  /**
+   * Play through the loudspeaker or the earpiece from now on. In the middle of a call only the sound changes hands:
+   * the microphone is opened again with that output's processing, and the voice moves to the context that goes with
+   * it (a reply being heard carries on from where it was). The line stays up: the session, the conversation it
+   * holds and what the desk is doing are as they were, where closing and reopening the line cost a new session,
+   * the conversation sent again and the reply being spoken.
+   */
+  setOutput(output: Output): Promise<void> {
+    if (output === this.output) return this.rerouting;
+    this.output = output;
+    if (!this.wanted) return Promise.resolve(); // `start` reads it
+    // One at a time, each to the output wanted by then (a headset that connects is reported more than once).
+    return (this.rerouting = this.rerouting.then(() => this.reroute()));
+  }
+
+  private async reroute() {
+    const processed = this.output === "earpiece";
+    if (!this.wanted || this.mic.processed === processed) return;
+    await this.mic.settled();
+    if (!this.wanted) return; // closed meanwhile: `stop` has given everything back
+    this.mic.close();
+    this.mic.prepare(processed);
+    this.player.use(this.mic.context);
+    if (!this.muted) await this.openMic();
   }
 
   /** Where the call's other sounds play (the ring: useDesk.ts): the context the desk's voice plays in, which on
