@@ -119,7 +119,7 @@ Sources:
 - Reddit, quiet dishwashers: [first impressions](https://www.reddit.com/r/Appliances/comments/aaa/), [after a month](https://www.reddit.com/r/Appliances/comments/bbb/)
 - Product pages of the two shops
 
-I haven't checked prices or stock. I can look them up if you'd like.`,
+I haven't checked prices or stock. Two shops carry it: [Hearth & Co at $849](https://www.example.com/listing/1) and [the maker's own page](https://www.wikipedia.org/), plus shipping. I can look them up if you'd like.`,
   },
   {
     id: "fold",

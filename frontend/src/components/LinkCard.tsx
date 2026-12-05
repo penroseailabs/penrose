@@ -10,16 +10,35 @@ export type Preview = { url: string; host: string; site: string | null; title: s
  *  from (img-src in desktop/src/main.js). It learns the host and nothing else; the browser caches the icon. */
 export const siteIconUrl = (host: string) => `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`;
 
-/** The site's icon, or its first letter when the service has none. */
-export function SiteMark({ host, className, iconClass }: { host: string; className: string; iconClass?: string }) {
-  const [failed, setFailed] = useState(false);
+/** The site's icon, or its first letter (nothing, with `letter` false) until it has loaded or when the service has
+ *  none: never an empty gap where a picture has yet to arrive. */
+export function SiteMark({
+  host,
+  className,
+  iconClass,
+  letter = true,
+}: { host: string; className: string; iconClass?: string; letter?: boolean }) {
+  const [state, setState] = useState<"wait" | "ok" | "failed">("wait");
   if (!host) return null;
-  return failed ? (
-    <span className={className} aria-hidden="true">
-      {host[0].toUpperCase()}
-    </span>
-  ) : (
-    <img className={iconClass ?? className} src={siteIconUrl(host)} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+  return (
+    <>
+      {state !== "failed" && (
+        <img
+          className={iconClass ?? className}
+          src={siteIconUrl(host)}
+          alt=""
+          referrerPolicy="no-referrer"
+          style={state === "ok" ? undefined : { display: "none" }}
+          onLoad={(e) => setState(e.currentTarget.naturalWidth > 1 ? "ok" : "failed")}
+          onError={() => setState("failed")}
+        />
+      )}
+      {state !== "ok" && letter && (
+        <span className={className} aria-hidden="true">
+          {host[0].toUpperCase()}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -228,8 +247,15 @@ export function ChatLink({
   const card = alone && plain && web(href);
   const found = usePreview(href || "", card && seen && !streaming);
   const label = text && href && !same(text, href) ? text : undefined;
+  let site = "";
+  try {
+    site = web(href) ? new URL(href!).hostname.replace(/^www\./, "") : "";
+  } catch {
+    // not an address: no icon
+  }
   const chip = (
     <a {...props} href={href} data-host={host} target="_blank" rel="noopener noreferrer">
+      {site && <SiteMark host={site} className="lchip-icon" letter={false} />}
       {children}
     </a>
   );
