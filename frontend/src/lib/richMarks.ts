@@ -171,23 +171,45 @@ const LIST_START = /^\s*(?:[-*+]|\d+[.)])\s/;
 
 // What stands between a source's name and its link: "YouTube: [..]", "[..] — Reddit", "Reddit (r/x): [..]".
 const LEAD_EDGES = /^[\s:;,|·\-–—(]+|[\s:;,|·\-–—)]+$/g;
+// What joins one link to the next in a list of them: ", ", "; ", " and ", " · ".
+const JOINS = /^(?:[\s,;|·]|and|&)+|(?:[\s,;|·]|and|&)+$/gi;
+const PAREN = /^\s*\(([^()]{1,60})\)/;
 
-/** One list item as a chip: a link when the item holds one link (the words beside it, such as the site's name, lead
- *  the chip), its words otherwise. */
+const flat = (nodes: Node[]) => nodes.map(words).join("").replace(/\s+/g, " ");
+const linkOf = (c: Node): c is Element => isElement(c) && c.tagName === "a" && typeof c.properties.href === "string";
+
+/** One list item of sources. An item with one link is one chip, led by the words beside it (the site's name). An item
+ *  with several ("YouTube: [a](..), [b](..) (runtime tests). A note.") is a row: its name, a chip per link with the
+ *  words in brackets right after it as that chip's note, then what else it said, small, under them. Words alone are
+ *  a plain chip. */
 function sourceChip(item: Element): Element {
   let content = item.children.filter((c) => !(isText(c) && !c.value.trim()));
   if (content.length === 1 && isElement(content[0]) && content[0].tagName === "p")
     content = content[0].children.filter((c) => !(isText(c) && !c.value.trim()));
-  const links = content.filter((c): c is Element => isElement(c) && c.tagName === "a");
-  const link = links.length === 1 && typeof links[0].properties.href === "string" ? links[0] : null;
-  if (link) {
-    const lead = content
-      .filter((c) => c !== link)
-      .map(words)
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .replace(LEAD_EDGES, "");
-    return el("a", { href: link.properties.href, dataSource: "", ...(lead ? { dataLead: lead } : {}) }, link.children);
+  const links = content.filter(linkOf);
+  if (links.length === 1) {
+    const lead = flat(content.filter((c) => c !== links[0])).replace(LEAD_EDGES, "");
+    return el("a", { href: links[0].properties.href, dataSource: "", ...(lead ? { dataLead: lead } : {}) }, links[0].children);
+  }
+  if (links.length > 1) {
+    const first = content.indexOf(links[0]);
+    const lead = flat(content.slice(0, first)).replace(LEAD_EDGES, "");
+    const chips: Element[] = [];
+    const rest: string[] = [];
+    links.forEach((link, n) => {
+      const end = n + 1 < links.length ? content.indexOf(links[n + 1]) : content.length;
+      let after = flat(content.slice(content.indexOf(link) + 1, end));
+      const paren = PAREN.exec(after);
+      if (paren) after = after.slice(paren[0].length);
+      chips.push(el("a", { href: link.properties.href, dataSource: "", ...(paren ? { dataNote: paren[1].trim() } : {}) }, link.children));
+      const said = after.replace(JOINS, "").replace(/^[.\s]+/, "").trim();
+      if (said) rest.push(said);
+    });
+    return el("span", { className: ["src-group"] }, [
+      ...(lead ? [el("span", { className: ["src-group-lead"] }, [text(lead)])] : []),
+      ...chips,
+      ...(rest.length ? [el("span", { className: ["src-note"] }, [text(rest.join(" "))])] : []),
+    ]);
   }
   return el("span", { className: ["src-chip", "plain"] }, [el("span", { className: ["src-t"] }, content)]);
 }

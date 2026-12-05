@@ -321,6 +321,10 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 .relay .src-icon { flex: none; width: 18px; height: 18px; padding: 2px; margin: 0; border-radius: 50% !important; background: var(--elevated); object-fit: contain; }
 .relay .src-lead { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
 .relay .src-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+/* An item with several links: a row of its own, its name, a chip per link, then what else it said. */
+.relay .src-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-basis: 100%; min-width: 0; }
+.relay .src-group-lead { margin-right: 2px; font-size: var(--fs-2); color: var(--ink-2); }
+.relay .src-note { flex-basis: 100%; font-size: var(--fs-1); line-height: 1.45; color: var(--ink-3); }
 .lcard-mono.icon { background: var(--elevated); }
 .lcard-icon { width: 22px; height: 22px; border-radius: 4px !important; object-fit: contain; }
 /* A long reply come back to: each section folded to its heading and a line of what it says. */

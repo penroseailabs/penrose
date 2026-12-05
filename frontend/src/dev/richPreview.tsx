@@ -115,6 +115,8 @@ Sources:
 - [The Scent Shelf, "Top 20 Earthy Scents"](https://www.example.com/earthy-scents)
 - YouTube: [Ridge Notes](https://www.youtube.com/watch?v=dQw4w9WgXcQ)
 - Wikipedia, Petrichor: [the scent of rain](https://en.wikipedia.org/wiki/Petrichor)
+- YouTube: [Ridge Notes](https://www.youtube.com/watch?v=aaaaaaaaaab), [Scent Lab](https://www.youtube.com/watch?v=aaaaaaaaaac) (longevity tests), [Top 10 rain scents](https://www.youtube.com/watch?v=aaaaaaaaaad). Two of the reviewers were sent free bottles.
+- Reddit, rain scents: [first impressions](https://www.reddit.com/r/fragrance/comments/aaa/), [after a month](https://www.reddit.com/r/fragrance/comments/bbb/)
 - Product pages of the two shops
 
 I haven't checked prices or stock. I can look them up if you'd like.`,
