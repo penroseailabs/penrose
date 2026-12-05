@@ -127,16 +127,17 @@ async def fetch(pool, url: str, limit: int, until=None) -> tuple[str, str, bytes
                 continue
             if response.status != 200:
                 raise Refused(f"status {response.status}")
-            body = b""
+            body = bytearray()  # grown in place: bytes would be copied whole for every chunk
             more = False
             async for chunk in response.aiter_stream():
                 body += chunk
                 if len(body) > limit:
-                    body, more = body[:limit], True
+                    del body[limit:]
+                    more = True
                     break
                 if until and until.search(body, max(0, len(body) - len(chunk) - 16)):
                     break
-            return url, sent.get("content-type", "").lower(), body, more
+            return url, sent.get("content-type", "").lower(), bytes(body), more
     raise Refused("too many redirects")
 
 
@@ -242,7 +243,7 @@ async def read(url: str) -> dict:
             try:
                 _, kind, data, more = await fetch(pool, urljoin(final, source.strip()), IMAGE_BYTES)
                 if kind.startswith("image/") and not more:
-                    found["image"] = thumbnail(data)
+                    found["image"] = await asyncio.to_thread(thumbnail, data)  # decoding up to 24 megapixels
             except (Refused, httpcore.ConnectError, httpcore.TimeoutException, httpcore.ProtocolError) as exc:
                 log.info("link preview: no picture for %s (%s)", host, exc)
     if not (found["title"] or found["image"]):

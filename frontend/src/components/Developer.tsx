@@ -2,6 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import Trace from "../Trace";
 import Workflow from "../Workflow";
 import { ACTIVE, clock } from "../lib/status";
+import { useEvents } from "../lib/timeline";
 import type { Workspace } from "../lib/useWorkspace";
 import "../styles/developer.css";
 import Sheet from "./Sheet";
@@ -13,6 +14,7 @@ export default function DeveloperSheet({ ws, onClose }: { ws: Workspace; onClose
   const [tab, setTab] = useState<"trace" | "graph">("trace");
   const [selected, setSelected] = useState("");
   const run = ws.latest;
+  const events = useEvents(ws.stream);
   const active = !!run && ACTIVE.includes(run.status);
   return (
     <Sheet title="Developer view" onClose={onClose} className="developer">
@@ -28,8 +30,8 @@ export default function DeveloperSheet({ ws, onClose }: { ws: Workspace; onClose
             <p className="subtle">
               {run.id} · {run.status} · {Object.keys(run.nodes).length} nodes
             </p>
-            <Workflow events={ws.events} active={active} />
-            <Trace events={ws.events} active={active} clock={clock} runId={run.id} />
+            <Workflow events={events} active={active} />
+            <Trace events={events} active={active} clock={clock} runId={run.id} />
           </>
         ) : run.dag ? (
           <Suspense fallback={<p className="subtle">Loading…</p>}>

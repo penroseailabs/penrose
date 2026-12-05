@@ -8,6 +8,7 @@ between; the device-level steps (open an app, change a setting, finish) must be 
 wait_for, which may close a turn of screen steps: the tap and what it should bring up."""
 
 import json
+import math
 import re
 
 MAX_BURST = 4
@@ -430,7 +431,13 @@ def resolve(call, menu):
         return op_step(f"open_link({uri[:80]})", op), None
     if name == "wait_for":
         conditions = {k: args[k] for k in ("text", "gone", "activity") if args.get(k)}  # none: until the screen settles
-        op = {"op": "wait_for", **conditions, "timeout": min(float(args.get("timeout") or WAIT_MAX), WAIT_MAX)}
+        try:
+            timeout = float(args.get("timeout") or WAIT_MAX)
+        except (TypeError, ValueError):
+            return None, "wait_for.timeout must be a number of seconds."
+        # NaN compares false with everything: min() would keep it and the wait would never reach its end.
+        timeout = min(timeout, WAIT_MAX) if math.isfinite(timeout) else WAIT_MAX
+        op = {"op": "wait_for", **conditions, "timeout": timeout}
         return op_step("wait_for(" + ", ".join(f"{k}={v!r}" for k, v in conditions.items()) + ")", op), None
     if name == "set_setting":
         setting = args.get("name")

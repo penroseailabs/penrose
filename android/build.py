@@ -51,6 +51,8 @@ def main():
         sys.path.insert(0, str(HERE / "home"))
         import build as home  # android/home/build.py
         shutil.copyfile(home.build(tools=tools), ASSETS / "relay-home.apk")
+        sys.path.remove(str(HERE / "home"))
+        sys.modules.pop("build")
     if "autoscope" in wanted:
         autoscope(ASSETS / "relay-autoscope.zip")
     if "profile" in wanted:

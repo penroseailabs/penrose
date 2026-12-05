@@ -106,7 +106,7 @@ def call(name, args, client):
     try:
         relay = cli.Relay(cli.discover())
         if name == "phone_status":
-            return [text(cli.show_status(relay.call("GET", f"/api/phone/status?client={client}", timeout=20)))], False
+            return [text(cli.show_status(relay.call("GET", f"/api/phone/status?client={urllib.parse.quote(client)}", timeout=20)))], False
         if name == "phone_release":
             out = relay.call("POST", "/api/phone/release", {"client": client}, timeout=60)
             return [text("Released." if out.get("released") else "This session held no phone.")], False

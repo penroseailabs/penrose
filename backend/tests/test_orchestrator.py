@@ -3,6 +3,7 @@
 import json
 import re
 
+from app import delivery
 from app.config import settings
 from app.plan import new_step, plan_view, step_view
 from fakes import (
@@ -26,7 +27,7 @@ from fakes import (
     verdict,
     verify,
 )
-from phone import FakePhone, screen_of
+from phone import FakePhone, field, screen_of, snapshot
 
 LOGIN, CART = step_spec("login", "Log in to Instacart"), step_spec("cart", "Add milk to the cart")
 
@@ -332,38 +333,113 @@ async def test_a_resumed_run_leases_its_phone_again_instead_of_trusting_the_save
     assert not any("waiting_device" in r["payload"] for r in store.rows("SELECT payload FROM events"))
 
 
-async def test_a_private_code_parks_the_step_and_the_same_session_continues_after_it_is_typed(store):
+def otp_screen(pkg="com.example", focused=True, label="One-time password"):
+    """A bank's code box, focused (the keyboard is up) unless said otherwise."""
+    flags = ("edit", "click", "focused") if focused else ("edit", "click")
+    return snapshot(field(5, hint=label, flags=flags, id="otp"), pkg=pkg)
+
+
+def code_run(store, subagent, screen=None):
+    """A run whose one step (login) the subagent works on the phone showing `screen` (the OTP box)."""
     state = make_state(store)
 
-    def subagent(text, n):
-        if n == 0:
-            return phone({"tool": "ask_for_password_or_code", "question": "The OTP Instacart sent"})
-        assert "typed the user's private entry" in sections(text)["Notices"]
-        assert sections(text)["Last result"] == "ask_for_password_or_code -> asked the user: The OTP Instacart sent"
-        return phone(report(summary="Logged in."))
-
     def orchestrator(context, n):
-        if n == 0:
-            return orch(set_plan(LOGIN), run_step("login"))
-        return orch(finish("Logged in."))
+        return orch(set_plan(LOGIN), run_step("login")) if n == 0 else orch(finish("Done."))
 
     model = Script(Orchestrator=orchestrator, Subagent=subagent)
-    devices = FakeDevices()
-    runner = runner_for(store, model, devices=devices)
+    devices = FakeDevices(FakePhone(screen or otp_screen()))
+    return state, model, devices, runner_for(store, model, devices=devices)
+
+
+def ask(kind, question):
+    return phone({"tool": "ask_for_password_or_code", "kind": kind, "question": question})
+
+
+async def test_a_one_time_code_is_asked_in_the_conversation_and_the_agent_types_it_itself(store):
+    def subagent(text, n):
+        if n == 0:
+            return ask("code", "The OTP Instacart sent")
+        if n == 1:
+            assert "From the user: 123456" in sections(text)["Notices"]
+            return phone({"tool": "interact", "element": 1, "interaction": "type", "value": "123456"})
+        return phone(report(summary="Logged in."))
+
+    # No field has focus: asking needs none, and nothing is typed for the agent.
+    state, model, devices, runner = code_run(store, subagent, otp_screen(focused=False))
     await runner.run(state)
     step = state["plan"][0]
     assert state["status"] == "waiting_user" and step["status"] == "waiting_user"
-    assert step["question"] == {"question": "The OTP Instacart sent", "sensitive": True}
+    assert step["question"] == {"question": "The OTP Instacart sent", "sensitive": False, "kind": "code"}
     assert state["questions"][0]["node_id"] == "login"
-    assert devices.released == []  # the phone stays leased while the user types the code
-    # The user enters the code privately (app/api/runs.py stores it and marks the step to resume).
-    store.execute("INSERT INTO secrets VALUES (?,?,?)", ("run", "login", "123456"))
-    step["status"] = "resume"
+    assert store.rows("SELECT content FROM messages WHERE role='assistant'")[-1]["content"] == "The OTP Instacart sent"
+    assert devices.released == []  # the phone stays leased while the user answers
+    with store.connect() as db:  # the user answers as to any question
+        state = delivery.deliver(db, "chat", "123456", "deepseek")
+    assert state["plan"][0]["status"] == "resume" and not state.get("inbox")
     await runner.run(state)
     assert state["status"] == "completed"
-    assert {"kind": "type_text", "text": "123456", "sensitive": True} in devices.actions
-    assert "123456" not in json.dumps(model.calls) and "123456" not in json.dumps(store.rows("SELECT * FROM events"))
+    assert any(c.get("cmd") == "set_text" and c.get("text") == "123456" for c in devices.phone.calls)
+    assert not [a for a in devices.actions if a["kind"] == "type_text"]  # nothing typed behind the agent's back
     assert len(model.of("Orchestrator")) == 2  # resuming the step needed no orchestrator turn
+
+
+async def test_a_second_code_may_be_asked_for_and_the_agent_sees_the_earlier_one_in_its_log(store):
+    seen = []
+
+    def subagent(text, n):
+        seen.append(text)
+        if n == 0:
+            return ask("code", "The OTP the bank sent")
+        if n == 1:
+            return ask("code", "The screen says the code expired and a new one was sent: the new OTP")
+        return phone(report(summary="Paid."))
+
+    state, model, devices, runner = code_run(store, subagent)
+    await runner.run(state)
+    for code in ("111111", "222222"):
+        assert state["status"] == "waiting_user"
+        store.execute("DELETE FROM jobs")  # the worker's job for the answer before is over
+        with store.connect() as db:
+            state = delivery.deliver(db, "chat", code, "deepseek")
+        await runner.run(state)
+    assert state["status"] == "completed"
+    assert "From the user: 222222" in sections(seen[2])["Notices"]
+    assert "111111" in seen[2].split("Notices")[0]  # the earlier code stays in its brief (user_messages), as an old one
+
+
+async def test_a_message_to_a_task_that_asked_no_code_still_goes_to_the_orchestrator(store):
+    state = make_state(store)
+    state["status"] = "waiting_user"
+    state["plan"] = [{**new_step(LOGIN), "status": "waiting_user", "question": {"question": "Sign in", "kind": "login"}}]
+    store.save(state)
+    with store.connect() as db:
+        state = delivery.deliver(db, "chat", "Done", "deepseek")
+    assert state["inbox"] == ["Done"] and state["plan"][0]["status"] == "waiting_user"
+
+
+async def test_a_password_becomes_a_private_entry_the_agent_types_by_number(store):
+    def subagent(text, n):
+        if n == 0:
+            return ask("password", "Your Instacart password")
+        if n == 1:
+            assert "private entry #1" in sections(text)["Notices"] and "hunter2" not in text
+            return phone({"tool": "interact", "element": 1, "interaction": "type", "value": "{private:1}"})
+        return phone(report(summary="Logged in."))
+
+    state, model, devices, runner = code_run(store, subagent, otp_screen(focused=False, label="Password"))
+    await runner.run(state)
+    step = state["plan"][0]
+    assert step["status"] == "waiting_user"
+    assert step["question"] == {"question": "Your Instacart password", "sensitive": True}
+    # The user enters it in the sealed box (app/api/runs.py holds it and marks the step to resume).
+    store.execute("INSERT INTO secrets VALUES (?,?,?)", ("run", "login", "hunter2"))
+    step["status"] = "resume"
+    await runner.run(state)
+    assert state["status"] == "completed" and "private_ask" not in step
+    assert store.consume_secret("run", "login") is None
+    assert any(c.get("cmd") == "set_text" and c.get("text") == "hunter2" for c in devices.phone.calls)
+    assert "hunter2" not in json.dumps(model.calls) and "hunter2" not in json.dumps(store.rows("SELECT * FROM events"))
+    assert len(model.of("Orchestrator")) == 2
 
 
 async def test_a_plan_with_nothing_started_runs_its_first_step(store):
@@ -385,43 +461,6 @@ async def test_a_plan_written_beside_kept_findings_runs_its_first_step(store):
     await runner_for(store, model).run(state)
     assert state["status"] == "completed" and state["plan"][0]["status"] == "done"
     assert len(model.of("Orchestrator")) == 2 and len(model.of("Subagent")) == 1
-
-
-async def test_a_private_code_is_not_typed_after_another_task_used_the_phone(store):
-    from app.device.client import Slot
-
-    state = make_state(store)
-
-    def subagent(text, n):
-        if n == 0:
-            return phone({"tool": "ask_for_password_or_code", "question": "The OTP Instacart sent"})
-        notices = sections(text)["Notices"]
-        assert "another task used the phone" in notices.lower() and "NOT typed" in notices
-        return phone(report(summary="Asked again."))
-
-    def orchestrator(context, n):
-        if n == 0:
-            return orch(set_plan(LOGIN), run_step("login"))
-        return orch(finish("Done."))
-
-    model = Script(Orchestrator=orchestrator, Subagent=subagent)
-    devices = FakeDevices()
-    runner = runner_for(store, model, devices=devices)
-    await runner.run(state)
-    assert state["status"] == "waiting_user"
-    store.execute("INSERT INTO secrets VALUES (?,?,?)", ("run", "login", "123456"))
-    state["plan"][0]["status"] = "resume"
-
-    async def lost(owner):  # the lease was taken by another task while the run waited
-        slot = Slot("device-1")
-        slot.kept = False
-        return slot
-
-    devices.acquire = lost
-    await runner.run(state)
-    assert state["status"] == "completed"
-    assert not any(a.get("text") == "123456" for a in devices.actions)
-    assert store.consume_secret("run", "login") is None
 
 
 async def test_a_sign_in_handed_to_the_user_parks_the_step_and_their_note_reaches_the_same_session(store):

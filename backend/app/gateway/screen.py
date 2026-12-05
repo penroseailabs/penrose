@@ -88,7 +88,7 @@ class FrameHub:
             if self.changed > settled and time.monotonic() - self.changed > 0.5:
                 settled = time.monotonic()
                 with contextlib.suppress(Exception):
-                    png = await core.adb(self.slot, "exec-out", "screencap", "-p")
+                    png = await core.adb(self.slot, "exec-out", "screencap", "-p", timeout=SCREENSHOT_TIMEOUT)
                     await self.publish(await asyncio.to_thread(shrink_screenshot, png, self.capture_size()[0]))
 
     async def capture(self):
@@ -174,7 +174,7 @@ class FrameHub:
         started = time.monotonic()
         while time.monotonic() - started < 2 or not emulator_frames.discover(core.slots[self.slot]):
             with contextlib.suppress(Exception):
-                png = await core.adb(self.slot, "exec-out", "screencap", "-p")
+                png = await core.adb(self.slot, "exec-out", "screencap", "-p", timeout=SCREENSHOT_TIMEOUT)
                 await self.publish(await asyncio.to_thread(shrink_screenshot, png, self.capture_size()[0]))
             await asyncio.sleep(0.5)
 

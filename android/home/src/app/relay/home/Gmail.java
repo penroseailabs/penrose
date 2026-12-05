@@ -19,8 +19,8 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * Gmail's own server search, in the background: nothing comes on screen. Gmail runs a live search (its
  * servers, not just the mail synced to the phone) only for callers outside its process, so it runs as root, in
- * GmailHelper: a small process started through su from this APK, kept up between searches and gone after a
- * minute without one (GmailHelper.IDLE_MS), so it costs no memory while the phone is not searching mail.
+ * GmailHelper: a small process started through su from this APK, kept up between searches and gone after five
+ * minutes without one (GmailHelper.IDLE_MS), so it costs no memory while the phone is not searching mail.
  * `warm` starts it while the query is still being typed, so the search itself pays no start-up.
  *
  * Root comes from Relay's phone setup (a Magisk policy for this app, no toast), which also sets the global

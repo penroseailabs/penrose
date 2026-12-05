@@ -510,16 +510,10 @@ export function useDesk(provider: Provider, models: Picks | null, deviceId?: str
         if (keep) localStorage.setItem(OUTPUT_KEY, next);
       } catch {}
       setOutputState(next);
-      if (desk().output === next) return;
-      desk().output = next;
-      if (alive.current && wanted.current && phaseRef.current !== "off") {
-        desk().stop();
-        wanted.current = true;
-        setPhase("starting");
-        await desk().start();
-      }
+      // The call carries on: only the microphone and where the voice plays change (desk.ts setOutput).
+      await desk().setOutput(next);
     },
-    [setPhase],
+    [],
   );
 
   /** Pick a route from the output menu: its device (where the browser lets the page choose one) and its processing.

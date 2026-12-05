@@ -50,6 +50,7 @@ from PIL import Image, ImageDraw
 from pydantic import ValidationError
 
 from .. import highways
+from ..agents.llm import Pieces, piece
 from ..bridge.screen import clip_middle, clip_words, options, render, selected_labels, web_pages
 from ..bridge.tools import MAX_BURST, interactions_text, resolve
 from ..config import settings
@@ -337,6 +338,8 @@ def describe_call(call, menu=None):
     if name == "app_action":
         return {"open_chat": f"Opening the chat {quoted(args.get('text'))}" if args.get("text") else "Opening a chat",
                 "older": "Reading earlier messages", "read": "Reading chats",
+                "search": f"Searching messages for {quoted(args.get('text'))}" if args.get("text") else "Searching messages",
+                "around": "Reading around a message",
                 "list": "Looking at the list"}.get(args.get("action"), "Using the app")
     if name == "checkpoint":
         return "Summing up so far"
@@ -686,7 +689,7 @@ class PhoneAgent:
             return None
         try:
             got = pictures.as_jpeg(base64.b64decode(answer["jpeg"]))
-        except (ValueError, OSError):
+        except (ValueError, OSError, Image.DecompressionBombError):  # not a picture, or one too large to open
             return None
         if not got:
             return None
@@ -863,8 +866,10 @@ class PhoneAgent:
             return
         private = PRIVATE_MARK in self.screen_text
         boxes, width, height = private_boxes(self.driver.screen.snapshot) if private and self.driver.screen else ([], 0, 0)
+        # One private value with a place and another without: blacking out the first would still show the second.
+        unplaced = bool(boxes) and pictures.private_boxes(self.driver.screen.snapshot)[1]
         typed_here = self.private_place() in self.state.get("private_typed_on", [])
-        if private and not (boxes and width and height):
+        if private and (unplaced or not (boxes and width and height)):
             self.no_shot = "not taken: a privately entered value is on screen."
         elif typed_here and not boxes:
             # A card or code typed on this site may show again where the phone cannot read it (a payment overlay):
@@ -879,13 +884,27 @@ class PhoneAgent:
                             "what you expect first.")
 
     async def state_text(self, n, final, menu, closing=""):
-        """The turn's state as the agent reads it: the brief first (stable), then what changed, the screen last.
+        """The turn's state as the agent reads it, in the order of how often it changes, because a provider
+        reuses (and bills a tenth for) the start of a prompt that is the same as the turn before: the brief and
+        the checkpoint (the same all session, or since the checkpoint), the page being read (the same while the
+        agent stays on it, and the largest part of the turn), then what changed, the screen last. Claude reuses
+        the start only up to a marked point, so the text is in pieces (Pieces) that say where those are.
         A closing turn ("handover", "checkpoint") offers nothing to act on, so it has no Interactions; a
         checkpoint leaves the notices and events for the turn after it."""
         mem = self.mem
-        parts = [f"{key}:\n{block(value)}" for key, value in (await self.brief(self)).items()]
+        head = [f"{key}:\n{block(value)}" for key, value in (await self.brief(self)).items()]
         if checkpoint := mem.get("checkpoint"):
-            parts.append(checkpoint_text(checkpoint))
+            head.append(checkpoint_text(checkpoint))
+        page, self.page_shown = "", False
+        if self.page_text and not closing:
+            on = page_on_screen(self.driver.screen)
+            if on and on.url == self.page_url and on.process == self.page_process:
+                self.page_shown = True
+                page = ("Page text (the whole page, also what is below the screen; shown every turn while you "
+                        "stay on this page, so never scroll it to read it):\n" + self.page_text)
+            else:
+                self.forget_page()
+        parts = []
         if mem.get("progress"):
             parts.append("Your progress:\n" + mem["progress"])
         if self.logs:
@@ -933,15 +952,6 @@ class PhoneAgent:
             parts.append("Events:\n" + ("\n".join(f"- {e}" for e in events) or "(none)"))
         if not closing and (signins := await self.saved_signins()):
             parts.append(f"Saved sign-ins: {signins}")
-        self.page_shown = False
-        if self.page_text and not closing:
-            page = page_on_screen(self.driver.screen)
-            if page and page.url == self.page_url and page.process == self.page_process:
-                self.page_shown = True
-                parts.append("Page text (the whole page, also what is below the screen; shown every turn while you "
-                             "stay on this page, so never scroll it to read it):\n" + self.page_text)
-            else:
-                self.forget_page()
         if not closing and (data := await highways.block(self)):
             parts.append(data)
         parts.append(f"Screen:\n{self.screen_text}")
@@ -953,7 +963,8 @@ class PhoneAgent:
                          "shows the same screen.")
         elif self.no_shot:
             parts.append(f"Screenshot: {self.no_shot}")
-        return "\n\n".join(parts)
+        return Pieces([piece("\n\n".join(head), cache=True), piece(page and "\n\n" + page, cache=True),
+                       piece("\n\n" + "\n\n".join(parts))])
 
     # --- reading the turn -----------------------------------------------------------------------------
 
@@ -1241,6 +1252,7 @@ class PhoneAgent:
     async def loop(self):
         runner, state, mem = self.runner, self.state, self.mem
         await self.look()
+        self.take_private()
         while True:
             runner.cancelled(state)
             if mem["turns"] >= self.max_turns:
@@ -1261,6 +1273,32 @@ class PhoneAgent:
             end = await self.turn(n, content, calls, menu)
             if end is not None:
                 return end
+
+    def take_private(self):
+        """The password the user gave for this step (ask_for_password_or_code, kind password) becomes a private
+        entry of the chat, and the agent is told its number: it taps the field and types {private:N} itself, as
+        it does a card number, and sees on the screen whether it went in. Never through a model, an event or the
+        chats. (A one-time code is not private: the user answers in the conversation and the agent reads it.)"""
+        state, step = self.state, self.step
+        secret = self.runner.store.consume_secret(state["id"], step["id"])
+        ask = step.pop("private_ask", None) or {}
+        if not secret:
+            return
+        label = clip_words(" ".join(str(ask.get("label") or "Password").split()), 80)
+        try:
+            with self.runner.store.connect() as db:
+                entry = self.runner.store.add_private(db, state["chat_id"], [(label, secret)])[0]
+        finally:
+            del secret
+        n = entry["n"]
+        self.notices.append(
+            f"The user gave what you asked for privately: it is private entry #{n} ({label}). Tap its field so it has "
+            f"focus, then type {{private:{n}}} as that field's whole value (or type_private {n}), submit if the page "
+            "does not do so itself, and read what the screen says."
+        )
+        step["turns"].append({"step": True, "summary": f"The user gave private entry #{n} ({label})",
+                              "kind": "private_entry", "at": time.time()})
+        self.runner.store.event(state["id"], "private_entry", {"node_id": self.node_id, "entry": n})
 
     def listen(self):
         """What the user wrote while the run worked reaches the agent before its next turn: in the brief from now
@@ -1523,8 +1561,8 @@ class PhoneAgent:
                             "brought nothing new.")
         mem["checkpoint"] = {
             "turn": mem["turns"], "at": self.elapsed(), "found": found,
-            "tried": [line.strip()[:NOTE_LENGTH] for line in tool.tried if line.strip()],
-            "where": " ".join(tool.where.split()),
+            "tried": [line.strip()[:NOTE_LENGTH] for line in tool.tried if line.strip() and PRIVATE_MARK not in line],
+            "where": "" if PRIVATE_MARK in tool.where else " ".join(tool.where.split()),
         }
         if tool.plan.strip() and PRIVATE_MARK not in tool.plan:
             mem["progress"] = tool.plan.strip()[:PROGRESS_LENGTH]

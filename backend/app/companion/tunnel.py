@@ -16,8 +16,8 @@ the handshake becomes a `Peer` with session keys; what it sends from then on is 
                        {"t":"end","id":n}
                        {"t":"paired","phone_id":...} / {"t":"denied"}            the answer to a pairing
 
-A request is played into this API in-process as the companion principal (api/auth.py), which may reach chats,
-runs, memory, health and the Google sign-in on the phone, nothing else. Events are followed straight from the database, like the window's
+A request is played into this API in-process as the companion principal (api/auth.py), which may reach only the
+routes in ALLOWED and SIGNIN below. Events are followed straight from the database, like the window's
 own stream (api/runs.py). The screen is the gateway's live view, capped at companion_stream_fps: watching only,
 nothing the phone sends acts on the phone.
 
@@ -203,6 +203,7 @@ class Peer:
         self.approval: str | None = None
         self.subs: dict[int, asyncio.Task] = {}
         self.lock = asyncio.Lock()  # frames leave in counter order
+        self.requests = set()  # the requests being answered
         # A hello names a key; the first frame that opens under the session keys proves the phone holds it.
         self.confirmed = False
 
@@ -233,7 +234,9 @@ class Peer:
         elif not self.linked:
             await self.send({"t": "res", "id": record.get("id"), "status": 403, "body": {"detail": "Not linked yet"}})
         elif kind == "req":
-            asyncio.create_task(self.request(record))
+            task = asyncio.create_task(self.request(record))
+            self.requests.add(task)  # asyncio itself keeps only a weak reference to a task
+            task.add_done_callback(self.requests.discard)
         elif kind == "sub":
             self.subscribe(record)
         elif kind == "unsub":
@@ -311,7 +314,7 @@ class Peer:
             path, _, query = path.partition("?")
         else:
             query = ""
-        if "/." in path or "//" in path or not allowed(method, path):
+        if "/." in path or "//" in path or path.endswith("/stream") or not allowed(method, path):
             await self.send({"t": "res", "id": rid, "status": 403, "body": {"detail": "Not available from the phone"}})
             return
         try:
@@ -523,11 +526,12 @@ class Tunnel:
 
     async def receive(self, message):
         if isinstance(message, str):
+            # From the coordinator, which is not trusted: anything but a record with a readable peer is dropped.
             try:
                 control = json.loads(message)
-            except ValueError:
+                peer_id = bytes.fromhex(str(control.get("peer") or ""))
+            except (ValueError, AttributeError):
                 return
-            peer_id = bytes.fromhex(str(control.get("peer") or ""))
             if control.get("t") == "close" and peer_id in self.peers:
                 self.peers.pop(peer_id).close()
             elif control.get("t") == "push_gone" and isinstance(control.get("phone_id"), str):

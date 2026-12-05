@@ -48,7 +48,8 @@ class LocaleInput(BaseModel):
     timezone: str = Field(pattern=TIME_ZONE, max_length=64)
     language: str = Field(pattern=LANGUAGE, max_length=35)
     # The phone the window or companion app is showing: its clock goes on this time zone now, not at the next task.
-    device: str | None = Field(default=None, max_length=64)
+    # It becomes part of a gateway path: a device id's characters only (companion/tunnel.py DEVICE_ID).
+    device: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,40}$")
 
 
 @router.get("/profile")

@@ -1,7 +1,6 @@
 """A shell command's long output says it was cut and how to read on; screen input stays out of the shell."""
 
 import pytest
-
 from app.tools.device import INPUT_COMMAND, OUTPUT_LIMIT, clipped
 
 

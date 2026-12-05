@@ -19,6 +19,7 @@ from ..bridge.screen import (
     chrome_page,
     collapse,
     describe_event,
+    devtools_handle,
     events_for_agent,
     loading,
     page_in_front,
@@ -297,7 +298,7 @@ class Driver:
         """For a web element the new screen does not list: is it still in the page ("shown": in view, "unseen": out of
         view) or gone from it (None)? Asked of the page by the element's own identity, not its number. None also
         for anything else (a native element is found again by its key)."""
-        if target is None or not str(target.h).startswith("cdp:") or self.screen is None:
+        if target is None or not devtools_handle(target.h) or self.screen is None:
             return None
         if self.screen.find(target.key) or any(e.h == target.h for e in self.screen.elements.values()):
             return None
@@ -373,7 +374,7 @@ class Driver:
                     # element keeps the first match, as it always has (its key holds its resource id).
                     redrawn = render(await self.device.snapshot_display())
                     same = [e for e in redrawn.elements.values() if e.key == target.key]
-                    page = str(target.h).startswith("cdp:")
+                    page = devtools_handle(target.h)
                     if len(same) == 1 or same and not page:
                         fresh = same[0]
                         response = await self.device.call(action["cmd"], h=fresh.h, process=fresh.process, **private, **args)

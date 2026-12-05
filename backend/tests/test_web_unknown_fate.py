@@ -177,7 +177,7 @@ class PageTab(TypingTab):
         return await super().send(method, params, timeout, stop, session)
 
     async def evaluate(self, expression, *a, **kw):
-        if expression.endswith(".openPopup()"):
+        if ".openPopup()" in expression:
             return self.popups.pop(0) if len(self.popups) > 1 else self.popups[0]
         return await super().evaluate(expression, *a, **kw)
 
@@ -231,7 +231,7 @@ class SliderTab(TypingTab):
         return await super().send(method, params, timeout, stop, session)
 
     async def evaluate(self, expression, *a, **kw):
-        call = expression.rsplit(".act(", 1)[1][:-1]
+        call = expression.rsplit(".act(", 1)[1].rstrip(")")  # the call ends the expression, inside its brackets
         action = json.loads(call.split(",", 3)[2])
         if action == "slider":
             return {"ok": True, "slider": {"kind": "aria", "now": self.now, "min": self.lo, "max": self.hi}}

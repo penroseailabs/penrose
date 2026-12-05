@@ -18,10 +18,16 @@ The rules every Highway keeps:
 A Highway is a class with `package`, `name`, `file` (its database, for app_data), `block(screen)` -> the App data
 text for the screen in front, or None for a screen it does not cover, and `act(action, item, text, items)` -> the
 line for the agent. One instance per phone session, so it remembers what it opened and what it showed.
+
+What decides whether an app can have one is where the app keeps what it shows. An app that keeps it on the phone
+in a database SQLite can read (WhatsApp: every message; Teams: what it has synced) can; an app whose screens are
+drawn from its server each time (shopping, food delivery, rides) keeps only caches and analytics on the phone and
+cannot, and neither can one whose store is encrypted with a key held in the app's memory (Signal) or kept in a
+format of its own (Outlook). docs/HIGHWAYS.md has the survey.
 """
 
 import time
-from datetime import UTC, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
 
@@ -43,11 +49,13 @@ class Highway:
         self.stamp = None  # changes whenever the app wrote
         self.file_name = None
 
-    async def query(self, **queries):
-        """{name: [row dicts]} for {name: (sql, params)}, from a copy of the app's database as of now."""
-        body = await self.s.devices.app_db(self.s.slot, self.package, self.file,
+    async def query(self, _file=None, **queries):
+        """{name: [row dicts]} for {name: (sql, params)}, from a copy of the app's database as of now. `_file`:
+        another of the app's databases than `file` (WhatsApp keeps names apart from messages)."""
+        body = await self.s.devices.app_db(self.s.slot, self.package, _file or self.file,
                                            {name: [sql, list(params)] for name, (sql, params) in queries.items()})
-        self.stamp, self.file_name = body.get("stamp"), body.get("file")
+        if _file is None:
+            self.stamp, self.file_name = body.get("stamp"), body.get("file")
         self.tz = utc_offset(body.get("utc_offset"))
         out = {}
         for name, result in (body.get("results") or {}).items():
@@ -63,6 +71,29 @@ class Highway:
     async def act(self, action, item, text, items=()):
         return f"NOT RUN: {self.name} offers no action {action!r}"
 
+    async def journal(self, command, work):
+        """Run an action's work as one device action of the session, so it is logged and looked at like a tap."""
+        async def run():
+            line = await work()
+            return not line.startswith(("FAILED", "NOT")), line, {}
+
+        _, line = await self.s.device_action("app_action", command, run)
+        return line
+
+    def when(self, ms):
+        """A time in the phone's own zone, with the date always, so a reply never has to work out "yesterday"."""
+        if not ms:
+            return "?"
+        try:
+            t = datetime.fromtimestamp(int(ms) / 1000, self.tz)
+        except (ValueError, OverflowError, OSError):
+            return "?"
+        now = datetime.now(self.tz)
+        clock = t.strftime("%I:%M %p").lstrip("0")
+        days = (now.date() - t.date()).days
+        date = f"{t:%a} {t.day} {t:%b}" if t.year == now.year else f"{t:%a} {t.day} {t:%b %Y}"
+        return f"{'today, ' if days == 0 else 'yesterday, ' if days == 1 else ''}{date} {clock}"
+
 
 def utc_offset(text):
     """The phone's "+0530" as a timezone."""
@@ -75,8 +106,9 @@ def utc_offset(text):
 
 def registry():
     from .teams import Teams
+    from .whatsapp import WhatsApp
 
-    return {cls.package: cls for cls in (Teams,)}
+    return {cls.package: cls for cls in (Teams, WhatsApp)}
 
 
 def highway(session, package):
@@ -121,14 +153,22 @@ async def block(session):
     return HEADER.format(name=found.name, actions=f", and app_action: {guide}" if guide else ".") + "\n" + text
 
 
-async def act(session, action, item=0, text="", items=()):
-    """app_action: one of the actions of the Highway of the app in front (or of `text`'s app when none is)."""
+async def act(session, action, item=0, text="", items=(), app=""):
+    """app_action: one of the actions of the Highway of the app in front, or, when none is, of the app named
+    (`app`: its name or package ID) among those whose action works from anywhere."""
     screen = session.driver.screen
     package = screen.header.get("app") if screen else None
     found = highway(session, package)
     if found is None:
-        # The action may be how the agent gets into the app (open a Teams chat from anywhere).
-        found = next((highway(session, p) for p in registry() if action in getattr(registry()[p], "anywhere", ())), None)
+        # The action may be how the agent gets into the app (open a chat, search its messages, from anywhere).
+        offering = [cls for cls in registry().values() if action in getattr(cls, "anywhere", ())]
+        wanted = " ".join(str(app or "").lower().split())
+        named = [cls for cls in offering if wanted and (wanted == cls.package or wanted in cls.name.lower())]
+        if len(named) == 1 or (not wanted and len(offering) == 1):
+            found = highway(session, (named or offering)[0].package)
+        elif offering:
+            return (f"NOT RUN: {action} works from here in " + " and ".join(cls.name for cls in offering)
+                    + ": say which with app=\"its name\"")
     if found is None:
         return "NOT RUN: app_action works only in an app with App data (it is shown in your state when it does)."
     try:

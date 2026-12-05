@@ -1,7 +1,9 @@
 import json
+import logging
 import math
 import re
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -14,6 +16,18 @@ from . import attachments
 from .config import settings
 from .plan import ACTIVE, node_views
 from .pricing import add_up, tokens
+
+log = logging.getLogger(__name__)
+
+# The services call the store from their event loops, so a transaction holds the whole service while it runs.
+# One is normally well under a millisecond; one this long (another process held the write lock, or the disk was
+# busy) is logged with the caller, so a stalled service can be traced to it.
+SLOW_SECONDS = 0.5
+# The write-ahead log is moved into the database once it is this large (SQLite's own default: 1000 pages), and is
+# cut back to this size when it starts over, so the file's size says how much waits. Store.checkpoint_in_background
+# looks this often.
+WAL_BYTES = 4_000_000
+CHECKPOINT_SECONDS = 2
 
 # Chat messages that speak to the user: the gate and the orchestrator (and, in chats saved before
 # the orchestrator, the final response). NULL is a runtime notice. Everything else stays in the
@@ -121,9 +135,9 @@ def read_state(db, run_id):
     return assemble(db, run_id, row[0]) if row else None
 
 
-def run_states(db, chat_id, order="updated"):
-    """The chat's runs, whole, in `order` (a runs column)."""
-    rows = db.execute(f"SELECT id,state FROM runs WHERE chat_id=? ORDER BY {order}", (chat_id,)).fetchall()
+def run_states(db, chat_id):
+    """The chat's runs, whole, the one updated last at the end."""
+    rows = db.execute("SELECT id,state FROM runs WHERE chat_id=? ORDER BY updated", (chat_id,)).fetchall()
     return [assemble(db, row[0], row[1]) for row in rows]
 
 
@@ -208,6 +222,14 @@ def upgraded(total):
     return total
 
 
+def caller():
+    """Where the store was called from, for the log: the nearest frame outside this file and contextlib."""
+    frame = sys._getframe(1)
+    while frame and frame.f_code.co_filename in (__file__, contextmanager.__code__.co_filename):
+        frame = frame.f_back
+    return f"{frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_name}" if frame else "unknown"
+
+
 class Store:
     def __init__(self, directory=None):
         self.directory = directory or settings.user_dir
@@ -218,6 +240,8 @@ class Store:
         self.turns_written = {}
         # One idle connection per thread, reused: opening one costs milliseconds (and on Windows, a file scan).
         self.idle = threading.local()
+        # The thread that moves the write-ahead log into the database, and what stops it (checkpoint_in_background).
+        self.checkpointer = self.checkpoints_over = None
         # Told the run id after new events are committed: the doorbell (app/bell.py) that wakes the event streams.
         self.on_event = None
         with self.connect() as db:
@@ -294,7 +318,9 @@ class Store:
                 db.execute("ALTER TABLE images ADD COLUMN h INTEGER DEFAULT 0")
             db.commit()
             self.index_messages(db)
-            from .notifications import schema as notification_schema  # the notification log, and the chats' apps
+            from .notifications import (
+                schema as notification_schema,  # the notification log, and the chats' apps
+            )
 
             notification_schema(db)
 
@@ -335,6 +361,13 @@ class Store:
             # With WAL, NORMAL syncs at checkpoints rather than at every commit: an app crash loses nothing, a power
             # cut at most the last writes.
             db.execute("PRAGMA synchronous=NORMAL")
+            # A deleted row (a private entry, a one-time secret) is overwritten wherever that costs no extra
+            # write, not left readable in the file's freed space.
+            db.execute("PRAGMA secure_delete=FAST")
+            db.execute(f"PRAGMA journal_size_limit={WAL_BYTES}")
+            if self.checkpointer:
+                db.execute("PRAGMA wal_autocheckpoint=0")
+        began = time.monotonic()
         try:
             with db:
                 yield db
@@ -344,11 +377,49 @@ class Store:
                 self.idle.db = db
             else:
                 db.close()
+            if (took := time.monotonic() - began) >= SLOW_SECONDS:
+                log.warning("A database transaction took %.1f s (%s)", took, caller())
 
     def close(self):
         """Close this thread's idle connection."""
         if db := getattr(self.idle, "db", None):
             self.idle.db = None
+            db.close()
+
+    def checkpoint_in_background(self):
+        """For a service that calls the store from its event loop (the worker, the API). SQLite moves the
+        write-ahead log into the database at the end of whichever commit fills it, with two disk syncs: tens of
+        milliseconds on a quiet disk and seconds on a busy one, during which the service did nothing else. From
+        here on a thread of this store's does that instead, and never holds a writer back (a passive checkpoint).
+        Call it before the service's first transaction on a thread it keeps; stop_checkpoints ends it."""
+        if self.checkpointer:
+            return
+        self.checkpoints_over = threading.Event()
+        self.checkpointer = threading.Thread(target=self.checkpoints, args=(self.checkpoints_over,), daemon=True,
+                                             name="store-checkpoints")
+        self.close()  # this thread's idle connection still checkpoints on its own commits: the next one will not
+        self.checkpointer.start()
+
+    def stop_checkpoints(self):
+        if self.checkpointer:
+            self.checkpoints_over.set()
+            self.checkpointer.join(timeout=20)
+            self.checkpointer = None
+            self.close()
+
+    def checkpoints(self, over):
+        wal = self.path.with_name(self.path.name + "-wal")
+        db = None
+        while not over.wait(CHECKPOINT_SECONDS):
+            try:
+                if wal.stat().st_size <= WAL_BYTES:
+                    continue
+                db = db or sqlite3.connect(self.path, timeout=15)
+                db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+            except (OSError, sqlite3.Error) as error:  # no log yet, or a busy file: the next look tries again
+                if not isinstance(error, FileNotFoundError):
+                    log.warning("Could not checkpoint %s: %s", self.path.name, error)
+        if db:
             db.close()
 
     def rows(self, sql, args=()):

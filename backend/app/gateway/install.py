@@ -1,8 +1,10 @@
 """install_app: an APK straight from APKPure (apkeep), for when Play Store cannot be used. Failures say why in
 words an agent can act on, and always name the fallback (Play Store, then the website)."""
 
+import asyncio
 import contextlib
 import re
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -93,7 +95,8 @@ def split_apks(xapk, directory, abis):
             # Never trust archive paths: write each split under a generated name.
             target = Path(directory) / "splits" / f"{index}-{Path(name).name}"
             target.parent.mkdir(exist_ok=True)
-            target.write_bytes(archive.read(name))
+            with archive.open(name) as source, open(target, "wb") as sink:
+                shutil.copyfileobj(source, sink)
             paths.append(str(target))
     return paths
 
@@ -154,7 +157,8 @@ async def install_app(slot, owner, package):
         async with core.locks[slot]:
             core.check_owner(slot, owner)
             try:
-                apks = split_apks(download, directory, abis) if download.suffix == ".xapk" else [str(download)]
+                apks = (await asyncio.to_thread(split_apks, download, directory, abis)
+                        if download.suffix == ".xapk" else [str(download)])
             except zipfile.BadZipFile:
                 return install_result(
                     package, "failed", f"The downloaded file for {package} was corrupt.",

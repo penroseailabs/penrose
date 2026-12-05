@@ -4,7 +4,6 @@ import contextlib
 import json
 
 import pytest
-
 from app.gateway import web
 
 

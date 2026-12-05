@@ -108,6 +108,15 @@ def told(db, content, attached):
     return files.with_note(content, rows) if rows else content
 
 
+def asked_for_code(state):
+    """The step of a waiting task that asked the user for a one-time code in the conversation
+    (ask_for_password_or_code, kind code), or None."""
+    if state.get("status") != "waiting_user":
+        return None
+    return next((s for s in state.get("plan", [])
+                 if s.get("status") == "waiting_user" and (s.get("question") or {}).get("kind") == "code"), None)
+
+
 def deliver(db, chat_id, content, provider, mode="steer", models=None, channel=None, attachments=None):
     """Give the user's message to the chat's task: into the inbox of a working one, to an open one (which
     continues), or to a new one. Returns the run's state. `models` are the user's picks, which a message carries
@@ -131,7 +140,13 @@ def deliver(db, chat_id, content, provider, mode="steer", models=None, channel=N
         # The open task continues: the orchestrator reads the message with everything the task has done so far.
         current = read_state(db, latest["id"])
         before = dump_state(current)
-        current.setdefault("inbox", []).append(seen)
+        if step := asked_for_code(current):
+            # The answer to a step's question for a one-time code: that step's agent reads it and goes on.
+            step["answers"] = [*step.get("answers", []), seen]
+            step["status"] = "resume"
+            step.pop("question", None)
+        else:
+            current.setdefault("inbox", []).append(seen)
         if ids:
             current.setdefault("attached", []).extend(ids)
         # A task penrose began on its own (briefings/prepare.py) is the user's once they answer it: it no longer

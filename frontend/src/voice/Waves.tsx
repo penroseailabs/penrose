@@ -47,7 +47,7 @@ export default function Waves({ muted, thinking, compact = false }: Props) {
       const lift = h * (0.05 + 0.18 * level) * swing; // how far the ribbon swings from the middle
       const spread = h * (0.09 + 0.1 * level) * swing; // how wide the strands fan out
       const tt = t * voice.speed + voice.phase;
-      // TEST: plain lines with a very faint shadow just under each. One shadow is too faint to see; where many
+      // Plain lines with a very faint shadow just under each. One shadow is too faint to see; where many
       // strands overlap their shadows add up, and only then does a shade show. The dark screen is the light one
       // inverted: on light, white lines and a slate shadow; on dark, black lines and a pale shadow.
       const dark = document.documentElement.dataset.theme === "dark";

@@ -129,6 +129,22 @@ async def test_open_quotes_the_link_for_the_remote_shell():
     assert "'https://example.com/a?b=1&c=$(id)'" in phone.adb.shell_commands()[0]
 
 
+async def test_open_starts_an_apps_own_screen_by_name_with_text_extras():
+    ops, phone = lane(screen_of("x"), replies={"am start": "Status: ok"})
+    result = await ops.run({"op": "open", "package": "com.example.app", "activity": ".Conversation",
+                            "extras": {"jid": "12@g.us; rm -rf /"}})
+    assert result["ok"] and result["summary"] == "opened com.example.app's Conversation screen"
+    # As the shell user (no su), so only a screen the app offers to other apps starts; the extra is quoted.
+    assert phone.adb.shell_commands() == ["am start -W -n com.example.app/.Conversation --es jid '12@g.us; rm -rf /'"]
+    for bad in ({"activity": "x; id"}, {"activity": ".Main", "extras": {"a b": "x"}}, {"activity": ".Main", "extras": {"a": 5}},
+                {"activity": ".Main", "extras": {"a": "x\ny"}}):
+        refused, phone = lane(screen_of("x"))
+        assert not (await refused.run({"op": "open", "package": "com.example.app", **bad}))["ok"]
+        assert phone.adb.commands == []
+    gone, _ = lane(screen_of("x"), replies={"am start": "Error type 3\nError: Activity class {com.example.app/.Nope} does not exist."})
+    assert not (await gone.run({"op": "open", "package": "com.example.app", "activity": ".Nope"}))["ok"]
+
+
 async def test_grant_expands_groups_and_reports_what_the_app_does_not_declare():
     ops, phone = lane(screen_of("x"), replies={"CALENDAR": "Exception: Package has not requested permission"})
     result = await ops.run({"op": "grant", "package": "com.example.app", "permissions": ["location", "calendar"]})

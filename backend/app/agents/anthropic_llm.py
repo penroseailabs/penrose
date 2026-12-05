@@ -362,9 +362,14 @@ class Claude:
         tier_model, tier_effort = model_for(agent.tier)
         model, effort = model or tier_model, effort or tier_effort
         thinking_off = not settings.phone_thinking and thinking_can_be_off(model)
+        # The turn's text in its pieces (llm.Pieces): what stays the same from turn to turn comes first, each piece
+        # marked for the cache, then the pictures, then what changed. A text in one piece goes after its pictures,
+        # as before. A picture ahead of a marked piece would end the cached start of the prompt on every turn
+        # that has one.
+        blocks = text_blocks(getattr(text, "pieces", None) or [text])
         request = {
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            "messages": [{"role": "user", "content": [*image_blocks(images), {"type": "text", "text": text}]}],
+            "messages": [{"role": "user", "content": [*blocks[:-1], *image_blocks(images), blocks[-1]]}],
             "tools": [tool_def(f) for f in agent.functions],
             "output_config": {"effort": effort},
         }

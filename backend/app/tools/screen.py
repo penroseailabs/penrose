@@ -73,11 +73,13 @@ class AppAction(TurnTool):
     text: str = Field(default="", description="Instead of item: the item's name as App data shows it.")
     items: list[int] = Field(default_factory=list, description="For an action that takes several items at once: "
                                                                "their numbers in App data's list.")
+    app: str = Field(default="", description="Only when the app is not in front and its App data said the action "
+                                             "works from anywhere: the app's name, e.g. WhatsApp.")
 
     async def run(self, session):
         from ..highways import act
 
-        return await act(session, self.action.strip(), self.item, self.text.strip(), self.items)
+        return await act(session, self.action.strip(), self.item, self.text.strip(), self.items, self.app.strip())
 
 
 class Progress(Tool):

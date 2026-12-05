@@ -472,6 +472,7 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 .ask { border-radius: var(--r-4); padding: 13px 16px 14px; box-shadow: var(--e2); }
 .ask .label { display: flex; align-items: center; gap: 7px; font-size: var(--fs-2); font-weight: 500; color: var(--ink-2); margin-bottom: 6px; }
 .ask .label time { margin-left: auto; font-weight: 400; color: var(--ink-3); }
+.ask .label .ask-dismiss { margin-left: auto; }
 .ask > p { margin: 0 0 12px; }
 .ask .row { display: flex; gap: 8px; }
 .ask .row .input { flex: 1; }

@@ -276,7 +276,6 @@ export type Memory = {
   updated: number;
   expires: string;
 };
-/** The few paragraphs Relay writes about the user from the memories. */
 export type Provider = "deepseek" | "openai" | "anthropic";
 export const PROVIDERS: { id: Provider; label: string }[] = [
   { id: "deepseek", label: "DeepSeek" },
@@ -343,5 +342,6 @@ export async function api<T>(
         : `Request failed (${response.status})`,
     );
   }
+  if (response.status === 204) return undefined as T; // done, with nothing to read
   return response.json();
 }

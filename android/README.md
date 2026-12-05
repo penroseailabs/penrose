@@ -8,7 +8,7 @@ app (listed in its `manifest.json`).
 | `bridge/` | relay-bridge, the Xposed module inside each app: reads screens, acts, events (Java) | `relay-bridge.apk` |
 | `home/` | the agent-first home screen and its `relayhome` socket ([home/README.md](home/README.md)) | `relay-home.apk` |
 | `autoscope/` | Magisk module that puts apps in the bridge's scope at every boot | `relay-autoscope.zip` |
-| `device-profile/` | boot script that makes the emulator present as a Pixel | `relay-device-profile.sh` |
+| `device-profile/` | boot script that makes the emulator present as a Galaxy S25 (Meet apps see a Pixel 9: bridge `DeviceProfile.java`) | `relay-device-profile.sh` |
 | `bridge/testapp/` | a WebView fixture app for testing the bridge; not shipped | |
 
 The page script the bridge runs in WebViews is `backend/app/bridge/web.js`, the same file the gateway uses for

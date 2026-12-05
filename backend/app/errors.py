@@ -25,9 +25,9 @@ class NewMessage(Exception):
 
 
 class NeedUser(Exception):
-    """An agent stopped for something only the user can give: a private code or password (`sensitive`), or
-    a sign-in the user completes on the phone themselves (kind "login"). The step waits, keeps its
-    session, and continues when the user answers."""
+    """An agent stopped for something only the user can give: a password (`sensitive`: typed into a sealed box),
+    a one-time code (kind "code": answered in the conversation), or a sign-in the user completes on the phone
+    themselves (kind "login"). The step waits, keeps its session, and continues when the user answers."""
 
     def __init__(self, question, sensitive=False, kind=None):
         super().__init__(question)

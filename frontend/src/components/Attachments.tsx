@@ -121,11 +121,11 @@ function FileChip({ file }: { file: Attachment }) {
   );
 }
 
-/** A file penrose wrote (the orchestrator's write_file: a page, a report), on a card of its own. A tap saves it, and
- *  the user opens it from there: an .html page in their browser. Its text comes as JSON (api/uploads.py `text`), so
- *  it arrives the same on the computer and over the phone app's tunnel; the browser then saves it as a file. Where
- *  it goes is the browser's to say (its downloads, or a dialog that asks, as in the desktop app), so the card never
- *  claims it was saved. */
+/** A file penrose wrote (the orchestrator's write_file: a page, a report, a PDF), on a card of its own. A tap saves
+ *  it, and the user opens it from there: an .html page in their browser. It comes as JSON (api/uploads.py `text`:
+ *  a text file's `text`, a PDF's bytes as `base64`), so it arrives the same on the computer and over the phone app's
+ *  tunnel; the browser then saves it as a file. Where it goes is the browser's to say (its downloads, or a dialog
+ *  that asks, as in the desktop app), so the card never claims it was saved. */
 export function WrittenFile({ message }: { message: Message }) {
   const file = message.attachments?.[0];
   const [state, setState] = useState<"idle" | "saving" | "failed">("idle");
@@ -136,8 +136,14 @@ export function WrittenFile({ message }: { message: Message }) {
     try {
       const r = await fetch(`/api/uploads/${file.id}/text`);
       if (!r.ok) throw new Error(String(r.status));
-      const { text } = (await r.json()) as { text: string };
-      const url = URL.createObjectURL(new Blob([text], { type: `${file.mime || "text/plain"};charset=utf-8` }));
+      const { text, base64 } = (await r.json()) as { text?: string; base64?: string };
+      const blob =
+        base64 === undefined
+          ? new Blob([text ?? ""], { type: `${file.mime || "text/plain"};charset=utf-8` })
+          : new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], {
+              type: file.mime || "application/octet-stream",
+            });
+      const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.download = file.name;

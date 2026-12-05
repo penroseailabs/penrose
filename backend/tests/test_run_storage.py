@@ -152,3 +152,39 @@ def test_a_reused_connection_reads_what_another_one_wrote_after_an_unfinished_qu
         kept.fetchone()  # left unfinished, and still referenced
     other.execute("UPDATE runs SET status='stopped' WHERE id='run'")
     assert store.status("run") == "stopped"
+
+
+def test_a_service_checkpoints_on_a_thread_of_its_own(store, monkeypatch):
+    import time
+
+    from app import store as store_module
+
+    monkeypatch.setattr(store_module, "CHECKPOINT_SECONDS", 0.02)
+    monkeypatch.setattr(store_module, "WAL_BYTES", 200_000)
+    wal = store.path.with_name(store.path.name + "-wal")
+    store.checkpoint_in_background()
+    try:
+        with store.connect() as db:
+            assert db.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 0  # no longer at the end of a commit
+        before = store.path.stat().st_size
+        for _ in range(8):
+            store.image("run", "a", bytes(100_000))
+        assert wal.stat().st_size > 200_000
+        deadline = time.monotonic() + 10
+        while store.path.stat().st_size == before and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert store.path.stat().st_size > before  # the log was moved into the database, by the thread
+    finally:
+        store.stop_checkpoints()
+    assert store.checkpointer is None
+    with store.connect() as db:
+        assert db.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 1000
+
+
+def test_a_slow_transaction_is_logged_with_its_caller(store, monkeypatch, caplog):
+    from app import store as store_module
+
+    monkeypatch.setattr(store_module, "SLOW_SECONDS", 0)
+    with caplog.at_level("WARNING", logger="app.store"):
+        store.rows("SELECT 1")
+    assert "test_run_storage.py" in caplog.text and "test_a_slow_transaction" in caplog.text

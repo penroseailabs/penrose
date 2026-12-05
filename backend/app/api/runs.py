@@ -71,14 +71,17 @@ async def reply(run_id: str, body: ReplyInput):
             raise HTTPException(422, "Select a step that is waiting for input")
         asked = (selected or {}).get("question", {})
         before = None if body.sensitive or body.instead else dump_state(state)  # a checkpoint to rewind to
-        if body.sensitive:
+        code = asked.get("kind") == "code"  # a one-time code: the step's agent reads it, as any answer
+        if body.sensitive and not code:
             if not asked.get("sensitive") or len(body.content) > 128 or not body.content.isascii():
                 raise HTTPException(
                     422,
                     "Sensitive replies require a step waiting for a private entry and a short ASCII value",
                 )
+            # Held only until the step resumes, which makes it a private entry of the chat that its agent types
+            # by number (PhoneAgent.take_private).
             db.execute("INSERT OR REPLACE INTO secrets VALUES (?,?,?)", (run_id, body.node_id, body.content))
-        elif body.instead or asked.get("sensitive"):
+        elif body.instead or asked.get("sensitive") or code:
             # A note or a plain answer for the step that asked ("OTP is 2793", "use email instead"): it reaches
             # that step's agent, which acts on it.
             if not selected:
@@ -86,14 +89,14 @@ async def reply(run_id: str, body: ReplyInput):
             selected["answers"] = [*selected.get("answers", []), body.content]
         else:
             state.setdefault("inbox", []).append(body.content)
-        if selected and (body.sensitive or body.instead or asked.get("sensitive")):
+        if selected and (body.sensitive or body.instead or asked.get("sensitive") or code):
             selected["status"] = "resume"  # its session continues where it waited
             selected.pop("question", None)
         common.requeue(db, state)
         common.record(
-            db, state["chat_id"], "[Private code provided]" if body.sensitive else body.content, run_id, before
+            db, state["chat_id"], "[Private code provided]" if body.sensitive and not code else body.content, run_id, before
         )
-    common.store.event(run_id, "resumed", {"node_id": body.node_id, "sensitive": body.sensitive})
+    common.store.event(run_id, "resumed", {"node_id": body.node_id, "sensitive": body.sensitive and not code})
     return state
 
 

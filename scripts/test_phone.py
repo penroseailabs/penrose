@@ -34,7 +34,7 @@ def data_dir(override=None):
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Relay"
     if WINDOWS:
-        return Path(os.environ["APPDATA"]) / "Relay"
+        return Path(os.environ.get("LOCALAPPDATA") or os.environ["APPDATA"]) / "Relay"  # as desktop/src/main.js
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "Relay"
 
 
@@ -51,8 +51,11 @@ def tool(sdk: Path, folder, name):
 
 
 def adb(sdk, *args, timeout=30):
-    result = subprocess.run([str(tool(sdk, "platform-tools", "adb")), *args], capture_output=True, text=True,
-                            timeout=timeout)
+    try:
+        result = subprocess.run([str(tool(sdk, "platform-tools", "adb")), *args], capture_output=True, text=True,
+                                timeout=timeout)
+    except subprocess.TimeoutExpired:  # a hung adb call: nothing read, the caller asks again
+        return ""
     return result.stdout
 
 

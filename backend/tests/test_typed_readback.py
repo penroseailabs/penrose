@@ -40,7 +40,8 @@ def test_text_added_to_a_field_is_checked_where_it_was_added():
 def test_prepend_and_append_add_to_what_the_field_holds():
     from app.bridge.screen import options, render
     from app.bridge.tools import resolve
-    from phone import field as raw_field, snapshot
+    from phone import field as raw_field
+    from phone import snapshot
     menu = options(render(snapshot(raw_field(6, "Inconceivable!\n"))), [])
     step, why = resolve({"name": "interact", "arguments": {"element": 1, "interaction": "prepend", "value": "Header\n\n"}}, menu)
     description, action = menu[step["keys"][0]]

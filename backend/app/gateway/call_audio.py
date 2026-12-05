@@ -232,8 +232,9 @@ async def call_audio(ws: WebSocket, slot: str, owner: str = ""):
         if port and port.isdigit():
             await core.command_result("-s", serial, "forward", "--remove", f"tcp:{port}")
         if helper and helper.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, asyncio.TimeoutError):
                 helper.kill()
+                await asyncio.wait_for(helper.wait(), 5)
         # The helper ends when its client goes; this makes sure no injector outlives the call.
         await core.command_result("-s", serial, "shell", "su -c 'pkill -f relay-callaudio'", timeout=10)
         with contextlib.suppress(Exception):

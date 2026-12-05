@@ -11,6 +11,7 @@ conversation while the window is open and sends its last few messages each time.
 """
 
 import asyncio
+import collections
 import json
 import os
 import platform
@@ -83,7 +84,7 @@ def log_tail(logs: Path | None) -> list[str]:
         return []
     lines = []
     with open(logs / "provision.log", encoding="utf-8", errors="replace") as f:
-        for raw in f.readlines()[-400:]:
+        for raw in collections.deque(f, maxlen=400):  # the last 400 lines, without holding the whole log
             try:
                 event = json.loads(raw)
             except ValueError:

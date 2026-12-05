@@ -12,6 +12,7 @@ task that follows this one in the chat.
 
 import asyncio
 import contextlib
+import time
 
 import httpx
 
@@ -19,6 +20,7 @@ from .. import attachments, notifications, watches
 from .. import youtube as yt
 from ..agents.llm import Parts
 from ..agents.registry import HANDOVER, ORCHESTRATOR, SUBAGENT, VERIFIER
+from ..bridge.screen import clip_words
 from ..config import settings
 from ..errors import DeviceError, NeedUser, NewMessage, Rejected, safe_error
 from ..plan import find, journal_view, log, next_step, plan_view, step_view
@@ -39,8 +41,8 @@ from ..tools.orchestrator import (
 from ..tools.recall import searched
 from ..tools.subagent import Report
 from ..tools.verifier import Verdict
-from .clock import CLOCK_KEYS
 from .call import Call, transcript_view
+from .clock import CLOCK_KEYS
 from .memory import for_step, read, remember_findings, unknown
 from .phone import PhoneAgent
 
@@ -501,14 +503,16 @@ class Orchestrator:
         outcome = await remember_findings(self.runner, self.state, findings)
         log(self.state, "memory: " + outcome)
 
-    def write_file(self, name, content):
-        """Keep a text file the orchestrator wrote as a file of the chat, and show it there at once: a message of its
+    async def write_file(self, name, content):
+        """Keep a file the orchestrator wrote as a file of the chat, and show it there at once: a message of its
         own that carries it, as a call's recording has (runtime/call.py). The journal gives its ref, so a later turn
-        can put it on the phone for a step that sends it."""
+        can put it on the phone for a step that sends it. A .pdf is its page, printed (attachments.pdf_of); when
+        that cannot be done the journal says why, and nothing is kept."""
         state, store = self.state, self.runner.store
         try:
-            row = attachments.write(store, state["chat_id"], name, content)
-        except OSError as exc:
+            printed = await attachments.pdf_of(content) if attachments.extension(name) in attachments.PRINTED else None
+            row = attachments.write(store, state["chat_id"], name, content, printed)
+        except (OSError, attachments.Rejected) as exc:
             log(state, f"could not write {name}: {safe_error(exc)}")
             return
         message = store.message(state["chat_id"], "assistant", row["name"], source=attachments.WRITTEN_SOURCE,
@@ -613,15 +617,20 @@ class Orchestrator:
         step = find(state, step_id)
         continuing = step["status"] == "resume"
         if continuing:
-            for answer in step.pop("answers", []):  # what the user wrote for this step instead of the entry
+            # What the user wrote for this step: the one-time code it asked for, or words instead of an entry.
+            for answer in step.pop("answers", []):
                 step.setdefault("notices", []).append(f"From the user: {answer}")
+                step.setdefault("user_messages", []).append(answer)  # stays in its brief: a later ask knows the earlier answers
+                step.setdefault("turns", []).append({"step": True, "summary": f"The user wrote: {clip_words(answer, 200)}",
+                                                     "kind": "user_message", "at": time.time()})
             if note:
                 step.setdefault("notices", []).append(f"From the orchestrator: {note}")
             log(state, f"{step_id} continues after the user's entry")
         else:
             if attempt := previous_attempt(step):
                 step["previous_attempt"] = attempt
-            for key in ("report", "problem", "verification", "verified", "sessions", "question", "user_messages"):
+            for key in ("report", "problem", "verification", "verified", "sessions", "question", "user_messages",
+                        "private_ask"):
                 step.pop(key, None)
             step["attempts"] = step.get("attempts", 0) + 1
             step["note"] = note
@@ -638,7 +647,6 @@ class Orchestrator:
                     "Another task used the phone while this step waited for the user: the screen has moved on. "
                     "Find your place again before you continue."
                 )
-            await runner.type_secret(state, step)
             if not continuing:  # a fresh fix: an app that starts listening now gets it at once
                 await runner.devices.location(state["slot"], refresh=True)
             session = PhoneAgent(
@@ -654,6 +662,9 @@ class Orchestrator:
             step["status"] = "waiting_user"
             step["question"] = {"question": exc.question, "sensitive": exc.sensitive, **({"kind": exc.kind} if exc.kind else {})}
             log(state, f"{step_id} waits for the user: {exc.question[:200]}")
+            if exc.kind == "code":  # asked in the conversation, where the user answers it as any other question
+                saved = runner.store.message(state["chat_id"], "assistant", exc.question, source="Orchestrator")
+                runner.store.event(state["id"], "agent_message", {"stage": "Orchestrator", "node_id": step_id, "message": saved})
             runner.emit(state, "node_status", {"node_id": step_id, "status": "waiting_user", "question": step["question"]})
             return
         except (DeviceError, httpx.TransportError) as exc:

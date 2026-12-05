@@ -286,9 +286,8 @@ export default function Companion() {
           className="btn"
           onClick={async () => {
             await install.prompt();
-            const { outcome } = await install.userChoice;
-            if (outcome === "accepted") setInstalled(true);
-            else setInstalled(true); // asked once; the browser offers it again on its own
+            await install.userChoice;
+            setInstalled(true); // asked once, whatever the answer; the browser offers it again on its own
           }}
         >
           Install

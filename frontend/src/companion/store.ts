@@ -1,5 +1,5 @@
 /**
- * What the phone keeps: its own key pair (never exportable; the browser holds it) and the computer it is linked
+ * What the phone keeps: its own key pair (as a JWK: crypto.ts exportIdentity) and the computer it is linked
  * to. In IndexedDB, which an installed app keeps until the user clears its data, after which the phone is simply
  * no longer linked and a new QR code links it again.
  */

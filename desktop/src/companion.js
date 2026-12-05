@@ -100,6 +100,7 @@ module.exports = function companion({ DATA, DEV, source, assets, modules, versio
       method,
       headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
     });
     const data = await response.json().catch(() => ({}));
     return { ok: response.ok && data.success !== false, data };

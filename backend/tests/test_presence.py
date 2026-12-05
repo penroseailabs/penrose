@@ -4,7 +4,6 @@ import asyncio
 import json
 
 import httpx
-
 from app.api import devices
 
 

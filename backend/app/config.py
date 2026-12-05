@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     # to restart a phone that stopped answering, lost Android or went offline (gateway/watch.py), and to restart
     # one whose emulator holds too many hidden windows (gateway/budget.py).
     desktop_phone_token: str = ""
+    # The worker's own token for that server, good for one thing: a page the orchestrator wrote comes back printed
+    # to a PDF (attachments.pdf_of, desktop/src/pdf.js).
+    desktop_pdf_token: str = ""
     # The gateway asks each phone whether it still answers this often (gateway/watch.py): a frozen emulator says
     # nothing by itself. 0: it is never asked.
     phone_alive_seconds: float = Field(default=60, ge=0)

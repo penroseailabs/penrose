@@ -78,6 +78,17 @@ def test_replies_and_codes_never_enter_history(store, monkeypatch):
     assert store.consume_secret("run", "otp") is None
 
 
+def test_a_private_code_is_held_only_for_the_step_and_never_kept_as_an_entry(store, monkeypatch):
+    waiting_state(store, {"question": "The OTP the bank sent", "sensitive": True})
+    with api_client(store, monkeypatch) as client:
+        response = client.post("/api/runs/run/reply", json={"content": "482913", "node_id": "otp", "sensitive": True})
+        assert response.status_code == 202
+        assert "code_entry" not in response.json()["plan"][1]
+    assert store.private_labels("chat") == []
+    assert store.consume_secret("run", "otp") == "482913"
+    assert store.consume_secret("run", "otp") is None  # typed once, or thrown away
+
+
 def test_text_instead_of_a_private_code_reaches_the_step_not_the_phone(store, monkeypatch):
     waiting_state(store, {"question": "OTP?", "sensitive": True})
     with api_client(store, monkeypatch) as client:

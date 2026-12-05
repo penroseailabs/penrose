@@ -18,6 +18,7 @@ const { Writable } = require("node:stream");
 const autostart = require("./autostart");
 const contentStore = require("./content");
 const datafolder = require("./datafolder");
+const pdf = require("./pdf");
 
 // RELAY_PHONE_PORT: another instance's phone (a second profile in RELAY_DATA_DIR runs beside this one's).
 const SERIAL = `emulator-${Number(process.env.RELAY_PHONE_PORT) || 5570}`;
@@ -122,13 +123,26 @@ function setKey(provider, key) {
   writeConfig(config);
 }
 
+/** The provider keys as environment variables. Every one is set, even empty, so nothing is read from a
+ *  developer's backend/.env. */
+function keyEnv() {
+  return {
+    DEEPSEEK_API_KEY: getKey("deepseek"),
+    OPENAI_API_KEY: getKey("openai"),
+    ANTHROPIC_API_KEY: getKey("anthropic"),
+  };
+}
+
 function configuredProviders() {
   return PROVIDERS.filter((p) => getKey(p));
 }
 
 /** Each provider's key as its last four characters ("…abcd"), or "": all the window or a phone ever sees of a key. */
 function maskedKeys() {
-  return Object.fromEntries(PROVIDERS.map((p) => [p, getKey(p) ? `…${getKey(p).slice(-4)}` : ""]));
+  return Object.fromEntries(PROVIDERS.map((p) => {
+    const key = getKey(p);
+    return [p, key ? `…${key.slice(-4)}` : ""];
+  }));
 }
 
 // --- where things are -------------------------------------------------------------------------------
@@ -294,6 +308,11 @@ function startService(name, args, env) {
   const started = Date.now();
   child.stdout.pipe(out);
   child.stderr.pipe(out);
+  // The file is missing or blocked: no "exit" follows, so stopService must not wait for one.
+  child.on("error", (error) => {
+    out.end(`--- could not start: ${error.message} ---\n`);
+    if (children.get(name) === child) children.delete(name);
+  });
   child.on("exit", (code) => {
     out.end(`--- exited ${code} ---\n`);
     if (children.get(name) !== child) return; // stopped on purpose, or already replaced
@@ -331,7 +350,8 @@ function provision(args, onEvent) {
     const child = spawn(command, full, {
       cwd, env: { ...process.env, PYTHONUNBUFFERED: "1", RELAY_PARENT_PID: String(process.pid) }, windowsHide: true,
     });
-    children.set("provision", child);
+    const key = `provision:${child.pid}`; // two runs can overlap: each is ended on quit
+    children.set(key, child);
     let last = { event: "error", message: "Setup stopped unexpectedly." };
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
       out.write(line + "\n");
@@ -343,9 +363,14 @@ function provision(args, onEvent) {
       }
     });
     child.stderr.pipe(out);
+    child.on("error", (error) => {
+      out.end(`could not start: ${error.message}\n`);
+      children.delete(key);
+      resolve(last);
+    });
     child.on("exit", () => {
       out.end();
-      children.delete("provision");
+      children.delete(key);
       resolve(last);
     });
   });
@@ -363,8 +388,7 @@ function askDoctor(trigger, messages = []) {
     const child = spawn(command, args, {
       cwd,
       env: {
-        ...process.env, PYTHONUNBUFFERED: "1", ADB_PATH: adbPath(),
-        DEEPSEEK_API_KEY: getKey("deepseek"), OPENAI_API_KEY: getKey("openai"), ANTHROPIC_API_KEY: getKey("anthropic"),
+        ...process.env, PYTHONUNBUFFERED: "1", ADB_PATH: adbPath(), ...keyEnv(),
       },
       windowsHide: true,
     });
@@ -425,7 +449,7 @@ async function waitFor(url, headers = {}, seconds = 60, givenUp = () => false) {
   const deadline = Date.now() + seconds * 1000;
   while (Date.now() < deadline && !givenUp()) {
     try {
-      const response = await fetch(url, { headers });
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
       if (response.ok) return true;
     } catch {}
     await new Promise((r) => setTimeout(r, 100)); // a local service: checking often costs nothing
@@ -438,6 +462,15 @@ async function waitFor(url, headers = {}, seconds = 60, givenUp = () => false) {
 let androidStatus = null;
 let statusRead = Promise.resolve(); // this launch's phone check, which the window's setup check waits for
 let phoneError = null; // why the phone did not come up this launch, for the window
+function setPhoneError(error) {
+  phoneError = error;
+  mainWindow?.webContents.send("phone:error", error);
+}
+/** The emulator program could not be run at all (missing or blocked): spawn's "error", which has no "exit". */
+function emulatorDidNotStart(error) {
+  console.error(`The emulator could not be started: ${error.message}`);
+  setPhoneError({ message: "The phone could not start.", hint: "Quit penrose and open it again." });
+}
 let phoneStep = null; // what the post-boot check is doing right now ("Updating your phone"), for the window
 let phoneSetup = false; // device-ready is updating the phone: the gateway grants no lease until it is done
 let stoppingEmulator = false; // this launch is stopping the phone on purpose (quit, reset)
@@ -574,10 +607,13 @@ async function startEmulator() {
       // Detached by the launcher: it gives the emulator a console without a window, which its helpers (qemu,
       // netsimd) share, hands it the log and nothing else of this process's, and leaves once it is up.
       const launch = emulatorCommand(args, ["--detach", "--log", log]);
-      spawn(launch.command, launch.args, { env, cwd: launch.cwd, windowsHide: true, stdio: "ignore" });
+      spawn(launch.command, launch.args, { env, cwd: launch.cwd, windowsHide: true, stdio: "ignore" })
+        .on("error", emulatorDidNotStart);
     } else {
       const fd = fs.openSync(log, "a");
-      spawn(androidStatus.emulator, args, { env, detached: true, stdio: ["ignore", fd, fd] }).unref();
+      const kept = spawn(androidStatus.emulator, args, { env, detached: true, stdio: ["ignore", fd, fd] });
+      kept.on("error", emulatorDidNotStart);
+      kept.unref();
       fs.closeSync(fd);
     }
   } else {
@@ -588,6 +624,11 @@ async function startEmulator() {
     const started = Date.now();
     child.stdout.pipe(out);
     child.stderr.pipe(out);
+    child.on("error", (error) => {
+      out.end();
+      if (children.get("emulator") === child) children.delete("emulator");
+      emulatorDidNotStart(error);
+    });
     child.on("exit", (code) => {
       out.end();
       if (children.get("emulator") === child) children.delete("emulator");
@@ -606,11 +647,10 @@ async function startEmulator() {
         console.error(`The emulator ended within a minute on its own desktop (exit code ${code}): starting it on this one`);
         return startAgain();
       }
-      phoneError = {
+      setPhoneError({
         message: "The phone stopped unexpectedly.",
         hint: again ? "penrose is starting it again." : `It could not start (exit code ${code}). Quit penrose and open it again.`,
-      };
-      mainWindow?.webContents.send("phone:error", phoneError);
+      });
       if (again) startAgain();
     });
     children.set("emulator", child);
@@ -643,8 +683,7 @@ function phoneReady() {
     if (event.event === "step") sendStep(event.title);
     else if (event.event === "outdated") phoneOutdated(event);
     else if (event.event === "error") {
-      phoneError = { message: event.message, hint: event.hint || "" };
-      mainWindow?.webContents.send("phone:error", phoneError);
+      setPhoneError({ message: event.message, hint: event.hint || "" });
     }
   }).then(async (last) => {
     phoneReadying = false;
@@ -784,11 +823,10 @@ function restartPhone({ planned = false } = {}) {
   if (planned && phoneReadying) return Promise.resolve({ restarted: false, reason: "the phone is being brought up to date" });
   if (Date.now() - (planned ? lastPlannedRestart : lastPhoneRestart) < PHONE_RESTART_GAP_MS) {
     if (!planned) {
-      phoneError = {
+      setPhoneError({
         message: "The phone keeps freezing.",
         hint: "Quit penrose and open it again. If it goes on, restart this computer: it may be out of memory.",
-      };
-      mainWindow?.webContents.send("phone:error", phoneError);
+      });
     }
     return Promise.resolve({ restarted: false, reason: "it was restarted less than ten minutes ago" });
   }
@@ -803,8 +841,7 @@ function restartPhone({ planned = false } = {}) {
     } else {
       lastPhoneRestart = Date.now();
       console.error(`The phone stopped responding: ending its emulator (${pids.join(", ")}) and starting it again`);
-      phoneError = { message: "The phone stopped responding.", hint: "penrose is restarting it." };
-      mainWindow?.webContents.send("phone:error", phoneError);
+      setPhoneError({ message: "The phone stopped responding.", hint: "penrose is restarting it." });
     }
     const child = children.get("emulator");
     expectedExit = Boolean(child); // it may exit by itself as soon as its emulator is gone
@@ -847,8 +884,7 @@ function watchKeptPhone() {
       if (++misses < KEPT_PHONE_MISSES || quitting || stoppingEmulator) return;
       misses = 0;
       console.error("The phone's emulator is gone: starting it again");
-      phoneError = { message: "The phone stopped unexpectedly.", hint: "penrose is starting it again." };
-      mainWindow?.webContents.send("phone:error", phoneError);
+      setPhoneError({ message: "The phone stopped unexpectedly.", hint: "penrose is starting it again." });
       await startEmulator();
     } finally {
       busy = false;
@@ -887,10 +923,7 @@ async function startServices(givenUp) {
     ADB_TARGETS: SERIAL,
     ADB_PATH: adbPath(),
     APKEEP_PATH: apkeepPath(),
-    // Set every key, even empty, so nothing is read from a developer's backend/.env.
-    DEEPSEEK_API_KEY: getKey("deepseek"),
-    OPENAI_API_KEY: getKey("openai"),
-    ANTHROPIC_API_KEY: getKey("anthropic"),
+    ...keyEnv(),
   };
   services = { apiPort, gatewayPort, origin, env, control: await startControl() };
   startServiceSet();
@@ -924,14 +957,16 @@ function writeLauncher() {
     fs.mkdirSync(bin, { recursive: true });
     // A shell script everywhere: on Windows it is what Git Bash (Claude Code's Bash tool) finds as `relay`.
     const slash = (s) => s.replace(/\\/g, "/");
-    const script = [`#!/bin/sh`, `export RELAY_CWD="$PWD"`, `export PYTHONPATH='${slash(cwd)}'`,
-      [`exec '${slash(command)}'`, ...args.map((a) => `'${a}'`), `"$@"`].join(" "), ``].join("\n");
+    const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`; // sh: a quote inside single quotes
+    const script = [`#!/bin/sh`, `export RELAY_CWD="$PWD"`, `export PYTHONPATH=${quote(slash(cwd))}`,
+      [`exec ${quote(slash(command))}`, ...args.map(quote), `"$@"`].join(" "), ``].join("\n");
     const file = path.join(bin, "relay");
     fs.writeFileSync(file, script);
     if (process.platform === "win32") {
       // And a .cmd for cmd.exe and PowerShell.
-      const line = [`"${command}"`, ...args.map((a) => `"${a}"`), `%*`].join(" ");
-      fs.writeFileSync(path.join(bin, "relay.cmd"), `@echo off\r\nset "RELAY_CWD=%CD%"\r\nset "PYTHONPATH=${cwd}"\r\n${line}\r\n`);
+      const literal = (s) => s.replace(/%/g, "%%"); // cmd: a percent sign in a path is not a variable
+      const line = [`"${literal(command)}"`, ...args.map((a) => `"${literal(a)}"`), `%*`].join(" ");
+      fs.writeFileSync(path.join(bin, "relay.cmd"), `@echo off\r\nset "RELAY_CWD=%CD%"\r\nset "PYTHONPATH=${literal(cwd)}"\r\n${line}\r\n`);
     } else {
       fs.chmodSync(file, 0o755);
     }
@@ -950,7 +985,7 @@ function startServiceSet() {
     DESKTOP_PHONE_TOKEN: services.control.phoneToken,
   }));
   startService("api", ["api", "--port", String(apiPort)], apiEnv);
-  startService("worker", ["worker"], env);
+  startService("worker", ["worker"], workerEnv);
 }
 
 /** The API's environment: the services' own, and the way back to this app (only the API is given the token). */
@@ -962,14 +997,26 @@ function apiEnv() {
   };
 }
 
+/** The worker's environment: the services' own, and a token of its own for the way back to this app, which opens
+ *  one route: a page penrose wrote, printed to a PDF (src/pdf.js). */
+function workerEnv() {
+  return {
+    ...services.env,
+    DESKTOP_CONTROL_URL: services.control.url,
+    DESKTOP_PDF_TOKEN: services.control.pdfToken,
+  };
+}
+
 /** The services' way back to this app: loopback, with a per-launch token only the API is given. The keys are
  *  encrypted with the OS keychain, which only this process can open, so a key saved from a linked phone
  *  (backend/app/api/keys.py) is handed over here. The gateway has a token of its own that opens the two routes
  *  about the phone's emulator, which this app owns, both restartPhone: a phone that froze, lost Android or
- *  went offline, and an emulator that holds too many hidden windows (a planned restart). */
+ *  went offline, and an emulator that holds too many hidden windows (a planned restart). The worker has a third,
+ *  which opens /pdf and nothing else: a page penrose wrote comes back printed (src/pdf.js). */
 function startControl() {
   const token = crypto.randomBytes(24).toString("hex");
   const phoneToken = crypto.randomBytes(24).toString("hex"); // the gateway's: it opens /phone/restart and /phone/renew, nothing else
+  const pdfToken = crypto.randomBytes(24).toString("hex"); // the worker's: it opens /pdf, nothing else
   const server = http.createServer((request, response) => {
     const reply = (status, body) => {
       response.writeHead(status, { "Content-Type": "application/json" });
@@ -996,6 +1043,19 @@ function startControl() {
         (error) => reply(500, { restarted: false, reason: String(error?.message || error) }),
       );
     }
+    if (request.method === "POST" && request.url === "/pdf") {
+      if (!allowed(pdfToken)) return reply(401, { error: "Not allowed." });
+      return pdf
+        .readBody(request)
+        .then((page) => pdf.printPage({ BrowserWindow, session }, page))
+        .then(
+          (data) => {
+            response.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": data.length });
+            response.end(data);
+          },
+          (error) => reply(422, { error: String(error?.message || error) }),
+        );
+    }
     if (!allowed(token)) return reply(401, { error: "Not allowed." });
     if (request.method !== "POST" || request.url !== "/keys") return reply(404, { error: "Not found." });
     let raw = "";
@@ -1015,7 +1075,7 @@ function startControl() {
     });
   });
   return new Promise((resolve) =>
-    server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}`, token, phoneToken })),
+    server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}`, token, phoneToken, pdfToken })),
   );
 }
 
@@ -1053,14 +1113,10 @@ function watchBackend() {
 /** API keys changed: the API and the worker read them at start. */
 async function restartModelServices() {
   if (!services) return;
-  Object.assign(services.env, {
-    DEEPSEEK_API_KEY: getKey("deepseek"),
-    OPENAI_API_KEY: getKey("openai"),
-    ANTHROPIC_API_KEY: getKey("anthropic"),
-  });
+  Object.assign(services.env, keyEnv());
   await Promise.all(["api", "worker"].map(stopService));
   startService("api", ["api", "--port", String(services.apiPort)], apiEnv);
-  startService("worker", ["worker"], services.env);
+  startService("worker", ["worker"], workerEnv);
   await waitFor(`${services.origin}/api/health`);
 }
 
@@ -1099,6 +1155,14 @@ nativeTheme.on("updated", () => {
 });
 
 const home = () => DEV_URL || services?.origin || "";
+/** Whether two addresses have the same scheme, host and port. */
+function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false; // one of them is empty or not an address
+  }
+}
 
 /** A window rectangle moved and shrunk to lie wholly inside a screen's work area. */
 function fitTo(area, { x, y, width, height }) {
@@ -1339,7 +1403,7 @@ function openMain() {
     return { action: "deny" };
   });
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (!home() || !url.startsWith(home())) {
+    if (!sameOrigin(url, home())) {
       event.preventDefault();
       if (/^https?:/.test(url)) shell.openExternal(url);
     }
@@ -1716,7 +1780,7 @@ async function checkKey(provider, key) {
             provider === "openai" ? "https://api.openai.com/v1/models" : "https://api.deepseek.com/models",
             { Authorization: `Bearer ${key}` },
           ];
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
     if (response.ok) return { ok: true };
     if (response.status === 401 || response.status === 403) return { ok: false, error: "This key was not accepted." };
     return { ok: false, error: `The provider answered with HTTP ${response.status}. Try again shortly.` };
@@ -1726,6 +1790,7 @@ async function checkKey(provider, key) {
 }
 
 // "Relay on your phone": deploy the coordinator to the user's Cloudflare account (src/companion.js).
+const appLog = logStream("app");
 const companion = require("./companion")({
   DATA, DEV,
   // The coordinator's source and the built phone app come with the content; wrangler comes with the installer.
@@ -1733,7 +1798,7 @@ const companion = require("./companion")({
   assets: () => (DEV ? path.join(ROOT, "frontend", "dist-companion") : path.join(content.dir, "companion")),
   modules: () => (DEV ? path.join(ROOT, "coordinator", "node_modules") : resource("coordinator", "node_modules")),
   version: () => content?.companion || "dev",
-  log: (text) => logStream("app").write(`${new Date().toISOString()} ${text}\n`),
+  log: (text) => appLog.write(`${new Date().toISOString()} ${text}\n`),
 });
 companion.listen((event) => mainWindow?.webContents.send("companion:event", event));
 ipcMain.handle("companion:setup", () => companion.setup());

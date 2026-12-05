@@ -617,12 +617,12 @@ def start_golden(layout: Layout):
         return None
     layout.logs.mkdir(parents=True, exist_ok=True)
     port = GOLDEN_SERIAL.split("-")[1]
-    process = subprocess.Popen(
-        [str(layout.emulator), "-avd", GOLDEN, "-port", port, "-no-window", "-no-audio", "-no-boot-anim",
-         "-gpu", "host", "-memory", "3072", "-no-snapshot"],
-        env=layout.env(layout.golden_home), stdout=open(layout.logs / "golden-emulator.log", "w"),
-        stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
-    )
+    with open(layout.logs / "golden-emulator.log", "w") as log:  # the emulator keeps its own copy of the handle
+        process = subprocess.Popen(
+            [str(layout.emulator), "-avd", GOLDEN, "-port", port, "-no-window", "-no-audio", "-no-boot-anim",
+             "-gpu", "host", "-memory", "3072", "-no-snapshot"],
+            env=layout.env(layout.golden_home), stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
+        )
     wait_boot(GOLDEN_SERIAL, process=process)
     return process
 

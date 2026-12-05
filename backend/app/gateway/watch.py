@@ -200,7 +200,9 @@ def present(slot, up):
     if state(slot) != OFFLINE:
         _set(slot, OFFLINE)
         # Its processes, forwards and sockets are gone with it.
-        asyncio.create_task(core.phones[slot].reset())
+        task = asyncio.create_task(core.phones[slot].reset())
+        resets.add(task)
+        task.add_done_callback(resets.discard)
 
 
 # --- one phone, from boot to ready, and while ready ----------------------------------------------------------------
@@ -339,6 +341,7 @@ FROZEN = "restarting: the phone stopped responding"
 watchdogs = {}  # slot -> the task that asks
 doubts = {}  # slot -> asyncio.Event: an adb call to the phone ran out of time, so it is asked now
 frozen = set()  # slots that stopped answering, until they answer again or adb loses them
+resets = set()  # a lost phone's reset, left to run: asyncio itself keeps only a weak reference to a task
 
 
 def doubt(slot):

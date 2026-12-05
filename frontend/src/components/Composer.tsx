@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { TileSpinner } from "./Tiles";
 import { ArrowUp, ClipboardPaste, Keyboard, ListEnd, LockKeyhole, Mic, MicOff, Paperclip, Plus, Smartphone, Square } from "lucide-react";
 import type { Attachment } from "../api";
@@ -395,4 +395,5 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({ ws, place
   );
 });
 
-export default Composer;
+// Drawn again when the window is (a new `ws`), not on each frame of a reply being written above it.
+export default memo(Composer);

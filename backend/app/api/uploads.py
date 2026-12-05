@@ -142,15 +142,18 @@ def audio(attachment_id: int, part: int = 0):
 @router.get("/{attachment_id}/text")
 def written(attachment_id: int):
     """A file penrose wrote (the orchestrator's write_file), whole, for its card in the chat to save: as JSON, so it
-    arrives the same on the computer and in the phone app, whose tunnel carries JSON."""
+    arrives the same on the computer and in the phone app, whose tunnel carries JSON. A text file is its `text`;
+    a printed one (a PDF) is its bytes, as `base64`."""
     row = require(attachment_id)
     if row["purpose"] != attachments.WRITTEN or not row["done"]:
         raise HTTPException(404, "That file is not one penrose wrote")
     try:
-        text = Path(row["path"]).read_bytes().decode("utf-8", errors="replace")
+        data = Path(row["path"]).read_bytes()
     except OSError:
         raise HTTPException(404, "That file is no longer kept") from None
-    return {"name": row["name"], "mime": row["mime"], "text": text}
+    if attachments.extension(row["name"]) in attachments.PRINTED:
+        return {"name": row["name"], "mime": row["mime"], "base64": base64.b64encode(data).decode("ascii")}
+    return {"name": row["name"], "mime": row["mime"], "text": data.decode("utf-8", errors="replace")}
 
 
 @router.get("/{attachment_id}/{size}")

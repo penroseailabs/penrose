@@ -144,7 +144,7 @@ def by_rule(store, text, focus_id):
     if focus_row and focus_row["status"] == "waiting_user" and focus_row["run_id"]:
         with store.connect() as db:
             question = question_of(read_state(db, focus_row["run_id"]))
-        if question and question.get("sensitive") and digits(text):
+        if question and (question.get("sensitive") or question.get("kind") == "code") and digits(text):
             return Decision(focus_id, True, "Sending the code.", "rule")
     if not rows:
         return Decision("", False, "On it.", "rule")
@@ -181,7 +181,7 @@ def waiting_code(store, chat_id):
         if not latest or latest["status"] != "waiting_user":
             return None
         question = question_of(read_state(db, latest["id"]))
-    if not question or not question.get("sensitive"):
+    if not question or not (question.get("sensitive") or question.get("kind") == "code"):
         return None
     return latest["id"], question.get("node_id")
 

@@ -9,8 +9,8 @@ from app.agents.registry import GATE, SUBAGENT
 from app.config import settings
 from app.pricing import add_up, cost, is_peak
 from app.store import upgraded
-from test_anthropic import claude, stream_body
 from fakes import Script, make_state, orch, runner_for
+from test_anthropic import claude, stream_body
 from test_api import api_client
 
 USAGE = {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,

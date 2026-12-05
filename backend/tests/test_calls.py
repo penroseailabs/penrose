@@ -5,7 +5,6 @@ import asyncio
 import json
 
 import pytest
-
 from app.errors import Rejected
 from app.gateway import emulator_frames
 from app.gateway.call_audio import Upsampler, frame

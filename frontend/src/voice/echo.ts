@@ -13,20 +13,24 @@ import aecScript from "@ennuicastr/webrtcaec3.js?url";
 
 const outs = new Map<AudioContext, AudioNode>(); // each context's playback node
 const joiners = new Set<(played: AudioContext, out: AudioNode) => void>();
-const meters = new Set<AnalyserNode>();
+const meters = new Map<AudioContext, AnalyserNode>(); // each context's loudness meter
 let heard = 0; // loudness of the last block the microphone sent, echo taken out
 
 /** Where a player connects its sound: the loudspeaker, plus the canceller's copy of what is playing. */
 export function playback(ctx: AudioContext): AudioNode {
   let out = outs.get(ctx);
   if (!out) {
-    for (const old of outs.keys()) if (old.state === "closed") outs.delete(old);
+    for (const old of outs.keys()) {
+      if (old.state !== "closed") continue;
+      outs.delete(old);
+      meters.delete(old);
+    }
     const node = ctx.createGain();
     node.connect(ctx.destination);
     const meter = ctx.createAnalyser();
     meter.fftSize = 512;
     node.connect(meter);
-    meters.add(meter);
+    meters.set(ctx, meter);
     outs.set(ctx, node);
     joiners.forEach((join) => join(ctx, node));
     out = node;
@@ -47,7 +51,7 @@ const scratch = new Float32Array(512);
 /** How loud the user (what the microphone sends) and Relay (everything played) are now, as RMS 0–1. */
 export function levels() {
   let relay = 0;
-  for (const meter of meters) {
+  for (const meter of meters.values()) {
     meter.getFloatTimeDomainData(scratch);
     let sum = 0;
     for (let i = 0; i < scratch.length; i++) sum += scratch[i] * scratch[i];

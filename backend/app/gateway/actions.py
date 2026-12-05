@@ -151,7 +151,8 @@ async def perform(slot: str, body: ActionRequest):
         a = body.action
         await scope.action(slot, body.owner, a)  # a lease limited to some apps (scope.py)
         if a.kind == "adb_command":
-            return await adb_command(slot, a.command)
+            # Scrubbed like every other read: `dumpsys activity top` shows a field's privately typed value.
+            return core.scrub(await adb_command(slot, a.command), core.redactions[slot])
         elif a.kind == "tap":
             await core.shell(slot, "input", "tap", a.x, a.y)
         elif a.kind == "swipe":
@@ -188,12 +189,16 @@ async def adb_command(slot, command):
     match = re.fullmatch(r"\s*adb\s+(.+?)\s*", command, re.DOTALL)
     if not match:
         raise HTTPException(422, "command must start with adb and include arguments")
-    adb_text = match[1]
+    # The phone is the caller's leased one: a serial of its own is dropped, since adb obeys the last -s it is
+    # given and that one could name another phone on this computer.
+    adb_text = re.sub(r"^(-s\s+\S+\s+)+", "", match[1])
     shell_match = re.fullmatch(r"shell\s+(.+)", adb_text, re.DOTALL)
     try:
         args = ["shell", device_shell(shell_match[1])] if shell_match else shlex.split(adb_text)
         if not args:
             raise ValueError("command must include ADB arguments")
+        if args[0].startswith("-"):  # -e, -d, -t, -H, -P: another phone, or another adb server
+            raise ValueError("write the command without adb's own options: the phone is already chosen")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     stdout, stderr, exit_code = await core.command_result("-s", core.slots[slot], *args)
@@ -204,6 +209,20 @@ async def adb_command(slot, command):
     }
 
 
+NO_FOCUS = "Nothing was typed: no text field has focus on the phone (the keyboard is not up). Tap the field first."
+
+
+async def keyboard_up(slot):
+    """Whether the phone's keyboard is shown, which it is only while a text field has focus (the emulator has no
+    hardware keyboard). A phone whose dump does not say is taken to have one up."""
+    try:
+        out = (await core.shell(slot, "dumpsys", "input_method")).decode(errors="replace")
+    except HTTPException:
+        return True
+    shown = re.search(r"\bmInputShown=(true|false)\b", out)
+    return shown is None or shown[1] == "true"
+
+
 async def type_text(slot, text, sensitive):
     """Into the focused field: private codes and passwords, and the user's own typing on the phone panel."""
     if not text.isascii() or any(ord(c) < 32 for c in text):
@@ -212,6 +231,9 @@ async def type_text(slot, text, sensitive):
             "ADB text entry supports printable ASCII. Enter Unicode manually with the Android keyboard.",
         )
     if sensitive and text:
+        if not await keyboard_up(slot):
+            # Keys sent with no field focused go nowhere, and the user's code is spent on nothing.
+            raise HTTPException(422, NO_FOCUS)
         core.redactions[slot].add(text)
     # Separate literal percent signs so Android does not interpret a literal %s as a space.
     for chunk in re.split("(%)", text):

@@ -16,6 +16,8 @@ const path = require("node:path");
 const FEED = "content-latest.json";
 const TRIES = 2;
 const MAX_BYTES = 500 * 1024 * 1024;
+/** How long a download may send nothing before it is given up. */
+const STALLED_MS = 60_000;
 
 function readJson(file) {
   try {
@@ -149,7 +151,7 @@ module.exports = function contentStore({ home, bundled, feedBase, fetch, check }
    *  { kind: "installer" } (it needs one, or publishes no content, or its content failed here). */
   async function look(running) {
     if (!safeBase(feedBase)) return { kind: "installer" };
-    const response = await fetch(new URL(FEED, feedBase).href, { cache: "no-store" });
+    const response = await fetch(new URL(FEED, feedBase).href, { cache: "no-store", signal: AbortSignal.timeout(30_000) });
     if (response.status === 404) return { kind: "installer" };
     if (!response.ok) throw new Error(`The update server answered with HTTP ${response.status}.`);
     const feed = await response.json();
@@ -159,20 +161,57 @@ module.exports = function contentStore({ home, bundled, feedBase, fetch, check }
     return { kind: "content", feed };
   }
 
+  /**
+   * Writes the download to `file` piece by piece as it arrives, and answers whether it is what `feed` says (its size
+   * and its SHA-512). The update is never held whole in memory (it may be 500 MB), no one write holds the app still,
+   * and a server that sends more than the feed's size is not listened to past it. A download that stops arriving
+   * for STALLED_MS is given up, so a later check can try again.
+   */
+  async function save(feed, file) {
+    const stalled = new AbortController();
+    let timer = setTimeout(() => stalled.abort(), STALLED_MS);
+    const out = await fs.promises.open(file, "w");
+    try {
+      const response = await fetch(new URL(feed.file, feedBase).href, { signal: stalled.signal });
+      if (!response.ok) throw new Error(`The update could not be downloaded (HTTP ${response.status}).`);
+      const hash = crypto.createHash("sha512");
+      const body = response.body?.getReader();
+      let size = 0;
+      for (let piece = await body?.read(); piece && !piece.done; piece = await body.read()) {
+        clearTimeout(timer);
+        timer = setTimeout(() => stalled.abort(), STALLED_MS);
+        size += piece.value.length;
+        if (size > feed.size) {
+          await body.cancel().catch(() => {});
+          return false;
+        }
+        hash.update(piece.value);
+        await out.write(piece.value);
+      }
+      return size === feed.size && hash.digest("base64") === feed.sha512;
+    } catch (error) {
+      if (stalled.signal.aborted) throw new Error("The update stopped downloading. penrose will try again later.");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      await out.close();
+    }
+  }
+
   /** Fetches, verifies and unpacks `feed`'s content; the next start runs it. An error marked `unusable` means this
    *  copy cannot run it, and the installer is the way. */
   async function download(feed) {
-    const response = await fetch(new URL(feed.file, feedBase).href);
-    if (!response.ok) throw new Error(`The update could not be downloaded (HTTP ${response.status}).`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length !== feed.size || crypto.createHash("sha512").update(bytes).digest("base64") !== feed.sha512) {
-      throw new Error("The downloaded update is damaged. penrose will try again later.");
-    }
     const dir = path.join(home, feed.build);
     const zip = `${dir}.pack`;
     fs.mkdirSync(home, { recursive: true });
+    let whole = false;
+    try {
+      whole = await save(feed, zip);
+    } finally {
+      if (!whole) fs.rmSync(zip, { force: true });
+    }
+    if (!whole) throw new Error("The downloaded update is damaged. penrose will try again later.");
     fs.rmSync(dir, { recursive: true, force: true });
-    fs.writeFileSync(zip, bytes);
     try {
       await check(dir, zip);
       const found = readContent(dir);

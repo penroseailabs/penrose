@@ -136,7 +136,9 @@ export class Session {
     const counter = Number(new DataView(frame.buffer, frame.byteOffset + 1, 8).getBigUint64(0));
     if (counter <= this.received) throw new HandshakeError("replayed frame");
     const payload = await open(this.recvKey, concat(new Uint8Array(4), frame.slice(1, 9)), frame.slice(9), new Uint8Array());
-    this.received = counter;
+    // Two frames can be opened at once and finish out of order: the count never goes back down, or the earlier
+    // frame could be played in again.
+    this.received = Math.max(this.received, counter);
     return payload;
   }
 }

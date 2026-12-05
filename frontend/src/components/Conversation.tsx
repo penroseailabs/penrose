@@ -6,7 +6,7 @@ import { Ban, BellRing, ChevronRight, Coins, Eye, KeyRound, ListEnd, LockKeyhole
 import type { ChatUsage, Event, Message, Thought, UsageRequest } from "../api";
 import { COMPANION } from "../companion/flag";
 import { clock, taskStatus } from "../lib/status";
-import { CALL, FILE, type ChatSearch, type TimelineItem } from "../lib/timeline";
+import { CALL, FILE, type ChatSearch, type TimelineItem, useEvents } from "../lib/timeline";
 import type { Workspace } from "../lib/useWorkspace";
 import Composer, { type ComposerHandle } from "./Composer";
 import ContextUse from "./ContextUse";
@@ -16,6 +16,7 @@ import PrivateFields from "./PrivateFields";
 import Rich from "./Rich";
 import RunCard from "./RunCard";
 import SecretInput from "./SecretInput";
+import { useSwipeAway } from "./swipeAway";
 import Welcome from "./Welcome";
 
 type Props = {
@@ -36,10 +37,17 @@ const SUGGESTIONS = [
   "Recharge my mobile plan",
 ];
 
+/** What the composer adds to a message sent in place of a private answer (one object: the composer is drawn again
+ *  only when what it is given changes). */
+const INSTEAD = { instead: true };
+
 /** The conversation: the one large raised surface. */
 export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, onDeveloper, onMemory, composer }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
-  const { latest, timeline, privateAsk, loginAsk } = ws;
+  const { latest, privateAsk, loginAsk } = ws;
+  // The task's streamed events are read here, not in the window: a frame of a reply draws this again, nothing else.
+  const events = useEvents(ws.stream);
+  const timeline = useMemo(() => ws.timelineOf(events), [ws.timelineOf, events]);
   const status = taskStatus(latest?.status);
   const sensitive = !!privateAsk?.[1].question?.sensitive;
   // Penrose's question asks for something to be given privately (a card, a password).
@@ -51,8 +59,8 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
       : undefined;
   const answers = askingId && latest?.options?.length ? latest.options : undefined;
   const memoryNotes = useMemo(
-    () => ws.events.filter((e) => e.kind === "memories_updated" || e.kind === "memory_failed"),
-    [ws.events],
+    () => events.filter((e) => e.kind === "memories_updated" || e.kind === "memory_failed"),
+    [events],
   );
   const tail = timeline.at(-1);
   // A message just sent to an idle chat, or a task that has not planned yet.
@@ -210,6 +218,7 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
               <PrivateFields
                 key={`${latest!.id}:${privateFields.kind}:${privateFields.label || ""}`}
                 ask={privateFields}
+                onDismiss={() => ws.send(DISMISSED)}
                 onSend={ws.sendPrivate}
                 busy={ws.busy}
               />
@@ -286,7 +295,7 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
         {ws.needsGoogle ? (
           <p className="composer-locked">Sign in with Google on the phone to start your first task.</p>
         ) : (
-          <Composer ref={composer} ws={ws} placeholder={placeholder} extra={sensitive ? { instead: true } : undefined} />
+          <Composer ref={composer} ws={ws} placeholder={placeholder} extra={sensitive ? INSTEAD : undefined} />
         )}
       </div>
     </main>
@@ -608,11 +617,35 @@ function lastLine(text: string) {
   return line.length > 160 ? "…" + line.slice(-160) : line;
 }
 
+/** What a dismissed question tells the task: the user is not answering it, and it is not to be asked again. */
+const DISMISSED = "Never mind that, I'm not doing it. Don't ask me for it again: leave that part and tell me what's left.";
+
+/** Withdraws penrose's question without answering it (the ✕ on its card, or a swipe). */
+const dismissAsk = (ws: Workspace) => ws.send(DISMISSED, { instead: true });
+
+/** The ✕ on a card that waits for the user. */
+function DismissAsk({ ws }: { ws: Workspace }) {
+  return (
+    <button
+      type="button"
+      className="ib ask-dismiss"
+      disabled={ws.busy}
+      aria-label="Dismiss"
+      title="Dismiss"
+      onClick={() => void dismissAsk(ws)}
+    >
+      <X size={13} />
+    </button>
+  );
+}
+
 /** A code or password for the phone: typed into the phone, never shown to the model or kept in logs. */
 function PrivateAnswer({ question, ws }: { question: string; ws: Workspace }) {
   const [value, setValue] = useState("");
+  const swipe = useSwipeAway(() => dismissAsk(ws), !ws.busy);
   return (
     <form
+      {...swipe}
       className="ask surface appear"
       onSubmit={async (e) => {
         e.preventDefault();
@@ -622,6 +655,7 @@ function PrivateAnswer({ question, ws }: { question: string; ws: Workspace }) {
       <div className="label">
         <LockKeyhole size={12} />
         Private answer
+        <DismissAsk ws={ws} />
       </div>
       <p>{question}</p>
       <div className="row">
@@ -645,8 +679,10 @@ function PrivateAnswer({ question, ws }: { question: string; ws: Workspace }) {
 function LoginTakeover({ question, ws }: { question: string; ws: Workspace }) {
   const [withPassword, setWithPassword] = useState(false);
   const [userId, setUserId] = useState("");
+  const swipe = useSwipeAway(() => dismissAsk(ws), !ws.busy);
   return (
     <form
+      {...swipe}
       className="ask surface appear login-ask"
       onSubmit={async (e) => {
         e.preventDefault();
@@ -661,11 +697,13 @@ function LoginTakeover({ question, ws }: { question: string; ws: Workspace }) {
       <div className="label">
         <Smartphone size={12} />
         Your turn on the phone
+        <DismissAsk ws={ws} />
       </div>
       <p>{question}</p>
       <p className="ask-note">
-        Sign in on the phone beside this conversation (click to tap, type once it’s selected), then tell penrose you
-        are done. penrose is paused and does not read the screen while you do.
+        {COMPANION
+          ? "This needs the computer penrose runs on: sign in on the phone panel there, then tell penrose you are done. Or swipe this away to skip it."
+          : "Sign in on the phone beside this conversation (click to tap, type once it’s selected), then tell penrose you are done. penrose is paused and does not read the screen while you do."}
       </p>
       {withPassword ? (
         <div className="row">

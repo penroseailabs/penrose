@@ -174,6 +174,8 @@ def test_a_database_outside_the_databases_folder_and_one_with_a_journal(tmp_path
     teams = app_data.Copy("device-1", "com.microsoft.teams", "SkypeTeams.db")
     assert teams.remote == "/data/data/com.microsoft.teams/databases/SkypeTeams.db" and chrome.dir != teams.dir
     assert chrome.dir.name != app_data.Copy("device-1", "com.android.chrome", "Web.db").dir.name  # their copies apart
+    # Two databases of one app, read in the same turn, each keep their own copy.
+    assert app_data.Copy("device-1", "com.whatsapp", "msgstore.db").dir != app_data.Copy("device-1", "com.whatsapp", "wa.db").dir
     assert app_data.SAFE_FOLDER.fullmatch("app_chrome/Default") and not app_data.SAFE_FOLDER.fullmatch("../shared_prefs")
     assert not app_data.SAFE_FOLDER.fullmatch("/data/system") and not app_data.SAFE_FOLDER.fullmatch("a/../../b")
     # The stamp of a database with a write-ahead log reads as before; a journal's is added to it.

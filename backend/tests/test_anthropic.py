@@ -288,3 +288,16 @@ async def test_at_most_three_pieces_are_marked_beside_the_system_prompt():
     blocks = seen[0]["body"]["messages"][0]["content"]
     assert "".join(b["text"] for b in blocks) == json.dumps(context)
     assert [("cache_control" in b) for b in blocks] == [False, True, False, True, False, True, False]
+
+
+async def test_a_phone_turn_in_pieces_is_cached_up_to_what_changed_and_its_picture_comes_after():
+    from app.agents.llm import Pieces, piece
+
+    seen = []
+    llm = llm_with(claude(seen, stream_body([{"type": "tool_use", "id": "t", "name": "report", "input": {}}])))
+    text = Pieces([piece("task:\nBuy tea", cache=True), piece("\n\nPage text:\nMint $4", cache=True), piece("\n\nScreen:\n[1] Buy")])
+    await llm.act(SUBAGENT, text, images=[b"\xff\xd8x\xff\xd9"], provider="anthropic")
+    content = seen[0]["body"]["messages"][0]["content"]
+    assert [block["type"] for block in content] == ["text", "text", "image", "text"]
+    assert ["cache_control" in block for block in content] == [True, True, False, False]
+    assert "".join(block["text"] for block in content if block["type"] == "text") == text

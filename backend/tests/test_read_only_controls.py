@@ -1,7 +1,6 @@
 """What a read-only agent (the verifier) may not tap: controls that change something, and only those."""
 
 import pytest
-
 from app.bridge.screen import Element
 from app.runtime.phone import commits
 

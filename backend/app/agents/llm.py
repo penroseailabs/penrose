@@ -58,6 +58,23 @@ class Piece(str):
     cache = False
 
 
+class Pieces(str):
+    """One text made of pieces (Piece) that join to it. The providers that reuse a prompt's unchanged start by
+    themselves (DeepSeek, OpenAI) read it as the string it is; Claude gets its pieces as text blocks, marked where
+    a piece says the prompt up to its end stays the same (a phone turn's brief, the page it is reading)."""
+
+    def __new__(cls, pieces):
+        text = super().__new__(cls, "".join(pieces))
+        text.pieces = [p for p in pieces if p]
+        return text
+
+
+def piece(text, cache=False):
+    made = Piece(text)
+    made.cache = cache
+    return made
+
+
 ITEM_CUTS = 6  # of a growing list's last items: Claude looks back about 20 blocks from a mark for what it kept
 
 
@@ -649,7 +666,10 @@ class LLM:
                     async for line in response.aiter_lines():
                         if not line.startswith("data:") or (data := line[5:].strip()) == "[DONE]":
                             continue
-                        event = json.loads(data)
+                        try:
+                            event = json.loads(data)
+                        except ValueError:
+                            raise ProviderError("Provider sent an unreadable response.") from None
                         kind, started = event.get("type") or "", True
                         if kind == "response.completed":
                             done = event.get("response") or {}
@@ -728,7 +748,10 @@ class LLM:
                         data = line[5:].strip()
                         if data == "[DONE]":
                             break
-                        chunk = json.loads(data)
+                        try:
+                            chunk = json.loads(data)
+                        except ValueError:
+                            raise ProviderError("Provider sent an unreadable response.") from None
                         if chunk.get("error"):
                             raise ProviderError("Provider interrupted the model response.")
                         usage = chunk.get("usage") or usage

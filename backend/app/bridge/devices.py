@@ -3,15 +3,17 @@ an emulator through adb and speaks its JSON commands (see android/bridge/src/app
 
 import asyncio
 import contextlib
+import itertools
 import json
 import re
 import time
 import xml.etree.ElementTree as ET
 
 from . import adbwire
-from .chrome import CHROME, ChromePages, is_page_view
+from .chrome import CHROME, WEBVIEW_HANDLE, ChromePages, is_page_view
 from .config import settings
 from .opscatalog import NOTIFIER  # noqa: F401
+from .webframes import WebViewFrames, has_blocked, page_node
 
 
 class DeviceError(RuntimeError):
@@ -191,11 +193,16 @@ class XposedDevice:
         self._pid_names = {}  # pid -> process name, checked against the window's package before reuse
         self._unlisted_since = {}  # window token -> when its bridge was first seen not listing it
         self.chrome = ChromePages(self.adb)
+        self.webviews: dict[str, WebViewFrames] = {}  # app process -> the reader of its WebViews' frames
+        self._webview_n = itertools.count(1)
 
     async def close(self):
         for process in list(self.connections):
             await self.drop(process)
         await self.chrome.close()
+        for pages in self.webviews.values():
+            await pages.close()
+        self.webviews.clear()
 
     async def drop(self, process):
         """Close the socket to `process`'s bridge and remove its adb forward: each connect makes a new one, which
@@ -331,7 +338,8 @@ class XposedDevice:
         # for the longer of the two, not for one after the other.
         settled, left, web_after = None, 0, None
         if settle:
-            (settled, left), web_after = await asyncio.gather(self.settle(settle), self.chrome.settle_after())
+            (settled, left), web_after, *_ = await asyncio.gather(
+                self.settle(settle), self.chrome.settle_after(), *(p.settle_after() for p in self.webviews.values()))
         if isinstance(web_after, dict) and web_after.get("picker") and visible is None:
             # A file input's tap: Chrome is already hidden, but Android's picker takes a moment more to be the focused
             # window; read before it, the look showed the page as if nothing had opened. Bounded (PICKER_SHOWN).
@@ -402,13 +410,14 @@ class XposedDevice:
         self.chrome.ime = any(w["type"] == "INPUT_METHOD" for w in visible)
         chrome_problems = await self.attach_chrome_page(composite)
         web_page = chrome_problems is not None
+        frame_problems = await self.attach_webview_frames(composite, ime=self.chrome.ime)
         return {
             "pkg": focused.get("package"), "process": focused.get("process"), "activity": main.get("activity"),
             "fragments": main.get("fragments", []), "screen": main.get("screen"),
             "ime_visible": any(w["type"] == "INPUT_METHOD" for w in visible),
             "truncated": any(s.get("truncated") for s in snapshots.values()),
             "windows": composite, "processes": sorted(snapshots), "display": visible,
-            "bridge_snapshots": snapshots, "chrome_problems": chrome_problems or [],
+            "bridge_snapshots": snapshots, "chrome_problems": (chrome_problems or []) + frame_problems,
             "web_page": web_page,  # a Chrome page is on screen, read over DevTools
             "notifier": NOTIFIER in bridges,
             "settle": settled,
@@ -473,11 +482,52 @@ class XposedDevice:
                 return self.chrome.problems
         return None
 
+    async def attach_webview_frames(self, windows, ime=None):
+        """Frames of another site inside an app's own WebView are blank to the bridge's page script: read them over
+        that app's WebView DevTools socket (webframes.py) and hang them under their frame's node. Only for pages with
+        such a frame. Returns problems for the diagnostics."""
+        problems = []
+        for w in windows:
+            process = w.get("process")
+            if process == CHROME or w.get("kind") == "unreadable" or not process:
+                continue
+            nodes = [n for n in walk_nodes(w.get("nodes", [])) if page_node(n) and has_blocked(n)]
+            if not nodes:
+                continue
+            pages = await self.webview_pages(process)
+            if pages is None:
+                problems.append(("web_frame_tree_failed", f"{process}: no pid"))
+                continue
+            pages.problems, pages.ime = [], ime
+            for node in nodes:
+                await pages.fill(node)
+            problems += pages.problems
+        return problems
+
+    async def webview_pages(self, process):
+        """The frame reader of `process`, made again when the process has restarted (a new pid, a new socket)."""
+        try:
+            pid = (await self.adb.shell(f"pidof {process}")).split()
+        except DeviceError:
+            return None
+        if len(pid) != 1 or not pid[0].isdigit():
+            return None
+        pages = self.webviews.get(process)
+        if pages is not None and pages.pid == pid[0]:
+            return pages
+        if pages is not None:
+            await pages.close()
+            with contextlib.suppress(DeviceError, OSError):
+                if pages.port is not None:
+                    await self.adb.run("forward", "--remove", f"tcp:{pages.port}", timeout=5, check=False)
+        pages = self.webviews[process] = WebViewFrames(self.adb, process, pid[0], next(self._webview_n))
+        return pages
+
     async def focused_process(self):
         """(package, process) owning the focused window. Apps like GMS draw their screens in a
         secondary process (com.google.android.gms.ui), so the package name is not enough: the
         window's session pid names the process."""
-        dump = await self.adb.shell("dumpsys window windows; dumpsys window displays | grep mCurrentFocus")
+        dump = await self.adb.shell(self.WINDOWS)
         focus = None
         for m in re.finditer(r"mCurrentFocus=Window\{(\w+) u\d+ ([\w.]+)", dump):
             focus = m  # the last non-null one is the default display's
@@ -511,6 +561,12 @@ class XposedDevice:
     async def call(self, cmd, process=None, timeout=10, **args):
         if str(args.get("h", "")).startswith("cdp:"):  # an element of a Chrome page (chrome.py)
             return {**await self.chrome.handle(cmd, args["h"], args), "_process": CHROME}
+        if WEBVIEW_HANDLE.match(str(args.get("h", ""))):  # an element of a frame in an app's WebView (webframes.py)
+            h = args["h"]
+            pages = next((p for p in self.webviews.values() if h.startswith(p.prefix + ":")), None)
+            if pages is None:
+                return {"ok": False, "error": "stale handle: the app's page has gone", "_process": process}
+            return {**await pages.handle(cmd, h, args), "_process": pages.process}
         if str(args.get("h", "")).startswith("ua:"):  # an element read through accessibility: a touch at its centre
             x, y = (int(v) for v in args["h"][3:].split(","))
             if cmd not in ("click", "long_click", "focus"):
@@ -576,3 +632,9 @@ class XposedDevice:
 
     async def screenshot(self):
         return await self.adb.run("exec-out", "screencap", "-p", binary=True, timeout=15)
+
+
+def walk_nodes(nodes):
+    for n in nodes:
+        yield n
+        yield from walk_nodes(n.get("c") or [])

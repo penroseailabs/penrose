@@ -7,7 +7,6 @@ The worker runs one Sorter beside the notification intake (app/worker.py).
 """
 
 import asyncio
-import contextlib
 import json
 import logging
 import time
@@ -110,10 +109,12 @@ def context(store, briefing, notes):
 def keep_usage(store):
     """A callback for the model client that keeps the request's usage and cost under LEDGER. Never fails a sort."""
     def record(provider, model, usage, created=None):
-        with contextlib.suppress(Exception):
+        try:
             at = created or time.time()
             credits, peak = cost(provider, model, usage, at)
             store.record_usage(LEDGER, None, None, TRIAGE.name, provider, model, usage, at, credits, peak)
+        except Exception:
+            log.warning("could not record a sort's usage", exc_info=True)
     return record
 
 

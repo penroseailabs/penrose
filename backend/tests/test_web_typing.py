@@ -41,7 +41,7 @@ class TypingTab(FakeTab):
         return {}
 
     async def evaluate(self, expression, timeout=None, await_promise=False, context=None, stop=None, devtools=False, session=None):
-        call = expression.rsplit(".act(", 1)[1][:-1]
+        call = expression.rsplit(".act(", 1)[1].rstrip(")")  # the call ends the expression, inside its brackets
         _, _, action, args = call.split(",", 3)
         action, args = json.loads(action), json.loads(args)
         self.asked.append((action, args))

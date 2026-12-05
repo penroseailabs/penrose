@@ -811,7 +811,7 @@ final class Dump {
 
     private static void collectTexts(View v, List<String> out, int limit) {
         if (v == null || out.size() >= limit || v.getVisibility() != View.VISIBLE) return;
-        if (v instanceof TextView) {
+        if (v instanceof TextView && !isPassword((TextView) v)) {  // a dialog's or toast's event never carries one
             CharSequence t = ((TextView) v).getText();
             if (t != null && t.length() > 0) out.add(clip(t));
         }

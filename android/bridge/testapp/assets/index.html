@@ -16,6 +16,15 @@
   .pointer { cursor: pointer; padding: 8px; background: #eef; display: inline-block; }
   .sw { display: inline-flex; gap: 8px; align-items: center; padding: 8px; background: #efe; position: relative; }
   .sw input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  /* A drawn checkbox around its own transparent input, with no label; and a switch whose knob is clipped out of
+     the track while the transparent input spans it. Both read as a checkbox with the input's name and state. */
+  .box { display: inline-flex; position: relative; width: 24px; height: 24px; border: 2px solid #555; cursor: pointer; vertical-align: middle; }
+  .box input { position: absolute; inset: 0; opacity: 0; margin: 0; padding: 0; width: 100%; height: 100%; cursor: inherit; }
+  .box:has(input:checked) { background: #393; }
+  .track { display: inline-flex; position: relative; overflow: hidden; width: 44px; height: 24px; background: #bbb; border-radius: 12px; vertical-align: middle; }
+  .track:has(input:checked) { background: #393; }
+  .knob { position: absolute; top: 2px; left: -24px; width: 20px; height: 20px; cursor: pointer; }
+  .knob input { position: absolute; top: 0; left: 0; width: 68px; height: 100%; opacity: 0; margin: 0; padding: 0; cursor: inherit; z-index: 1; }
   [role=switch] { display: inline-block; padding: 8px; background: #fee; }
   [role=switch][aria-checked=true] { background: #fcc; }
   #modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; z-index: 10; }
@@ -79,6 +88,8 @@
   <label><input type="radio" name="plan" value="basic" id="plan-basic"> Basic</label>
   <label><input type="radio" name="plan" value="pro" id="plan-pro"> Pro</label>
   <span role="switch" aria-checked="false" tabindex="0" id="dark-switch">Dark mode</span>
+  <span class="box"><input type="checkbox" id="gift-wrap" aria-label="Gift wrap"></span>
+  <span class="track"><span class="knob"><input type="checkbox" id="all-items" aria-label="Select all"></span></span>
 </p>
 <p id="prefs-out">prefs: none</p>
 
@@ -142,9 +153,10 @@
   function prefs() {
     $('prefs-out').textContent = 'prefs: newsletter=' + $('newsletter').checked +
       ' plan=' + (document.querySelector('input[name=plan]:checked') || {value: 'none'}).value +
-      ' dark=' + $('dark-switch').getAttribute('aria-checked');
+      ' dark=' + $('dark-switch').getAttribute('aria-checked') +
+      ' gift=' + $('gift-wrap').checked + ' all=' + $('all-items').checked;
   }
-  document.querySelectorAll('#newsletter, input[name=plan]').forEach(function (e) { e.addEventListener('change', prefs); });
+  document.querySelectorAll('#newsletter, input[name=plan], #gift-wrap, #all-items').forEach(function (e) { e.addEventListener('change', prefs); });
   $('dark-switch').addEventListener('click', function () {
     this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
     prefs();

@@ -37,6 +37,14 @@ MAX_SCREEN_CHARS = 14000
 # The word before a web text line that says what kind of words they are.
 LEADS = {"heading": "heading ", "dialog": "dialog ", "alert": "alert ", "status": "status ", "progress": "progress "}
 
+WEBVIEW_HANDLE = re.compile(r"wv\d+:")  # an element of a frame inside an app's WebView (webframes.py)
+
+
+def devtools_handle(h):
+    """Is `h` an element read over DevTools: of a Chrome page ("cdp:..."), or of a frame inside an app's WebView
+    ("wv<n>:...", webframes.py)? Such elements are acted on through DevTools, the same way."""
+    return isinstance(h, str) and (h.startswith("cdp:") or WEBVIEW_HANDLE.match(h) is not None)
+
 
 def web_role(node):
     """Role of a DOM node: the page script already named it; containers are lists or scroll areas."""
@@ -231,14 +239,14 @@ class Element:
         """A slider, rating bar or number picker the bridge can set to a value directly; a web slider on a Chrome
         page too (chrome.py set_value), not one in an app's WebView."""
         return "adjust" in self.flags and not {"disabled", "covered"} & self.flags and (
-            not self.node.get("dom") or str(self.h).startswith("cdp:"))
+            not self.node.get("dom") or devtools_handle(self.h))
 
     @property
     def by_name(self):
         """A Chrome page's select longer than its listed choices: any option is chosen by its name (web.js optionFor).
         An app's WebView runs its own copy of the page script, which may match exact names only: listed choices there."""
         total = self.node.get("nchoices") or len(self.node.get("choices") or [])
-        return str(self.h).startswith("cdp:") and total > 12
+        return devtools_handle(self.h) and total > 12
 
     @property
     def native_list(self):
@@ -271,7 +279,7 @@ class Element:
         if self.node.get("dom") and {"edit", "select", "adjust"} & self.flags and self.node.get("text"):
             parts.append(f'value="{clip_words(clean(self.node["text"]), 80)}"')
         if self.node.get("hint") and self.node.get("hint") != self.label:
-            parts.append(f'hint="{self.node["hint"]}"')
+            parts.append(f'hint="{clean(self.node["hint"])}"')
         if self.node.get("text_len"):  # the snapshot holds only its start
             parts.append(f"cut: only the start of its {self.node['text_len']} characters is shown, read_text([{self.n}]) reads all")
         if self.node.get("note"):  # the page's help text for it, or why it was rejected
@@ -596,6 +604,7 @@ def render(snapshot, events=()):
     """Build the Screen for the phone agent. `events` are bridge events since the last action."""
     elements = {}
     lines = []
+    slots = {}  # n -> (its line's index, the line's start): filled once the context pass has run
     numbered = []  # (element, node, ancestors) for the context pass
     bubbles = {}  # (window, list) -> the sides its rows' chat bubbles sit on
     lent = {}  # id(node) -> the words drawn elsewhere that belong to it (adoptions), for the context pass
@@ -697,7 +706,8 @@ def render(snapshot, events=()):
                         bubbles.setdefault(key, set()).add(side[0])
                 elements[n] = el
                 numbered.append((el, node, ancestors))
-                lines.append(f"{indent}[{n}] {{SUMMARY:{n}}}")
+                slots[n] = (len(lines), f"{indent}[{n}] ")
+                lines.append(slots[n][1])
                 printed = True
                 covered = covered | set(label_words)  # its children's words are already in the label
                 if container(node) and (extra := [t for t in adopted_words(node) if t not in covered]):
@@ -766,11 +776,13 @@ def render(snapshot, events=()):
         if (tally[(el.role, el.label)] > 1 or not el.label or node.get("gfirst")) and not container(node):
             el.ctx = clip_words(context(node, ancestors, lent), 80)
 
-    text = "\n".join(lines)
     for n, el in elements.items():
-        text = text.replace(f"{{SUMMARY:{n}}}", el.summary(), 1)
+        at, start = slots[n]
+        if at < len(lines) and lines[at] is start:  # not among the lines cut behind a dialog
+            lines[at] = start + el.summary()
     if not windows:
         lines.append("(no app window is visible)")
+    text = "\n".join(lines)
     if snapshot.get("truncated"):
         text += "\n(screen truncated by the bridge at 1500 nodes)"
     if len(text) > MAX_SCREEN_CHARS:
@@ -825,15 +837,15 @@ def describe_event(e):
 def event_line(e):
     t = e.get("type")
     if t == "toast":
-        return f'toast "{e.get("text")}"'
+        return f'toast "{clean(e.get("text"))}"'
     if t == "snackbar":
-        return f'snackbar "{e.get("text")}"'
+        return f'snackbar "{clean(e.get("text"))}"'
     if t == "dialog_shown":
-        return f'dialog opened: "{e.get("text")}"'
+        return f'dialog opened: "{clean(e.get("text"))}"'
     if t == "dialog_dismissed":
         return "dialog closed"
     if t == "popup_shown":
-        return f'popup opened: "{e.get("text")}"'
+        return f'popup opened: "{clean(e.get("text"))}"'
     if t == "activity_resumed":
         return f"screen changed to {str(e.get('activity')).rsplit('.', 1)[-1]}"
     if t == "inline_suggestions":
@@ -852,23 +864,23 @@ def event_line(e):
             return f"network {e.get('method')} {path} -> {status} (x{e['count']})"
         return f"network {e.get('method')} {path} -> {status} ({e.get('ms')}ms)"
     if t == "log_error":
-        return f"app logged an error [{e.get('tag')}]: {e.get('message') or ''} {e.get('exception') or ''}".strip()
+        return f"app logged an error [{e.get('tag')}]: {clean(e.get('message') or '')} {clean(e.get('exception') or '')}".strip()
     if t == "crash":
-        return f"APP CRASHED: {e.get('exception')}: {e.get('message')}"
+        return f"APP CRASHED: {clean(e.get('exception'))}: {clean(e.get('message'))}"
     if t == "intent":
         return f"opened {e.get('component') or e.get('action')} {e.get('data') or ''}".strip()
     if t == "web_page":
-        return f'page loaded: "{e.get("title") or ""}" {str(e.get("url") or "")[:90]}'.strip()
+        return f'page loaded: "{clean(e.get("title") or "")}" {str(e.get("url") or "")[:90]}'.strip()
     if t == "web_error":
         return f"page failed to load {str(e.get('url') or '')[:90]}: {e.get('error')} ({e.get('code')})"
     if t == "js_dialog":
-        return f'page {e.get("kind")}: "{e.get("text")}"'
+        return f'page {e.get("kind")}: "{clean(e.get("text"))}"'
     if t == "notification":
         who = e.get("label") or e.get("app")
-        words = " - ".join(str(x) for x in (e.get("title"), e.get("text")) if x)
+        words = " - ".join(clean(x) for x in (e.get("title"), e.get("text")) if x)
         return f"notification from {who}: {words}".rstrip(": ")
     if t == "notification_removed":
-        return f"notification from {e.get('app')} dismissed: {e.get('title') or ''}".rstrip(": ")
+        return f"notification from {e.get('app')} dismissed: {clean(e.get('title') or '')}".rstrip(": ")
     if t == "ops":
         return f"operator: {e.get('text')}"
     if t == "refused":
@@ -982,7 +994,7 @@ def options(screen, inputs):
                 # part): a select of 250 countries is not listed whole. Filled in when the call is resolved.
                 menu[f"pick_{n}"] = (f"Choose an option by its name in [{n}] {el.summary(choices=False)}",
                                      {"cmd": "select", "n": n, "text": None})
-        elif (str(el.h).startswith("cdp:") and "listbox" in str(el.node.get("state") or "") and not dead
+        elif (devtools_handle(el.h) and "listbox" in str(el.node.get("state") or "") and not dead
               and not el.editable):
             # A custom list (a button or combobox that opens a listbox): chosen by name, by taps (chrome.py choose).
             menu[f"pick_{n}"] = (f"Choose an option by its name in [{n}] {el.summary(choices=False)}",
@@ -1013,7 +1025,7 @@ def options(screen, inputs):
             if flag in el.flags:
                 menu[f"scroll_{direction}_{n}"] = (f"Scroll {direction} in [{n}] {s}", {"cmd": "scroll", "n": n, "dir": direction})
         # A Chrome page's scroll area (or the page) jumps to its ends too (web.js scrollBy).
-        web_scroller = str(el.h).startswith("cdp:")
+        web_scroller = devtools_handle(el.h)
         if (el.native_list or web_scroller) and "can_scroll_up" in el.flags:
             menu[f"scroll_top_{n}"] = (f"Jump to the first row of [{n}] {s}", {"cmd": "scroll_to", "n": n, "pos": "top"})
         if (el.native_list or web_scroller) and "can_scroll_down" in el.flags:

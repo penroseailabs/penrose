@@ -33,7 +33,6 @@ while a task uses the phone, and a sleeping phone is not woken for it.
 """
 
 import asyncio
-import contextlib
 import logging
 import re
 import sqlite3
@@ -377,8 +376,10 @@ class Intake:
         while True:
             if time.monotonic() - self.pruned > 3600:
                 self.pruned = time.monotonic()
-                with contextlib.suppress(Exception):
+                try:
                     prune(self.store)
+                except Exception:  # the log only grows meanwhile: said, not hidden
+                    log.exception("could not prune the notification log")
             asked = time.monotonic()
             try:
                 heard = await self.read(slot, wait=HOLD_SECONDS)

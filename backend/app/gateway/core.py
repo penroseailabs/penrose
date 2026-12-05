@@ -138,13 +138,17 @@ def check_owner(slot, owner):
 def scrub(value, secrets):
     """A bridge answer with every privately typed value replaced, at any depth: `secrets` is a Redactions (each value
     as typed and as the app may have regrouped it) or plain values."""
+    found = list(secrets.patterns() if isinstance(secrets, Redactions) else ((s, None) for s in secrets))
+    return _scrub(value, found) if found else value
+
+
+def _scrub(value, found):
     if isinstance(value, str):
-        found = secrets.patterns() if isinstance(secrets, Redactions) else ((s, None) for s in secrets)
-        for secret, pattern in list(found):
+        for secret, pattern in found:
             value = pattern.sub(PRIVATE_MARK, value) if pattern is not None else value.replace(secret, PRIVATE_MARK)
         return value
     if isinstance(value, list):
-        return [scrub(v, secrets) for v in value]
+        return [_scrub(v, found) for v in value]
     if isinstance(value, dict):
-        return {k: scrub(v, secrets) for k, v in value.items()}
+        return {k: _scrub(v, found) for k, v in value.items()}
     return value

@@ -3,6 +3,7 @@ set_setting... in app/bridge/tools.py). Each is a turn of its own: the phone may
 agent looks again before acting on the screen."""
 
 import re
+import shlex
 from typing import Literal
 
 from pydantic import Field
@@ -18,7 +19,7 @@ INPUT_COMMAND = re.compile(
 # permissions through grant, where the runtime can undo and journal them.
 MOVES_PHONE = re.compile(
     r"^\s*adb\s+(-s\s+\S+\s+)?emu\b|\bgeo\s+fix\b|\bsettings\s+(put|delete)\b|\bcmd\s+location\b|\bappops\b|"
-    r"\bsetprop\b|\bsvc\s+(wifi|data|bluetooth|power|nfc)\b|\bwm\s+(size|density)\s+(\d|reset)|\breboot\b|(^|[\s;&|\x22\x27])su(\s|$)|"
+    r"\bsetprop\b|\bsvc\s+(wifi|data|bluetooth|power|nfc)\b|\bwm\s+(size|density)\s+(\d|reset)|\breboot\b|(^|[\s;&|\x22\x27/])su(\s|$)|"
     r"\bpm\s+(uninstall|clear|disable|disable-user|enable|grant|revoke|set-|reset-permissions)|\bdevice_config\b|\bime\s+set\b",
     re.I,
 )
@@ -27,6 +28,15 @@ MOVES_PHONE = re.compile(
 FILE_TRANSFER = re.compile(r"(^|[\s;&|])adb\s+(-s\s+\S+\s+)?(push|pull)\b", re.I)
 # A tunnel between the computer and the phone (adb forward to Chrome's DevTools, 2026-11-14) goes round every guard.
 TUNNEL = re.compile(r"(^|[\s;&|])adb\s+(-s\s+\S+\s+)?(forward|reverse)\b", re.I)
+# The same rules by adb's subcommand (adb_subcommand): the patterns above read the text as written.
+TUNNEL_COMMANDS = frozenset(("forward", "reverse"))
+FILE_COMMANDS = frozenset(("push", "pull", "sync"))
+# These change the phone or the adb server, or (install, sideload) read a file from the computer.
+PHONE_COMMANDS = frozenset((
+    "emu install install-multiple install-multi-package uninstall sideload reboot root unroot remount "
+    "kill-server start-server reconnect tcpip usb connect disconnect pair disable-verity enable-verity"
+).split())
+ADB_OPTIONS_WITH_VALUE = frozenset(("-s", "-t", "-H", "-P", "-L"))
 LOCATION_READ = re.compile(r"\bdumpsys\s+location\b|\bcmd\s+location\b", re.I)
 # Fetching a page from the shell is a way round a site that blocks the browser: not done.
 SHELL_FETCH = re.compile(r"\b(curl|wget|nc|netcat|toybox\s+wget)\b", re.I)
@@ -55,6 +65,21 @@ def clipped(output, limit=OUTPUT_LIMIT):
             "the same part again. Read the rest in parts (sed -n '40,80p' <file>, grep -n, tail).]")
 
 
+def adb_subcommand(command):
+    """The subcommand an adb command runs ("shell", "pull"), as adb itself reads it: quotes removed, adb's own
+    options skipped. "" when there is none."""
+    try:
+        words = shlex.split(command)
+    except ValueError:  # an unclosed quote
+        words = command.split()
+    if not words or words[0].lower() not in ("adb", "adb.exe"):
+        return ""
+    at = 1
+    while at < len(words) and words[at].startswith("-"):
+        at += 2 if words[at] in ADB_OPTIONS_WITH_VALUE else 1
+    return words[at].lower() if at < len(words) else ""
+
+
 def finance_package(package):
     parts = package.lower().split(".")
     return any(p in FINANCE_PARTS or "bank" in p for p in parts)
@@ -80,12 +105,13 @@ class AdbCommand(TurnTool):
         if LOCATION_READ.search(self.command):
             return ("NOT RUN: the phone's position is in your brief (phone_location) and apps get it when they listen; "
                     "dumpsys shows nothing until one does. Work from the brief.")
-        if TUNNEL.search(self.command):
+        subcommand = adb_subcommand(self.command)
+        if TUNNEL.search(self.command) or subcommand in TUNNEL_COMMANDS:
             return "NOT RUN: adb forward and adb reverse are not available: work on the phone's screen."
-        if FILE_TRANSFER.search(self.command):
+        if FILE_TRANSFER.search(self.command) or subcommand in FILE_COMMANDS:
             return ("NOT RUN: adb push and adb pull are not available. Files the user uploaded are on the phone already, in "
                     "Download/penrose (phone_files in your brief lists them); to read or use one, open it on the phone.")
-        if MOVES_PHONE.search(self.command):
+        if MOVES_PHONE.search(self.command) or subcommand in PHONE_COMMANDS:
             return ("NOT RUN: the phone, its location, settings, permissions and apps are the user's. Its position is the "
                     "user's real one (phone_location in your brief): never move it. Settings go through set_setting, "
                     "permissions through grant; if the step cannot be done without more, report it.")

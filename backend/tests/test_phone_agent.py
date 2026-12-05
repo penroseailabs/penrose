@@ -759,11 +759,16 @@ async def test_an_unreadable_screen_is_shown_as_unavailable_not_an_error(store):
 
 # --- asking privately ---------------------------------------------------------------------------
 
-async def test_a_code_is_asked_for_privately_and_the_session_continues_where_it_was(store):
-    s = Session(store, lambda text: phone({"tool": "ask_for_password_or_code", "question": "The code?"}))
+# A code box: ask_for_password_or_code asks for its code in the conversation (focus is not needed to ask).
+CODE_BOX = snapshot(field(5, hint="Code", flags=("edit", "click", "focused"), id="code"))
+
+
+async def test_a_code_is_asked_for_and_the_session_continues_where_it_was(store):
+    s = Session(store, lambda text: phone({"tool": "ask_for_password_or_code", "kind": "code", "question": "The code?"}),
+                phone=FakePhone(CODE_BOX))
     with pytest.raises(NeedUser) as asked:
         await s.run()
-    assert asked.value.sensitive and asked.value.question == "The code?"
+    assert asked.value.kind == "code" and not asked.value.sensitive and asked.value.question == "The code?"
     assert s.mem["open"] is True
 
     def resumed(text):
@@ -874,7 +879,8 @@ async def test_vision_can_be_switched_off(store, monkeypatch):
 # --- limits: turns, and checkpoints that find nothing new ----------------------------------------------
 
 async def test_the_clock_shows_no_budget_and_leaves_out_the_wait_for_the_users_code(store):
-    s = Session(store, lambda text: phone({"tool": "ask_for_password_or_code", "question": "The code?"}))
+    s = Session(store, lambda text: phone({"tool": "ask_for_password_or_code", "kind": "code", "question": "The code?"}),
+                phone=FakePhone(CODE_BOX))
     with pytest.raises(NeedUser):
         await s.run()
     assert section(s.calls[0]["context"], "Turn") == "1. Clock: T+00:00."
@@ -1198,3 +1204,28 @@ async def test_the_same_command_between_notes_is_still_a_loop(store):
     noted = phone(log("still watching"))
     end, s = await run(store, then_report(*[ls, noted] * 6))
     assert end.status == "failed" and "in a row and got the same answer 4 times" in end.summary
+
+
+async def test_the_turn_is_in_pieces_with_what_stays_the_same_first(store):
+    """The brief, then the page being read, each the end of a piece marked for the prompt cache, then what changed:
+    a turn later the first two are the same text, which the provider reads from its cache."""
+    screen = snapshot(web_page(5, "https://shop.example/s?q=tea"), element(1, "Continue"), pkg="com.android.chrome")
+    seen = []
+
+    def decide(text):
+        seen.append(text)
+        if turn_no(text) == 1:
+            return phone(click(2), {"tool": "read_page"})
+        return phone(click(2)) if turn_no(text) == 2 else phone(report())
+
+    phone_ = FakePhone(lambda done: screen)
+    phone_.pages = {5: {"ok": True, "title": "Results", "url": "https://shop.example/s?q=tea",
+                        "nodes": [{"dom": True, "text": "Mint candy $4"}]}}
+    end, _ = await run(store, decide, phone=phone_)
+    assert end.status == "completed"
+    first, second, third = seen[:3]
+    assert [p.cache for p in first.pieces] == [True, False] and "".join(first.pieces) == first
+    brief, page, rest = second.pieces
+    assert brief.cache and page.cache and not rest.cache and brief + page + rest == second
+    assert page.startswith("\n\n" + PAGE_TEXT) and "Last result:" in rest and rest.rstrip().endswith(section(second, "Interactions"))
+    assert third.pieces[:2] == [brief, page]
