@@ -1,6 +1,8 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   type AnimateOptions,
+  Block,
+  type BlockProps,
   type Components,
   defaultRehypePlugins,
   type LinkSafetyConfig,
@@ -8,9 +10,11 @@ import {
   type StreamdownProps,
 } from "streamdown";
 import "streamdown/styles.css";
+import { foldLevel, rehypeMarks, splitter } from "../lib/richMarks";
 import { useRichPlugins } from "../lib/richPlugins";
 import Diagram from "./Diagram";
 import { AloneContext, ChatLink, StreamingContext } from "./LinkCard";
+import { BlockIndex, CopyRef, Fold, Lightbox, PhoneChip, Pictures, type Shot, SourceChip, Table } from "./RichParts";
 
 /** A run's picture (its image URL), loaded with fetch rather than by the browser, so it also arrives over the
  *  companion's tunnel, which carries it as base64 JSON. Any other source is not loaded: a page the agent read must
@@ -56,10 +60,11 @@ export function usePicture(src?: string) {
   return { url, failed: !own || failed, size: w && h ? { w, h } : null };
 }
 
-/** A picture Relay kept from the phone while it worked, shown with its caption. A click shows it at full size. */
+/** A picture Relay kept from the phone while it worked, shown with its caption. A click shows it at full size, over
+ *  the window, with the reply's other pictures a step away (RichParts.tsx Lightbox). */
 function Picture({ src, alt }: { src?: string; alt?: string }) {
   const { url, failed, size } = usePicture(src);
-  const [big, setBig] = useState(false);
+  const pictures = useContext(Pictures);
   // While it loads, its place has the picture's own shape at the size it will show (at most 240 high, as .pic img),
   // so nothing jumps when it arrives: the box takes the width (against the paragraph), the placeholder the shape.
   const wide = size ? Math.min(size.w, Math.round((240 * size.w) / size.h)) : 0;
@@ -67,9 +72,9 @@ function Picture({ src, alt }: { src?: string; alt?: string }) {
   const holder = size ? { width: "100%", height: "auto", aspectRatio: `${size.w} / ${size.h}` } : undefined;
   if (failed) return alt ? <span className="pic-missing">{alt}</span> : null;
   return (
-    <span className={"pic" + (url ? "" : " loading") + (big ? " big" : "")} style={box}>
+    <span className={"pic" + (url ? "" : " loading")} style={box}>
       {url ? (
-        <img src={url} alt={alt || ""} onClick={() => setBig((b) => !b)} />
+        <img src={url} alt={alt || ""} onClick={() => src && pictures?.open(src)} />
       ) : (
         <span className="pic-wait" style={holder} aria-hidden="true" />
       )}
@@ -77,6 +82,19 @@ function Picture({ src, alt }: { src?: string; alt?: string }) {
     </span>
   );
 }
+
+// The reply's own pictures, in the order it shows them (the same test as usePicture: only this app's addresses).
+const SHOT = /!\[([^\]]*)\]\(\s*(\/api\/[^)\s]+)\s*\)/g;
+const shotsIn = (markdown: string): Shot[] => [...markdown.matchAll(SHOT)].map((m) => ({ alt: m[1], src: m[2] }));
+
+/** The picture being shown at full size: loaded here, drawn by the Lightbox. */
+function Shown({ shots, index, onMove, onClose }: { shots: Shot[]; index: number; onMove: (i: number) => void; onClose: () => void }) {
+  const { url, failed } = usePicture(shots[index]?.src);
+  return <Lightbox shots={shots} index={index} url={url} failed={failed} onMove={onMove} onClose={onClose} />;
+}
+
+const pictureCount = (node?: { children?: { type: string; tagName?: string }[] }) =>
+  (node?.children ?? []).filter((c) => c.type === "element" && c.tagName === "img").length;
 
 /** A code fence tagged mermaid, drawn as a diagram (components/Diagram.tsx). Inline code never has a language. */
 const isDiagram = (className: unknown) =>
@@ -108,8 +126,9 @@ const aloneLink = (node?: { children?: { type: string; value?: string; tagName?:
 // named here as the plain tag, and the few Relay draws differently get their own components. Made once: Streamdown
 // and each of its blocks re-render only when this object changes.
 const COMPONENTS: Components = {
+  // Three pictures or more in one paragraph are a strip to move along sideways, not rows that push the words down.
   p: ({ node, children, ...props }) => (
-    <p {...props}>
+    <p {...props} className={pictureCount(node) >= 3 ? "pic-strip" : undefined}>
       <AloneContext.Provider value={aloneLink(node)}>{children}</AloneContext.Provider>
     </p>
   ),
@@ -145,7 +164,16 @@ const COMPONENTS: Components = {
         {children}
       </code>
     ),
-  section: "section",
+  // What lib/richMarks.ts found in the reply's own words: a section that folds, a reference to copy.
+  section: ({ node: _node, children, ...props }) => {
+    const marks = props as { "data-fold"?: string; "data-summary"?: string };
+    return marks["data-fold"] !== undefined ? (
+      <Fold summary={marks["data-summary"]}>{children}</Fold>
+    ) : (
+      <section {...props}>{children}</section>
+    );
+  },
+  data: ({ node: _node, value, children }) => <CopyRef value={String(value ?? "")}>{children}</CopyRef>,
   sub: "sub",
   sup: "sup",
   thead: "thead",
@@ -153,23 +181,57 @@ const COMPONENTS: Components = {
   tr: "tr",
   th: "th",
   td: "td",
-  a: ({ node: _node, href, children, ...props }) => (
-    <ChatLink {...props} href={href} host={linkHost(href, children)}>
-      {children}
-    </ChatLink>
-  ),
+  a: ({ node: _node, href, children, ...props }) => {
+    const marks = props as { "data-phone"?: string; "data-intl"?: string; "data-source"?: string; "data-lead"?: string };
+    if (marks["data-phone"])
+      return (
+        <PhoneChip number={marks["data-phone"]} intl={marks["data-intl"]}>
+          {children}
+        </PhoneChip>
+      );
+    if (marks["data-source"] !== undefined && href)
+      return (
+        <SourceChip href={href} lead={marks["data-lead"]}>
+          {children}
+        </SourceChip>
+      );
+    return (
+      <ChatLink {...props} href={href} host={linkHost(href, children)}>
+        {children}
+      </ChatLink>
+    );
+  },
   img: ({ node: _node, src, alt }) => <Picture src={typeof src === "string" ? src : undefined} alt={alt} />,
-  table: ({ node: _node, ...props }) => (
-    <div className="table-wrap">
-      <table {...props} />
-    </div>
-  ),
+  table: ({ node: _node, children, ...props }) => {
+    const { "data-cols": cols, ...rest } = props as { "data-cols"?: number | string };
+    return (
+      <Table cols={Number(cols) || 0} {...rest}>
+        {children}
+      </Table>
+    );
+  },
   input: ({ node: _node, ...props }) => <input {...props} disabled />,
 };
 
 // Raw HTML in the text shows as text, never as markup: Relay's words can carry what a page on the phone said.
-// `rehypePlugins` replaces Streamdown's own list, so this is that list without rehype-raw.
-const REHYPE = [defaultRehypePlugins.sanitize, defaultRehypePlugins.harden];
+// `rehypePlugins` replaces Streamdown's own list, so this is that list without rehype-raw, then Relay's own marks
+// (lib/richMarks.ts), which run on what the sanitiser let through. One list per fold level, made once.
+type Rehype = NonNullable<StreamdownProps["rehypePlugins"]>;
+const rehypeLists = new Map<number, Rehype>();
+function rehypeFor(fold: number): Rehype {
+  let list = rehypeLists.get(fold);
+  if (!list)
+    rehypeLists.set(fold, (list = [defaultRehypePlugins.sanitize, defaultRehypePlugins.harden, [rehypeMarks, { fold }]]));
+  return list;
+}
+/** A block that knows which one it is, for the section that opens a reply (RichParts.tsx Fold). */
+function NumberedBlock(props: BlockProps) {
+  return (
+    <BlockIndex.Provider value={props.index}>
+      <Block {...props} />
+    </BlockIndex.Provider>
+  );
+}
 // Links already open outside the app (the system browser), so there is no confirmation step in between.
 const LINKS: LinkSafetyConfig = { enabled: false };
 // A link still being written shows as its text until its address is complete, never as a link to nowhere.
@@ -179,30 +241,55 @@ const ANIMATED: AnimateOptions = { animation: "fadeIn", duration: 160, sep: "wor
 
 /** Relay's words as rich text: GitHub-flavoured markdown (tables, task lists, strikethrough, bare links), math
  *  between `$$`, mermaid diagrams, and the pictures it kept from the phone. Raw HTML is not rendered; links open
- *  outside the app.
+ *  outside the app. What the words already hold is drawn as more than words (lib/richMarks.ts, RichParts.tsx): a
+ *  phone number and a reference as chips, sources as a row, a wide table as cards on a narrow screen.
  *
  *  While `streaming`, the text is the reply so far: it is split into blocks and only the block still being written
  *  is parsed again on each update, markdown cut off mid-way (an open `**`, a half-written link) is closed for
- *  display, new words fade in, and a caret follows the last word. A finished text is rendered exactly as written. */
+ *  display, new words fade in, and a caret follows the last word. A finished text is rendered exactly as written.
+ *
+ *  A long reply with sections is shown folded to its headings when it is come back to; one the user watched being
+ *  written stays open as it was, so nothing closes under their eyes. */
 function Rich({ children, streaming = false }: { children: string; streaming?: boolean }) {
   const plugins = useRichPlugins(children);
+  const watched = useRef(streaming).current;
+  const fold = useMemo(() => (watched ? 0 : foldLevel(children)), [watched, children]);
+  const shots = useMemo(() => shotsIn(children), [children]);
+  const [shown, setShown] = useState<number | null>(null);
+  const latest = useRef(shots);
+  latest.current = shots;
+  const pictures = useMemo(
+    () => ({
+      open: (src: string) => {
+        const at = latest.current.findIndex((shot) => shot.src === src);
+        if (at >= 0) setShown(at);
+      },
+    }),
+    [],
+  );
+  const close = useCallback(() => setShown(null), []);
   return (
     <StreamingContext.Provider value={streaming}>
-    <Streamdown
-      className={streaming ? "md streaming" : "md"}
-      mode="streaming"
-      isAnimating={streaming}
-      parseIncompleteMarkdown={streaming}
-      remend={REMEND}
-      animated={ANIMATED}
-      components={COMPONENTS}
-      rehypePlugins={REHYPE}
-      plugins={plugins}
-      linkSafety={LINKS}
-      controls={false}
-    >
-      {children}
-    </Streamdown>
+      <Pictures.Provider value={pictures}>
+        <Streamdown
+          className={streaming ? "md streaming" : "md"}
+          mode="streaming"
+          isAnimating={streaming}
+          parseIncompleteMarkdown={streaming}
+          remend={REMEND}
+          animated={ANIMATED}
+          components={COMPONENTS}
+          rehypePlugins={rehypeFor(fold)}
+          parseMarkdownIntoBlocksFn={splitter(fold)}
+          BlockComponent={NumberedBlock}
+          plugins={plugins}
+          linkSafety={LINKS}
+          controls={false}
+        >
+          {children}
+        </Streamdown>
+      </Pictures.Provider>
+      {shown !== null && shown < shots.length && <Shown shots={shots} index={shown} onMove={setShown} onClose={close} />}
     </StreamingContext.Provider>
   );
 }

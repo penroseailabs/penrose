@@ -4,7 +4,24 @@ import { createPortal } from "react-dom";
 
 /** What a page says about itself (backend/app/linkpreview.py): the computer reads it, because a window cannot read
  *  other sites. The picture arrives as a small data: URL, so nothing here ever makes this window fetch from a site. */
-type Preview = { url: string; host: string; site: string | null; title: string | null; description: string | null; image: string | null };
+export type Preview = { url: string; host: string; site: string | null; title: string | null; description: string | null; image: string | null };
+
+/** A site's icon, by its host, from one icon service: the only place outside penrose this window loads a picture
+ *  from (img-src in desktop/src/main.js). It learns the host and nothing else; the browser caches the icon. */
+export const siteIconUrl = (host: string) => `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`;
+
+/** The site's icon, or its first letter when the service has none. */
+export function SiteMark({ host, className, iconClass }: { host: string; className: string; iconClass?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!host) return null;
+  return failed ? (
+    <span className={className} aria-hidden="true">
+      {host[0].toUpperCase()}
+    </span>
+  ) : (
+    <img className={iconClass ?? className} src={siteIconUrl(host)} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+  );
+}
 
 // One read per address for as long as the window lives; a link with nothing to show is remembered too.
 const previews = new Map<string, Promise<Preview | null>>();
@@ -65,15 +82,17 @@ function Card({ href, label, preview, ...rest }: { href: string; label?: string;
   const title = label || preview.title;
   const sub = label && preview.title && preview.title !== label ? preview.title : preview.description;
   const site = preview.site || preview.host;
+  // Only the picture the backend made itself (a data: URL): never an address to fetch from somewhere else.
+  const image = preview.image?.startsWith("data:image/") ? preview.image : "";
   return (
-    <a {...rest} className={preview.image ? "lcard" : "lcard plain"} href={href} target="_blank" rel="noopener noreferrer">
-      {preview.image ? (
+    <a {...rest} className={image ? "lcard" : "lcard plain"} href={href} target="_blank" rel="noopener noreferrer">
+      {image ? (
         <span className="lcard-img">
-          <img src={preview.image} alt="" />
+          <img src={image} alt="" />
         </span>
       ) : (
-        <span className="lcard-mono" aria-hidden="true">
-          {(preview.host[0] || "·").toUpperCase()}
+        <span className="lcard-mono icon" aria-hidden="true">
+          <SiteMark host={preview.host} className="lcard-letter" iconClass="lcard-icon" />
         </span>
       )}
       <span className="lcard-body">
@@ -89,8 +108,21 @@ function Card({ href, label, preview, ...rest }: { href: string; label?: string;
 }
 
 /** A link inside a sentence: the chip with a small caret fused to its end, one pill that wraps as one. The card
- *  opens from the caret on a tap, or from a hover over the pill with a mouse. Nothing is looked up until it opens. */
-function Chip({ href, label, hidden, children }: { href: string; label?: string; hidden: boolean; children: ReactNode }) {
+ *  opens from the caret on a tap, or from a hover over the pill with a mouse. Nothing is looked up until it opens.
+ *  A source chip (RichParts.tsx) is the same pill under its own class. */
+export function PeekChip({
+  href,
+  label,
+  hidden,
+  className = "lchip",
+  children,
+}: {
+  href: string;
+  label?: string;
+  hidden: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
   const pill = useRef<HTMLSpanElement>(null);
@@ -140,7 +172,7 @@ function Chip({ href, label, hidden, children }: { href: string; label?: string;
     <>
       <span
         ref={pill}
-        className="lchip"
+        className={className}
         onPointerEnter={(e) => !hidden && mouse(e) && later(true, 400)}
         onPointerLeave={(e) => mouse(e) && later(false, 200)}
       >
@@ -206,9 +238,9 @@ export function ChatLink({
   if (card) return <span ref={watch}>{chip}</span>;
   // The caret takes its room while the reply is still being written, so nothing moves when it finishes.
   return plain && web(href) ? (
-    <Chip href={href!} label={label} hidden={streaming}>
+    <PeekChip href={href!} label={label} hidden={streaming}>
       {chip}
-    </Chip>
+    </PeekChip>
   ) : (
     chip
   );
