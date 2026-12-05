@@ -1177,7 +1177,9 @@ function applyContentPolicy() {
     // blob: is the microphone's audio processor (frontend/src/voice/speech.ts capture), built in the page
     `script-src 'self' blob:${devServer ? " 'unsafe-inline'" : ""}`, // the dev server's hot-reload preamble is inline
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    // Sites' icons beside a reply's sources and links (frontend/src/components/LinkCard.tsx SiteMark): one icon
+    // service, which learns a host name and nothing else; any other picture from outside stays blocked.
+    "img-src 'self' data: blob: https://icons.duckduckgo.com",
     "font-src 'self' data:",
     `connect-src 'self' ${voiceOrigin()}${devServer ? ` ${devServer.replace(/^http/, "ws")}` : ""}`,
     "object-src 'none'",

@@ -221,10 +221,33 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 .relay p:has(> .pic) { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-start; }
 .relay .pic { display: inline-flex; flex-direction: column; gap: 4px; max-width: 100%; }
 .relay .pic img { display: block; align-self: flex-start; max-width: 100%; max-height: 240px; width: auto; height: auto; object-fit: contain; border-radius: 12px; background: var(--well); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 1px color-mix(in oklab, var(--ink-3) 18%, transparent); cursor: zoom-in; }
-.relay .pic.big { width: 100%; }
-.relay .pic.big img { max-height: none; cursor: zoom-out; }
 .relay .pic-cap { font-size: var(--fs-2); line-height: 1.4; color: var(--ink-3); max-width: 280px; }
-.relay .pic.big .pic-cap { max-width: none; }
+/* Three pictures or more: one strip to move along sideways, its far edge fading where there is more. */
+.relay p.pic-strip {
+  flex-wrap: nowrap; overflow-x: auto; padding: 2px 2px 8px; scroll-snap-type: x proximity; overscroll-behavior-x: contain;
+  scrollbar-width: thin; mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.relay p.pic-strip .pic { flex: none; scroll-snap-align: start; }
+.relay p.pic-strip .pic:last-child { margin-right: 28px; }
+.relay p.pic-strip .pic-cap { max-width: 150px; }
+/* A picture at full size over the window (components/RichParts.tsx Lightbox), with the reply's others a step away. */
+.lightbox {
+  position: fixed; inset: 0; z-index: calc(var(--z-sheet) + 5); display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; padding: 52px 16px 20px; background: rgba(12, 12, 15, 0.88); animation: fade 0.18s var(--ease) both; touch-action: pan-y; user-select: none;
+}
+.lightbox img { max-width: min(100%, 1100px); max-height: calc(100% - 44px); min-height: 0; object-fit: contain; border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); animation: lcard-in 0.22s ease-out both; }
+.lightbox-wait { width: 220px; height: 220px; border-radius: 12px; background: rgba(255, 255, 255, 0.07); animation: breathe 1.2s ease-in-out infinite; }
+.lightbox-wait.failed { display: grid; place-items: center; padding: 16px; text-align: center; font-size: var(--fs-2); color: rgba(255, 255, 255, 0.6); animation: none; }
+.lightbox-cap { margin: 0; max-width: 640px; text-align: center; font-size: var(--fs-3); line-height: 1.45; color: rgba(255, 255, 255, 0.82); }
+.lightbox-bar { position: absolute; top: 10px; right: 12px; left: 12px; display: flex; align-items: center; justify-content: flex-end; gap: 12px; pointer-events: none; }
+.lightbox-bar > * { pointer-events: auto; }
+.lightbox-count { margin-right: auto; padding-left: 4px; font-size: var(--fs-2); font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, 0.7); }
+.lightbox-btn { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: rgba(255, 255, 255, 0.9); background: rgba(255, 255, 255, 0.1); transition: background 0.15s; }
+.lightbox-btn:hover { background: rgba(255, 255, 255, 0.2); }
+.lightbox-btn.prev, .lightbox-btn.next { position: absolute; top: 50%; transform: translateY(-50%); }
+.lightbox-btn.prev { left: 12px; }
+.lightbox-btn.next { right: 12px; }
+@media (hover: none) { .lightbox-btn.prev, .lightbox-btn.next { display: none; } } /* a finger swipes */
 .relay .pic-wait { width: 180px; height: 135px; border-radius: 12px; background: var(--well); animation: breathe 1.2s ease-in-out infinite; }
 .relay .pic-missing { font-size: var(--fs-2); color: var(--ink-3); font-style: italic; }
 .relay code { font: var(--fs-2) var(--mono); padding: 1px 5px; border-radius: 5px; background: var(--well); overflow-wrap: anywhere; }
@@ -241,6 +264,80 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 .relay th, .relay td { padding: 4px 14px 4px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--fill-2); overflow-wrap: normal; }
 .relay th { font-weight: 600; color: var(--ink-2); white-space: nowrap; }
 .relay tr:last-child td { border-bottom: 0; }
+/* A table with too little room for its columns (components/RichParts.tsx Table): each row a card, its first cell the
+   title, the others beside their column's heading. */
+.relay .table-wrap.cards { overflow-x: visible; }
+.relay .cards table, .relay .cards tbody, .relay .cards tr, .relay .cards td { display: block; }
+.relay .cards thead { display: none; }
+.relay .cards tr { margin: 0 0 8px; padding: 9px 12px 10px; border-radius: 12px; background: var(--clay); box-shadow: var(--e1); }
+.relay .cards tr:last-child { margin-bottom: 0; }
+.relay .cards td { display: flex; gap: 10px; padding: 2px 0; border: 0; overflow-wrap: anywhere; }
+.relay .cards td::before { content: attr(data-label); flex: 0 0 32%; max-width: 120px; font-size: var(--fs-2); line-height: 1.6; color: var(--ink-3); overflow-wrap: anywhere; }
+.relay .cards td:first-child { display: block; margin-bottom: 3px; font-weight: 600; }
+.relay .cards td:first-child::before { content: none; }
+.relay .cards td:empty { display: none; }
+/* What a reply's own words hold, drawn as more than words (lib/richMarks.ts, components/RichParts.tsx). */
+/* A phone number: a chip that opens Call, WhatsApp and Copy. A reference (an order number, a PNR): a tap copies it. */
+.relay .phone-chip, .relay .ref-chip {
+  display: inline; padding: 1px 7px; margin: 0 1px; border-radius: 7px; font: inherit; letter-spacing: inherit; color: var(--accent-ink); text-align: inherit;
+  background: var(--accent-soft); box-decoration-break: clone; -webkit-box-decoration-break: clone; transition: background 0.15s, box-shadow 0.15s;
+}
+.relay .phone-chip { font-weight: 500; font-variant-numeric: tabular-nums; }
+.relay .phone-chip > svg { margin-right: 4px; vertical-align: -1px; opacity: 0.7; }
+.relay .ref-chip { padding: 1px 5px; color: inherit; background: none; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 16%, transparent); }
+.relay .ref-chip > svg { margin-left: 5px; vertical-align: -1px; opacity: 0.55; transition: opacity 0.15s; }
+.relay .phone-chip:hover, .relay .phone-chip[aria-expanded="true"], .relay .ref-chip:hover {
+  background: color-mix(in oklab, var(--accent) 18%, var(--elevated)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 28%, transparent);
+}
+.relay .ref-chip:hover > svg { opacity: 1; }
+.relay .ref-chip.done { color: var(--green-ink); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--green) 45%, transparent); }
+.relay .ref-chip.done > svg { opacity: 1; }
+.chip-menu {
+  position: fixed; z-index: var(--z-menu); display: flex; flex-direction: column; width: 208px; padding: 5px; border-radius: 12px;
+  background: var(--clay); box-shadow: var(--e3); animation: ctx-pop 0.18s var(--spring) both; transform-origin: top left;
+}
+.chip-menu > a, .chip-menu > button {
+  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 8px; font-size: var(--fs-3); font-weight: 400;
+  color: var(--ink); text-align: left; text-decoration: none;
+}
+.chip-menu > a:hover, .chip-menu > button:hover { background: var(--fill); text-decoration: none; }
+.chip-menu svg { flex: none; color: var(--ink-2); }
+/* Sources: the line that names them and its list, as one row of small chips. */
+.relay .sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 8px; }
+.relay .sources-label { margin-right: 2px; font-size: var(--fs-2); color: var(--ink-3); }
+.relay .src-chip {
+  display: inline-flex; align-items: center; max-width: min(100%, 300px); margin: 0; padding: 3px 3px 3px 4px; border-radius: 999px;
+  font-size: var(--fs-2); line-height: 1.5; color: var(--ink-2); background: var(--fill); transition: background 0.15s, color 0.15s;
+}
+.relay .src-chip:hover { color: var(--ink); background: var(--fill-2); box-shadow: none; }
+.relay .src-chip.plain { padding: 3px 10px; }
+.relay .src-chip > a, .relay .src-chip > a:hover {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 0; border-radius: 0;
+  font-weight: 400; color: inherit; background: none; box-shadow: none;
+}
+.relay .src-chip:not(:has(.lpeek)) > a { padding-right: 7px; }
+.relay .src-chip .lpeek { flex: none; margin-left: 4px; border-radius: 0 999px 999px 0; color: var(--ink-3); border-left-color: var(--fill-2); }
+.relay .src-mono { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 10px; font-weight: 600; color: var(--accent-ink); background: var(--elevated); }
+.relay .src-icon { flex: none; width: 18px; height: 18px; padding: 2px; margin: 0; border-radius: 50% !important; background: var(--elevated); object-fit: contain; }
+.relay .src-lead { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.relay .src-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.lcard-mono.icon { background: var(--elevated); }
+.lcard-icon { width: 22px; height: 22px; border-radius: 4px !important; object-fit: contain; }
+/* A long reply come back to: each section folded to its heading and a line of what it says. */
+.relay .fold { margin: 0; border-top: 1px solid var(--fill-2); }
+.relay .fold:last-child, .relay .fold:has(+ :not(.fold)) { border-bottom: 1px solid var(--fill-2); margin-bottom: 10px; }
+.relay .fold-head { margin: 0; font-size: var(--fs-4); }
+.relay .fold-head > button {
+  display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: center; width: 100%; padding: 9px 4px 9px 0;
+  font-weight: inherit; text-align: left; border-radius: 8px; transition: color 0.15s;
+}
+.relay .fold-mark { color: var(--ink-3); transition: transform 0.22s var(--spring); }
+.relay .fold.open > .fold-head .fold-mark { transform: rotate(90deg); }
+.relay .fold-sum { grid-column: 2; margin-top: 1px; font-size: var(--fs-2); font-weight: 400; line-height: 1.45; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.relay .fold-head > button:hover .fold-mark { color: var(--ink); }
+.relay .fold > div { padding: 0 0 10px 22px; animation: lcard-in 0.22s ease-out both; }
+.relay .fold > div > .fold-body > :first-child { margin-top: 0; }
+.relay .fold > div > .fold-body > :last-child { margin-bottom: 0; }
 .relay li:has(> input[type="checkbox"]) { list-style: none; margin-left: -18px; }
 .relay input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -1px; accent-color: var(--accent); }
 /* While a reply is being written, a caret follows its last word (or stands alone before the first). */
