@@ -9,7 +9,7 @@ from app.plan import unreported
 from app.runtime.orchestrator import previous_attempt
 from fakes import checkpoint, click, log, phone, report
 from phone import FakePhone, element, field, label, screen_of, snapshot
-from test_phone_agent import LOG, Session, section
+from test_phone_agent import BACK_TO, LOG, Session, section, titled
 
 
 def text_node(h, text, b):
@@ -140,9 +140,10 @@ async def test_a_checkpoint_replaces_notes_progress_and_older_actions(store, mon
     assert "Price 3 is $63" in section(asked, LOG)
     after = seen[3]
     assert "Price 2 is $62" in after and "Tried, did not work:\n- [4] opens an unrelated item" in after
-    assert section(after, "Your log since the checkpoint, oldest first (time @ where you were | what you wrote)") == "(nothing yet)" and section(after, "Your progress") == "[done] Read prices\n[now] Report"
+    # The log starts again at the checkpoint, with where the agent is.
+    assert section(after, SINCE) == "@ com.example MainActivity" and section(after, "Your progress") == "[done] Read prices\n[now] Report"
     assert "3 earlier, summed up in your checkpoint and your log" in after and "(none)" in after
-    assert s.mem["checkpoint"]["found"][0] == "Price 1 is $61" and s.mem["log"] == []
+    assert s.mem["checkpoint"]["found"][0] == "Price 1 is $61" and s.mem["log"] == ["@ com.example MainActivity"]
 
 
 async def test_repeating_itself_brings_a_checkpoint_that_keeps_the_warning(store, monkeypatch):
@@ -189,12 +190,36 @@ async def test_a_checkpoint_that_drops_what_was_found_is_not_taken(store, monkey
     assert s.mem["checkpoint"] is None and "Cart total $62" in section(seen[2], LOG)
 
 
+async def test_a_checkpoint_takes_the_log_and_keeps_the_count_of_the_screens_come_back_to(store, monkeypatch):
+    """The log starts again at a checkpoint; how many times the agent has been on each screen does not, or a
+    session going round the same screens would look new after every checkpoint."""
+    monkeypatch.setattr(settings, "phone_checkpoint_turns", 2)
+    orders, order = titled("Your orders", "Order 1041"), titled("Order 1041", "Reorder")
+    seen = []
+
+    def decide(text):
+        seen.append(text)
+        if len(seen) == 1:
+            return phone(click(1))
+        return phone({"tool": "press_key", "key": "back"}) if len(seen) == 2 else phone(report())
+
+    s = Session(store, decide, phone=FakePhone(orders, order, orders),
+                summarize=lambda text: phone(checkpoint(found=["Order 1041 is the latest order"])))
+    await s.run()
+    assert s.mem["checkpoint"]["found"] == ["Order 1041 is the latest order"]
+    assert section(seen[2], SINCE) == '@ com.example "Your orders" ×2'
+    assert section(seen[2], BACK_TO) == '- com.example "Your orders": 2 | (nothing written)'
+
+
 def test_the_next_attempt_and_an_unreported_step_keep_the_checkpoint():
     kept = {"turn": 10, "at": "T+02:00", "found": ["Sat 24: 7:15 PM"], "tried": ["swiping the strip"], "where": "list"}
     step = {"goal": "Read showtimes", "report": {"status": "unfinished", "summary": "ended"},
             "sessions": {SUBAGENT.prompt: {"checkpoint": kept, "notes": [], "trail": []}}}
     assert previous_attempt(step)["checkpoint"] == kept
     assert unreported(step)["checkpoint"] == kept
+
+
+SINCE = "Your log since the checkpoint" + LOG[len("Your log"):]
 
 
 def look_alike_rows(title):

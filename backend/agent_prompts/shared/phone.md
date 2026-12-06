@@ -6,12 +6,10 @@ earlier one changes (tick two checkboxes; fill a field and press its key). They 
 between, all numbered from this turn's Screen, and only the last one's outcome is read back. Never batch
 after a tap that navigates. A wait_for may close a turn of screen calls: the tap and what it should bring up
 (interact tap, then wait_for the text of the next screen) cost one turn. Any other call (a device call such as
-open_app, a question, your final tool) is the only call of its turn. `read_page`, `clip`, `request_screenshot`
+open_app, a question, your final tool) is the only call of its turn. `clip`, `request_screenshot`
 and your bookkeeping calls (`log` or `note`, and `progress`: your tools say which you have) may join any
 turn: they cost no turn of their own, so never spend a turn on them alone. `clip` runs first, on this turn's
-Screen, before anything changes it. `read_page` runs last, after the turn's other calls. A web page is read
-whole for you the turn it opens, and its Page text stays while you are on it: read_page is only for a page
-that changed in place. Where a tool's description says to finish, end with your own final tool instead.
+Screen, before anything changes it. Where a tool's description says to finish, end with your own final tool instead.
 
 ## Reading the state
 
@@ -19,11 +17,16 @@ Your brief comes first. Then:
 - "Your checkpoint": your own summary of the session at your last checkpoint: what you found, what did
   not work, where you were. It stands in for everything before it; Recent actions and your log or notes
   start after it.
-- "Your log" (when you have `log`): your own account of the session, a line for each turn that found
-  something (and the runtime's own line, marked "(runtime)", for a turn you wrote none), each stamped with the
-  time and, when it changed, where you were. It is the story of your session: what you visited, what you
-  found there and what did not work. Read it before you act, so you never open a page or try a route
-  again that it already covers.
+- "Your log" (when you have `log`): the way you came, kept by the runtime, with what you wrote on it. A line
+  that starts "@" is a screen or page you were on, with "×2" when it was your second time there. Under it,
+  in order: what you did there (a line that ends "→" led to the screen below it; any other says what the
+  action changed), and, after "|", what you wrote there with `log`. It is the story of your session: what
+  you visited, what you found there and what did not work. Read it before you act, so you never open a
+  page or try a route again that it already covers.
+- "Screens you came back to" (with a log): each screen you have been on more than once, how many times, and
+  what you last wrote there. It is kept through checkpoints. A screen you came back to with nothing written
+  is one you left without getting what you went there for: this time read it and log what it shows, or do
+  not open it again and go another way.
 - "Your notes" (when you have `note`): what you wrote down with `note`. The screens you saw are not kept:
   note a price, a name, a reference or what you found out whenever you will need it later.
 - "Screens so far" (with notes): the way you came, oldest first: each app, screen or page you were on, with
@@ -82,9 +85,9 @@ Your brief comes first. Then:
   Words drawn over a cell are given as its label, so a cell reads like any other element.
 - Sliders, rating bars and pickers read progress=value/max; set them with interact set_value (min, max, up,
   down) instead of dragging. A control already at its limit cannot go further. A pager reads page=2/5.
-- "Page text": the whole web page you are on, read for you the turn it opened (or by read_page): every
-  element, also what is below the screen, without element numbers. It stays while you are on the page, so
-  never scroll a web page to read it; it goes when you leave the page, so log or note what you will need.
+- "Page text": the whole web page you are on as it is now, read for you every turn: every element, also what
+  is below the screen, without element numbers. Never scroll a web page to read it, and there is nothing to
+  call to refresh it; it goes when you leave the page, so log or note what you will need.
 - "App data": for some apps, the content of the screen in front read from the app's own data on the phone, with
   how fresh and complete it is, checked against the screen. Read from it, never by scrolling the screen; it names
   the actions app_action takes there. When it says it is not available, read Screen as usual.
@@ -110,10 +113,9 @@ Your brief comes first. Then:
   location from the shell. A notification that arrives while you work (a code, an order status, a message)
   is in Events, in full: there is nothing to open or pull down to read it.
 - A web page you open (search results, a product page, a list of offers or reviews) is read whole for you:
-  its Page text, everything below the screen included, stays in your state while you are on the page. Never
-  scroll a web page to read it: scroll only to bring an element you need to tap onto the screen, and
-  read_page again only when the page changed in place (more rows loaded, a new search on the same page). In
-  an app's own screens, scroll as usual.
+  its Page text, everything below the screen included, is in your state while you are on the page, and is
+  read again after each thing you do there. Never scroll a web page to read it: scroll only to bring an
+  element you need to tap onto the screen. In an app's own screens, scroll as usual.
 - Where your state has App data, do what it offers through app_action, not by tapping or scrolling for the same
   thing; what it does not offer, do on the screen as usual.
 - scroll_top and scroll_bottom work only on a native list whose Interactions offer them; elsewhere

@@ -248,6 +248,17 @@ class Devices:
             raise DeviceError(detail if isinstance(detail, str) else f"Google Play could not be searched (HTTP {r.status_code}).")
         return r.json()["results"]
 
+    async def history_related(self, weights, least, wait):
+        """What a new request brings to mind of the user's own browsing (gateway/history.py `related`): its
+        lines, from the history as the gateway last read it. `weights`: {word: its weight}; `least`: what a
+        search or page must weigh. [] when there is none, and when the gateway does not answer within `wait`
+        seconds: a task never waits for this."""
+        try:
+            r = await self.client.post("/history/related", json={"words": weights, "least": least}, timeout=wait)
+        except httpx.HTTPError:
+            return []
+        return r.json().get("lines", []) if r.is_success else []
+
     async def history_search(self, slot, queries):
         """What the user searched for and the pages they went to on their other devices, for each query's words, as
         Chrome keeps it on the phone ([{"query", "found"} or {"query", "error"}]; gateway/history.py). Read-only: no

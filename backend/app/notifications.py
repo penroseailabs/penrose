@@ -5,7 +5,8 @@ The message, the email or the order itself is in the app. So nothing here stands
 
 - Every notification is kept in a log (`notifications`): the app, who or what it is from, when it came and the
   start of what it said. The orchestrator's look_up reads the log as leads (`search`): where to read, never the
-  whole story, and only since the day penrose began keeping them.
+  whole story, and only since the day penrose began keeping them. A new request is given the few it brings
+  to mind, the same way (`about`).
 - One a chat waits for is also passed to that chat (`deliver`). It joins the chat as a `notification` entry,
   which the agents read as someone else's words: a working task reads it at its next decision, a chat with no
   task working just keeps it. It is never a request; only the user's own messages are.
@@ -37,13 +38,14 @@ import logging
 import re
 import sqlite3
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from . import watches
 from .briefings import groups
 from .config import settings
 from .delivery import IN_HAND, NOTICE, WORKING, latest_run
-from .store import uid
+from .store import rarity, uid
 from .watches import words
 
 log = logging.getLogger(__name__)
@@ -329,16 +331,66 @@ def search(store, query, limit=6, exclude_chat=None):
     if not rows:
         return ""
     zone = store.zone() or timezone.utc
-    lines = []
-    for row in rows:
-        when = datetime.fromtimestamp(row["posted"], zone).strftime("%a %d %b %Y, %H:%M")
-        said = row["text"] if len(row["text"]) <= 160 else row["text"][:160] + "…"
-        app = f"{row['label']} ({row['source']})" if row["source"] else row["label"]
-        lines.append(" · ".join(part for part in (f"Notification {app}", row["title"], when, said) if part))
+    lines = [lead(row, zone, row["text"] if len(row["text"]) <= 160 else row["text"][:160] + "…") for row in rows]
     count = f"{total}, the newest {len(rows)} shown" if total > len(rows) else str(total)
     lines.append(f'Notifications "{query}" · {count} · kept since {datetime.fromtimestamp(since, zone).strftime("%d %b %Y")} '
                  "only; each is the start of a message that is in its app")
     return "\n".join(lines)
+
+
+def lead(row, zone, said):
+    """A kept notification as one line: its app (and the site, when it is a website's), who or what it is from,
+    when it came, and `said`, a part of what it said."""
+    when = datetime.fromtimestamp(row["posted"], zone).strftime("%a %d %b %Y, %H:%M")
+    app = f"{row['label']} ({row['source']})" if row["source"] else row["label"]
+    return " · ".join(part for part in (f"Notification {app}", row["title"], when, said) if part)
+
+
+# --- the log as a new request reads it ---------------------------------------------------------------------
+
+
+def about(store, weights, least, exclude_chat=None, limit=3):
+    """The kept notifications a new request brings to mind (runtime/related.py): lines like look_up's, best
+    first, each with the part of what it said that has the request's words. [] when none, or without the index.
+
+    `weights`: {a word of the request: how much it tells among the user's conversations, 0 to 1}. In a
+    notification the word weighs that, or less when many of the kept notifications have it (store.rarity), and a
+    notification is brought when its words weigh `least` together. Nothing has to have every word, as look_up's
+    search asks: a request is a sentence, not a query.
+
+    One line for an app and title (a sender, a group, a subject): a group's twenty messages are one lead. Left
+    out: what was passed to `exclude_chat`. Gmail's are not left out, as they are from look_up's lines: nothing
+    reads the mail itself for a new request."""
+    since = began(store)
+    if not weights or not since:
+        return []
+    try:
+        total = store.rows("SELECT COUNT(*) AS n FROM notifications")[0]["n"]
+        score = defaultdict(float)
+        for word, common in weights.items():
+            got = [r["rowid"] for r in store.rows("SELECT rowid FROM notifications_fts WHERE notifications_fts MATCH ?", (f'"{word}"',))]
+            for i in got:
+                score[i] += min(rarity(len(got), total), common)
+        best = sorted((i for i in score if score[i] >= least), key=lambda i: (-score[i], -i))[:10 * limit]
+        if not best:
+            return []
+        marks = ",".join("?" for _ in best)
+        rows = {r["id"]: r for r in store.rows(
+            f"SELECT * FROM notifications WHERE id IN ({marks}) AND (chat_id IS NULL OR chat_id!=?) AND posted>=?",
+            (*best, exclude_chat or "", since))}
+        said = {r["rowid"]: r["said"] for r in store.rows(
+            "SELECT rowid, snippet(notifications_fts, 3, '', '', '…', 32) AS said FROM notifications_fts "
+            f"WHERE notifications_fts MATCH ? AND rowid IN ({marks})", (" OR ".join(f'"{w}"' for w in weights), *best))}
+    except sqlite3.OperationalError:
+        return []
+    zone, lines, senders = store.zone() or timezone.utc, [], set()
+    for i in best:
+        if (row := rows.get(i)) and (row["package"], row["title"]) not in senders:
+            senders.add((row["package"], row["title"]))
+            lines.append(lead(row, zone, " ".join(said.get(i, row["text"][:160]).split())))
+            if len(lines) == limit:
+                break
+    return lines
 
 
 def prune(store):

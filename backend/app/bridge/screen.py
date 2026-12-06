@@ -153,7 +153,7 @@ def clip_middle(s, limit, tail=50):
 def label_of(words, node):
     """An element's label, at most 160 characters. An app's row keeps its end (clip_middle: the price comes last); a
     web control is cut at its end and says so, since its middle is often what tells two apart (a card's departure
-    time): read_page has the whole of it."""
+    time): Page text has the whole of it."""
     if node.get("dom") and len(words) > 160:
         return clip_words(words, 150).rstrip("…") + "… (cut)"
     return clip_middle(words, 160)
@@ -452,7 +452,7 @@ def loading(snapshot, new_screen=False, opened=()):
     (lists, pagers, scroll areas) with nothing in them yet, as a list that says it has rows and shows none, or, on
     a screen that has just opened (`new_screen`), no words at all. A spinner beside content (a picture still
     loading in a message, a sync mark in a header) is not one: many apps keep one running, and the agent reads the
-    rest. A web page is otherwise left to its own loading signal (runtime.phone.watch_web, read_page), but for what
+    rest. A web page is otherwise left to its own loading signal (runtime.phone.watch_web, Page text), but for what
     Chrome itself reports of the last tap (`web_wait`): the tab has asked for another page that has not arrived,
     or the page sent the site a request that has no answer yet. Until then the page shows the tap's effect
     nowhere, and a second tap would do the thing twice.
@@ -729,8 +729,8 @@ def render(snapshot, events=()):
                     lead = LEADS.get(node.get("wrole"), "")
                     said = " · ".join(words)
                     if len(said) > 200 or node.get("cut"):
-                        # Cut as other long text is, and said so: the whole words are in Page text (read_page).
-                        said = clip_words(said, 200).rstrip("…") + ("… (cut: read_page has all of it)" if node.get("dom") else "…")
+                        # Cut as other long text is, and said so: the whole words are in Page text.
+                        said = clip_words(said, 200).rstrip("…") + ("… (cut: Page text has all of it)" if node.get("dom") else "…")
                     lines.append(f'{indent}{lead}"{said}"{extra}' + (f" {{{', '.join(marks)}}}" if marks else ""))
                 elif "spinner" in flags:
                     lines.append(f"{indent}(loading spinner)")
@@ -1274,6 +1274,33 @@ def selected_labels(screen: Screen, within=None):
     only those in that list (an element's list_pos before its '#')."""
     return list(dict.fromkeys(e.label for e in screen.elements.values() if "selected" in e.flags and e.label
                               and (within is None or e.list_pos.split("#", 1)[0] == within)))
+
+
+def top_words(screen: Screen, limit=2):
+    """The words at the top of the window in front that stay there while its content scrolls (a title bar's):
+    what names a screen in an app that draws every screen in one Activity. A control's own words do not count,
+    nor anything in a list or scroll area, nor anything below the top fifth of the window."""
+    snapshot = getattr(screen, "snapshot", None) or {}
+    window = next((w for w in reversed(snapshot.get("windows", []))
+                   if w.get("focused") and w.get("kind") not in ("keyboard", "unreadable")), None)
+    frame = (window or {}).get("frame")
+    if not frame:
+        return []
+    below = frame[1] + (frame[3] - frame[1]) / 5
+    found = []
+
+    def walk(node):
+        if interactive(node) or container(node):
+            return
+        box = node.get("b")
+        if box and box[1] < below:
+            found.extend((box[1], box[0], words) for words in own_text(node) if any(c.isalnum() for c in words))
+        for child in node.get("c", []):
+            walk(child)
+
+    for node in window.get("nodes", []):
+        walk(node)
+    return list(dict.fromkeys(words for *_, words in sorted(found)))[:limit]
 
 
 def selection_moved(before: Screen, after: Screen, target=None, same_list=False):

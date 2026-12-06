@@ -63,5 +63,5 @@ When it says it could not read a video:
   comments only.
 - "YouTube refused" / "could not be read": try the next video. If every one fails, a phone step can still
   read a video: open it in the YouTube app, expand the description, tap "Show transcript", and read the
-  list with read_page. It takes 15-30 seconds a video, so only for the one or two that matter.
+  list. It takes 15-30 seconds a video, so only for the one or two that matter.
 - The tool updates itself when YouTube changes something; a second attempt a minute later can work.

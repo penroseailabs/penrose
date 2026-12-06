@@ -26,6 +26,8 @@ From the backend:
 - the guard against circling (the same actions on the same screen);
 - continuity between turns, since each turn is one stateless model call: the screens visited so far (a
   trail of app, screen and selection) and the end of the agent's own thinking last turn;
+- the log of an agent that keeps one: the way it came, screen by screen, with what it did on each and what it
+  wrote there, and how many times it has been on each screen (log_line);
 - checkpoints, the agent's own compaction: every few turns, and as soon as it starts repeating itself, it sums
   up the session (what it found, what did not work, where it is, its plan) in one extra call; that replaces
   its notes, progress and older actions, so a long session reads as short as a new one, and whatever ends
@@ -51,7 +53,7 @@ from pydantic import ValidationError
 
 from .. import highways
 from ..agents.llm import Pieces, piece
-from ..bridge.screen import clip_middle, clip_words, options, render, selected_labels, web_pages
+from ..bridge.screen import clip_middle, clip_words, options, render, selected_labels, top_words, web_pages
 from ..bridge.tools import MAX_BURST, interactions_text, resolve
 from ..config import settings
 from ..device.driver import Driver, fingerprint
@@ -68,8 +70,13 @@ CHECKPOINT_GAP = 4
 # Turns in a row whose calls could not run at all (as in the harness).
 REFUSED_STOP = 3
 NOTES_KEPT, NOTE_LENGTH = 20, 300
-# Log lines kept since the last checkpoint: one a turn, so a checkpoint (every phone_checkpoint_turns) comes first.
-LOG_KEPT = 40
+# Log lines kept since the last checkpoint: a line for each screen, then up to two a turn (what the agent wrote,
+# what it did), so a checkpoint (every phone_checkpoint_turns) comes first.
+LOG_KEPT = 80
+LOG_HEAD = (', oldest first ("@" a screen you were on, ×N your Nth time there; under it, in order, what you did '
+            'there and, after "|", what you wrote):\n')
+# Screens whose visits are counted, and how many of those the agent came back to are shown each turn.
+VISITS_KEPT, VISITS_SHOWN = 60, 6
 PROGRESS_LENGTH = 800
 # Screens on the trail, and how much of the agent's last thinking it reads again.
 TRAIL_KEPT = 8
@@ -333,8 +340,6 @@ def describe_call(call, menu=None):
         return "Keeping track"
     if name == "progress":
         return "Updating progress"
-    if name == "read_page":
-        return "Reading the whole page"
     if name == "app_action":
         return {"open_chat": f"Opening the chat {quoted(args.get('text'))}" if args.get("text") else "Opening a chat",
                 "older": "Reading earlier messages", "read": "Reading chats",
@@ -445,14 +450,14 @@ class PhoneAgent:
         self.location = None  # where the phone is, as the brief says it, read once
         self.rehooked = {}  # package -> whether restarting it brought the bridge up
         self.signins = {}  # web host or package -> its "Saved sign-ins" line ("" for none), read once a session
-        # A log (one line a turn) stands in for notes, the trail of screens and all but the last few raw actions:
-        # each line says where it was written.
+        # A log stands in for notes, the trail of screens and all but the last few raw actions: it is the way the
+        # agent came, screen by screen, with what it did on each and what it wrote there (log_line).
         self.logs = "log" in agent.classes
-        # The web page last read whole (by read_page, or by the runtime as a page opens): its text is shown every
-        # turn while the screen stays on that page (same URL, same process), so the agent never scrolls to read.
+        # The web page on screen, read whole each time the screen is (read_page): its text is in every turn's state
+        # while the screen is on a page, so the agent never scrolls to read and has nothing to ask for.
         self.page_text = ""
-        self.page_url = ""
-        self.page_shown = False  # whether this turn's state carried the page text
+        self.page_screen = None  # the reading of the screen (driver.screen) the page was read with
+        self.page_unread = None  # (url, process) of a page that could not be read: not tried again while on it
         self.page_images = {}  # the images numbered in that text ({3: node}) and the process drawing the page, for clip
         self.page_process = None
         # package -> its Highway (app/highways): App data read from the app's own database while it is in front.
@@ -548,7 +553,10 @@ class PhoneAgent:
 
     def place(self):
         """Where the phone is, in a few words: a web page's site and title, else the app and its screen, with what
-        is selected there (a tab, a date, a filter). The trail and the log both say it this way."""
+        is selected there (a tab, a date, a filter). The trail and the log both say it this way. An app's screen is
+        named by the words at its top that do not scroll (top_words) when it has them, else by its Activity: an app
+        that draws every screen in one Activity is "MainActivity" throughout, and an agent whose log said only that
+        went round the same screens without seeing it (2026-12-05)."""
         screen = self.driver.screen
         if not screen:
             return ""
@@ -558,19 +566,42 @@ class PhoneAgent:
             place = " ".join(p for p in (host, f'"{clip_words(title, 50)}"' if title else "") if p) or "a web page"
         else:
             activity = str(screen.header.get("activity") or "").rsplit(".", 1)[-1]
-            place = " ".join(p for p in (screen.header.get("app"), activity) if p)
+            title = " · ".join(clip_words(words, 40) for words in top_words(screen))
+            place = " ".join(p for p in (screen.header.get("app"), f'"{title}"' if title else activity) if p)
         if selected := selected_labels(screen):
             place += " · selected: " + ", ".join(clip_words(label, 40) for label in selected[:3])
         return place
 
-    def log_line(self, text, place):
-        """One line of the agent's log, stamped with the time and, when it changed, where the agent was."""
+    def arrive(self, place):
+        """The screen the agent is on, as a line of its log ("@ ...") when it is another one than the line before
+        was under, with how many times the agent has now been there ("×2"): the log reads as the way the agent
+        came and ends where it is, and a screen it keeps coming back to shows as one. Visits are counted for the
+        whole session (state_text shows the screens come back to); the log itself starts again at a checkpoint."""
         mem = self.mem
-        stamp = self.elapsed()
-        if place and place != mem.get("log_place"):
-            mem["log_place"] = place
-            stamp += f" @ {place}"
-        mem["log"] = [*mem.get("log", []), f"{stamp} | {text}"][-LOG_KEPT:]
+        if not place or place == mem.get("log_place"):
+            return
+        visits = mem.setdefault("visits", {})
+        if place != mem.get("at"):
+            mem["at"] = place
+            visit = visits.pop(place, None) or {"times": 0, "wrote": ""}
+            visit["times"] += 1
+            visits[place] = visit  # the latest last
+            for old in list(visits)[:-VISITS_KEPT]:
+                del visits[old]
+        mem["log_place"] = place
+        times = visits.get(place, {}).get("times", 1)
+        mem["log"] = [*mem.get("log", []), f"@ {place}" + (f" ×{times}" if times > 1 else "")][-LOG_KEPT:]
+
+    def log_line(self, place, did="", wrote=""):
+        """One line of the agent's log, under the screen the turn was decided on: the time, then what the agent
+        did there (`did`) or, after " | ", what it wrote (`wrote`)."""
+        mem = self.mem
+        self.arrive(place)
+        if wrote and place in mem.get("visits", {}):
+            mem["visits"][place]["wrote"] = clip_words(wrote, 120)
+        # " | " is what marks the agent's own words: an action's text never holds it.
+        line = f"  {self.elapsed()} {did.replace(' | ', ' / ')}" if did else f"  {self.elapsed()} | {wrote}"
+        mem["log"] = [*mem.get("log", []), line][-LOG_KEPT:]
 
     async def take_clips(self, calls, menu):
         """clip: cut what the agent named out of one screenshot of this Screen and keep it for the user's answer
@@ -617,7 +648,7 @@ class PhoneAgent:
             n, caption = tool.element, " ".join(tool.caption.split())
             cut, via = None, "screenshot"
             if k := tool.page_image:
-                # An image of the page read_page read: the page hands over its own file (Chrome's cache, the
+                # An image of the page in Page text: the page hands over its own file (Chrome's cache, the
                 # WebView's drawing); it may be below the screen, so there is no screenshot to fall back on.
                 node = self.page_images.get(k)
                 if node is None:
@@ -696,56 +727,43 @@ class PhoneAgent:
         source = {"cache": "the page's own image file", "bitmap": "the app's own image"}.get(answer.get("source"), "the app's drawing of it")
         return got[0], got[1], source
 
-    async def read_new_page(self):
-        """A web page that has just opened is read whole without being asked, as read_page would: the turn that
-        opens a page is the turn that reads it, so the agent never spends the next one on read_page alone, and
-        the text stays while it is on the page, so it never scrolls to read. Not while the page is still
-        loading: the look after the next turn reads it. Returns the result line, or None when there was
-        nothing new to read."""
+    async def read_page(self):
+        """The whole web page on screen as reading text (runtime/reading.py), for this turn's state. It is read
+        each time the screen was, so the text is the page as it is now: a page that opened, one that finished
+        loading, one that changed in place after a search or a tap. The agent has no call for it and nothing to
+        keep in step. It had one (read_page, with a place to read on from in a long page): of 110 calls in the
+        stored runs, 91 were a turn spent on that alone, and one session read the two parts of a long page in
+        turn forty times (2026-12-05).
+
+        The read is not journalled as an action: it changes nothing, and it is part of looking. A page that
+        cannot be read says so in place of its text, and is not asked again while the screen stays on it."""
+        if self.driver.screen is self.page_screen:
+            return
+        self.page_screen = self.driver.screen
         page = page_on_screen(self.driver.screen)
-        if page is None or not page.url or page.url.startswith("about:") or page.loading:
-            return None
-        if page.url == self.page_url and page.process == self.page_process:
-            return None
-        return await self.read_page(auto=True)
-
-    def forget_page(self):
-        self.page_text, self.page_url, self.page_images = "", "", {}
-
-    async def read_page(self, auto=False, start=0):
-        """read_page: the whole web page on screen as reading text (runtime/reading.py), shown in the next turn's
-        state and every turn after it while the screen stays on that page. Returns the line for the agent's
-        Last result. `auto`: the runtime reads a page that has just opened (read_new_page). `start`: the character
-        of a long page's text to show it from (the part before it was shown by an earlier read)."""
-        page = page_on_screen(self.driver.screen)
-        label = "read_page (by the runtime: a new page opened)" if auto else "read_page"
-        if page is None:
-            line = "read_page -> NOT RUN: no web page is on screen; open it first (in Chrome, with open_link)."
-            self.done(line)
-            return line
-
-        async def work():
-            # One read per page: a page that cannot be read is not read again until the agent asks.
-            self.page_url, self.page_process, self.page_text, self.page_images = page.url, page.process, "", {}
+        if page is None or not page.url or page.url.startswith("about:"):
+            self.page_text, self.page_images, self.page_unread = "", {}, None
+            return
+        if (page.url, page.process) == self.page_unread:
+            return
+        self.page_text, self.page_images, self.page_process, self.page_unread = "", {}, page.process, None
+        try:
             answer = await self.driver.device.call("web_page", process=page.process, h=page.handle, timeout=15)
-            if not answer.get("ok"):
-                return False, f"FAILED: {answer.get('error') or 'the page could not be read'}", {}
-            text, self.page_images = reading(answer.get("nodes") or [], settings.page_read_chars, start)
-            if not text:
-                return True, "the page has no readable text: look at the screen, or request_screenshot", {}
-            title, url = answer.get("title") or page.title, answer.get("url") or page.url
-            self.page_text = f"{title} {url}".strip() + "\n" + text
-            caveats = [
-                *(["it was still loading, so it may be incomplete: wait_for what you expect and read it again"]
-                  if page.loading else []),
-                *(["the bridge cut it at its node limit"] if answer.get("truncated") else []),
-            ]
-            return True, f"read the whole page ({len(text)} characters) into Page text" + "".join(f"; {c}" for c in caveats), {}
-
-        _, line = await self.device_action("read_page", label, work)
-        line = f"{label} -> {line}"
-        self.done(line)
-        return line
+        except (ValueError, DeviceError, httpx.TransportError) as exc:
+            answer = {"ok": False, "error": safe_error(exc)}
+        if not answer.get("ok"):
+            self.page_unread = (page.url, page.process)
+            self.page_text = f"(the page could not be read: {answer.get('error') or 'it gave no answer'}. Work from Screen.)"
+            return
+        text, self.page_images = reading(answer.get("nodes") or [])
+        if not text:
+            return
+        title, url = answer.get("title") or page.title, answer.get("url") or page.url
+        self.page_text = "\n".join([
+            f"{title} {url}".strip(), text,
+            *(["(the page is still loading: there may be more of it next turn)"] if page.loading else []),
+            *(["(the page goes on below this: scroll down and read the rest on Screen)"] if answer.get("truncated") else []),
+        ])
 
     def mark(self):
         """Put the screen on the trail when it is somewhere new: another app, screen, page or selection.
@@ -892,25 +910,25 @@ class PhoneAgent:
         A closing turn ("handover", "checkpoint") offers nothing to act on, so it has no Interactions; a
         checkpoint leaves the notices and events for the turn after it."""
         mem = self.mem
+        if self.logs:
+            self.arrive(self.place())  # the log ends where the agent is
         head = [f"{key}:\n{block(value)}" for key, value in (await self.brief(self)).items()]
         if checkpoint := mem.get("checkpoint"):
             head.append(checkpoint_text(checkpoint))
-        page, self.page_shown = "", False
+        page = ""
         if self.page_text and not closing:
-            on = page_on_screen(self.driver.screen)
-            if on and on.url == self.page_url and on.process == self.page_process:
-                self.page_shown = True
-                page = ("Page text (the whole page, also what is below the screen; shown every turn while you "
-                        "stay on this page, so never scroll it to read it):\n" + self.page_text)
-            else:
-                self.forget_page()
+            page = ("Page text (the whole page as it is now, also what is below the screen: never scroll it to "
+                    "read it):\n" + self.page_text)
         parts = []
         if mem.get("progress"):
             parts.append("Your progress:\n" + mem["progress"])
         if self.logs:
-            parts.append(("Your log since the checkpoint" if checkpoint else "Your log")
-                         + ", oldest first (time @ where you were | what you wrote):\n"
-                         + ("\n".join(f"- {line}" for line in mem.get("log", [])) or "(nothing yet)"))
+            parts.append(("Your log since the checkpoint" if checkpoint else "Your log") + LOG_HEAD
+                         + ("\n".join(mem.get("log", [])) or "(nothing yet)"))
+            back = [(place, visit) for place, visit in (mem.get("visits") or {}).items() if visit["times"] > 1]
+            if back:
+                parts.append("Screens you came back to (times you have been there | what you last wrote there):\n" + "\n".join(
+                    f"- {place}: {visit['times']} | {visit['wrote'] or '(nothing written)'}" for place, visit in back[-VISITS_SHOWN:]))
         else:
             if mem["notes"]:
                 parts.append(("Your notes since the checkpoint:\n" if checkpoint else "Your notes:\n")
@@ -1266,6 +1284,7 @@ class PhoneAgent:
             self.listen()
             await self.snap()
             menu = options(self.driver.screen or NO_SCREEN, [])
+            await self.read_page()
             text = await self.state_text(n, self.last_turn(n), menu)
             content, calls, thought = await runner.act(state, self.agent, text, node_id=self.node_id,
                                                        images=[self.image] if self.image else None)
@@ -1319,25 +1338,16 @@ class PhoneAgent:
         record = {"step": True, "summary": self.summary[:300], "kind": "act", "at": time.time()}
         step["turns"].append(record)
         results, notes = [], []
-        place = self.place()  # the screen this turn was decided on, which its log line is about
-        logged = reading = False
-        page_start = 0
-        # Log lines, notes, progress, a checkpoint, read_page and a screenshot request may join any turn and cost
-        # no phone action; the picture is taken and the page read after the turn's actions.
+        place = self.place()  # the screen this turn was decided on, which its log lines are under
+        # Log lines, notes, progress, a checkpoint and a screenshot request may join any turn and cost no phone
+        # action; the picture is taken after the turn's actions.
         rest, clips = [], []
         for call in calls:
             name = call.get("name")
             if name == "log" and self.logs:
                 text = str((call.get("arguments") or {}).get("text", "")).strip()[:NOTE_LENGTH]
                 if text and PRIVATE_MARK not in text:
-                    self.log_line(" ".join(text.split()), place)
-                    logged = True
-            elif name == "read_page" and "read_page" in self.agent.classes:
-                reading = True
-                try:
-                    page_start = max(0, int((call.get("arguments") or {}).get("start") or 0))
-                except (TypeError, ValueError):
-                    page_start = 0
+                    self.log_line(place, wrote=" ".join(text.split()))
             elif name == "checkpoint" and self.checkpoints:
                 if (tool := own_tool(self.agent, "checkpoint", [call])) and self.apply_checkpoint(tool):
                     results.append("checkpoint kept")
@@ -1352,8 +1362,7 @@ class PhoneAgent:
                 text = str((call.get("arguments") or {}).get("text", "")).strip()[:NOTE_LENGTH]
                 if text and PRIVATE_MARK not in text:
                     if self.logs:
-                        self.log_line(" ".join(text.split()), place)
-                        logged = True
+                        self.log_line(place, wrote=" ".join(text.split()))
                     else:
                         mem["notes"] = [*mem["notes"], text][-NOTES_KEPT:]
                     results.append(f"{name} -> kept as your {'log' if self.logs else 'note'} (you have no {name} tool)")
@@ -1369,7 +1378,7 @@ class PhoneAgent:
             else:
                 rest.append(call)
         final = self.last_turn(n)
-        if self.picture_wanted and self.image and not rest and not reading:
+        if self.picture_wanted and self.image and not rest:
             # Nothing would run between this turn's picture and the next one: it would show the same screen.
             self.picture_wanted = False
             return await self.refuse(n, calls, "the screenshot attached to this turn is the screen now and nothing "
@@ -1386,6 +1395,7 @@ class PhoneAgent:
             return await self.end(self.out_of_turns())
         mem["refused"] = 0
         end = None
+        ran = len(results)  # what comes after is what the turn did on the phone
         if kind == "final":
             if refusal := await items.accept(self):
                 results.append(f"NOT ACCEPTED: {refusal}")
@@ -1428,29 +1438,25 @@ class PhoneAgent:
                 record.update(goal="; ".join(results)[:300], result={"status": "failed", "reason": reason})
                 mem["last"] = "; ".join(results)
                 return await self.end(reason)
-        if reading and not end and kind != "final":
-            results.append(await self.read_page(start=page_start))
-        elif not end and kind in ("screen", "op", "solo") and "read_page" in self.agent.classes:
-            if line := await self.read_new_page():
-                results.append(line)
+        acted = results[ran:]
         if self.picture_wanted and not end:
             results.append("request_screenshot -> see Screenshot (taken after this turn's actions)")
         mem["last"] = "; ".join([*results, *notes]) or "(nothing ran)"
         if kind is None and not self.picture_wanted and calls and not any(c.get("name") == "checkpoint" for c in calls):
-            if reading and self.page_shown:
-                # read_page alone, on a page whose text the turn already showed: nothing new could come of it.
-                self.notices.append("That turn only read the page again: a page is read for you as it opens and its text "
-                                    "stays while you are on it. read_page is for a page that changed in place (more rows "
-                                    "loaded, a search on the same page), and then it joins the turn that changes it.")
-            elif not reading:
-                # Only log, progress, clip or a note: a whole turn for what rides along with an action for free.
-                free = ", ".join(t for t in ("log", "note", "progress", "clip") if t in self.agent.classes)
-                self.notices.append(f"That turn ran nothing on the phone: {free} cost no turn when they share one with an "
-                                    "action. Put them in the same reply as your next tap, type or key.")
-        if self.logs and not logged and (kind in ("screen", "op", "solo") or reading):
-            # The agent wrote no log line: the runtime keeps a short one, so the log still tells the whole session.
-            self.log_line(f"(runtime) {clip_words(mem['last'], 160)}", place)
+            # Only log, progress, clip or a note: a whole turn for what rides along with an action for free.
+            free = ", ".join(t for t in ("log", "note", "progress", "clip") if t in self.agent.classes)
+            self.notices.append(f"That turn ran nothing on the phone: {free} cost no turn when they share one with an "
+                                "action. Put them in the same reply as your next tap, type or key.")
         failed = any("FAILED" in r or r.startswith("NOT") for r in results)
+        if self.logs and kind in ("screen", "op", "solo"):
+            # What the turn did, under the screen it did it on, whether or not the agent wrote a line of its own:
+            # the log tells the whole way. An action that led to another screen is kept without its outcome,
+            # because the screen the next line is under is the outcome.
+            if not failed and self.place() not in ("", place):
+                did = "; ".join(r.split(" -> ", 1)[0] for r in acted) + " →"
+            else:
+                did = "; ".join(acted)
+            self.log_line(place, did=clip_words(did, 160))
         record.update(
             goal=record.get("goal") or "; ".join(call_line(c) for c in calls)[:300],
             result=record.get("result") or {"status": "failed" if failed else "completed", "reason": mem["last"][:300]},
@@ -1581,7 +1587,8 @@ class PhoneAgent:
         """The reason with what the session kept (its log or notes, progress, the latest actions), findings first:
         what goes back when the agent does not hand over itself."""
         mem = self.mem
-        own = mem.get("log", []) if self.logs else mem["notes"]
+        # Of a log, the agent's own lines (" | "): what it did last is given beside them.
+        own = [line.strip() for line in mem.get("log", []) if " | " in line and not line.startswith("@")] if self.logs else mem["notes"]
         notes = "; ".join([*((mem.get("checkpoint") or {}).get("found") or []), *own][-8:])
         recent = " | ".join(mem["actions"][-3:])
         progress = " ".join(mem.get("progress", "").split())

@@ -1,6 +1,6 @@
-"""A whole web page as text to read: what read_page shows a phone agent.
+"""A whole web page as text to read: the Page text a phone agent has while it is on a web page.
 
-Screen shows the part of a web page that is on the display, as numbered elements to act on. read_page shows all
+Screen shows the part of a web page that is on the display, as numbered elements to act on. Page text is all
 of the page, read from the same element tree (the page script's dump with scope "page", off-screen elements
 included), so every element reads exactly as it does on Screen: its own text and accessible label
 (bridge.screen.own_text), a field's value, a heading marked as one. What is there only for acting is left out:
@@ -8,6 +8,10 @@ numbers, ids, link targets, flags. One line per element that says something, in 
 parts indented under it; a line that repeats the one before it is dropped. Images of a fair size are numbered
 in page order ((image 3 "its alt text"), or (image 3, hotel-pool.jpg) when the page gave it no words but
 a file name), so clip can keep one for the user by that number.
+
+The text has one size limit, the page script's own (web.js PAGE_CHARS), and the runtime shows all it is given.
+It is never shown a part at a time: an agent remembers of a page only what its state shows, and one given a
+long page in two parts read them in turn forty times, taking them for a page that kept changing (2026-12-05).
 """
 
 from dataclasses import dataclass
@@ -59,12 +63,10 @@ def words(node):
     return said
 
 
-def reading(nodes, limit, start=0):
-    """The page's elements (web_page's tree) as reading text, cut at `limit` characters with a note saying so and
-    where to read on (read_page start=N), and its images by the number the text gives them ({3: node}): the ones
-    big enough to show the user something (pictures.MIN_PICTURE_SIDE), icons and spacers left out. `start`: the
-    character to show the text from (one inside a word moves back to its line's start). A line longer than a read
-    is cut between words, so each read moves on."""
+def reading(nodes):
+    """The page's elements (web_page's tree) as reading text, and its images by the number the text gives them
+    ({3: node}): the ones big enough to show the user something (pictures.MIN_PICTURE_SIDE), icons and spacers
+    left out."""
     lines, images = [], {}
 
     def walk(node, depth):
@@ -82,30 +84,8 @@ def reading(nodes, limit, start=0):
     for node in nodes:
         walk(node, 0)
     kept = [line for i, line in enumerate(lines) if i == 0 or line.strip() != lines[i - 1].strip()]
-    text = "\n".join(kept)
-    first = 0
-    if 0 < start < len(text):
-        # A start this gave (after a line's end or a space) is kept as is; one inside a word goes back to the start of
-        # its line, or of its word, when that is near (a word longer than a read was cut inside it: no further back).
-        line = text.rfind("\n", 0, start) + 1
-        word = max(line, text.rfind(" ", 0, start) + 1)
-        first = start if text[start - 1].isspace() else line if start - line < limit // 2 else \
-            word if start - word < limit // 2 else start
-    rest = text[first:]
-    if len(rest) > limit:
-        head = rest[:limit]
-        cut = head.rsplit("\n", 1)[0] if "\n" in head else ""
-        if len(cut) < limit // 2:  # a line longer than a read follows: it is cut between words, so the read moves on
-            space = head.rfind(" ")
-            cut = head[:space] if space > len(cut) else cut or head
-        on = first + len(cut) + (1 if rest[len(cut)].isspace() else 0)
-        rest = cut + f"\n(… the rest of the page, {len(rest) - len(cut)} more characters: read_page with start={on})"
-    if first:
-        rest = f"(… the page's first {first} characters, read before, are not shown again)\n" + rest
-    if first or len(text) > limit:
-        images = {n: node for n, node in images.items() if f"(image {n})" in rest or f'(image {n} "' in rest}
-    return rest, images
+    return "\n".join(kept), images
 
 
-def reading_text(nodes, limit, start=0):
-    return reading(nodes, limit, start)[0]
+def reading_text(nodes):
+    return reading(nodes)[0]

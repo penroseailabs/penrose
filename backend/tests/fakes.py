@@ -205,6 +205,8 @@ class FakeDevices:
         self.history_found = {}  # the user's browsing on their other devices: query -> its lines
         self.history_error = None  # a DeviceError reading Chrome's history raises instead
         self.history_searches = []
+        self.history_related_lines = []  # what a new request brings to mind of that browsing
+        self.history_related_asked = []
         self.saved = {}  # url or package -> the gateway's saved sign-ins answer
         self.signin_lookups = []
 
@@ -278,6 +280,10 @@ class FakeDevices:
         if self.play_error:
             raise self.play_error
         return [{"query": q, "found": self.play_found.get(q, "")} for q in queries]
+
+    async def history_related(self, weights, least, wait):
+        self.history_related_asked.append((dict(weights), least, wait))
+        return list(self.history_related_lines)
 
     async def history_search(self, slot, queries):
         self.history_searches.append((slot, list(queries)))

@@ -31,7 +31,7 @@ from ..store import HALTED
 from ..tools.gate import Answer
 from ..tools.memory import ReadMemory, UpdateMemory
 from ..tools.recall import Recall, recalled, searched
-from . import pictures, title
+from . import pictures, related, title
 from .clock import local_clock
 from .compaction import compact
 from .memory import about_user, learn, read, remember_now
@@ -345,6 +345,9 @@ class Runner:
             **({"attached_files": found} if (found := attachments.sent_documents(self.store, state["chat_id"])) else {}),
             **({"phone_files": found} if (found := attachments.phone_files(self.store, state["chat_id"])) else {}),
             "request": state["request"],
+            # What the request brought to mind, found when the task started (runtime/related.py): the same for
+            # the whole task, as the request is.
+            **({"related": state["related"]} if state.get("related") else {}),
             # The user spoke the request and hears the reply (api/voice.py): the agents also write `spoken`.
             **({"voice": True} if state.get("channel") == "voice" else {}),
             # What the user gave privately (api/chats.send_private): numbers and labels only, never the values.
@@ -431,6 +434,9 @@ class Runner:
             # of the gate's whole decision. Until the gate hands it over, it is unseen and does nothing.
             handed = asyncio.Event()
             state["trigger"] = "new_request"
+            # Before either agent is called: both read it, and neither has to ask (runtime/related.py).
+            if found := await related.to(self.store, state["request"], state["chat_id"], self.devices):
+                state["related"] = found
             ahead = asyncio.create_task(Orchestrator(self, state, hold=handed).drive())
             try:
                 orchestrate = await self.gate(state)

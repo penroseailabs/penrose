@@ -39,7 +39,7 @@ from ..tools.orchestrator import (
     note_lines,
 )
 from ..tools.recall import Recall
-from ..tools.screen import AppAction, Clip, Log, Note, Progress, ReadPage
+from ..tools.screen import AppAction, Clip, Log, Note, Progress
 from ..tools.subagent import (
     AskForPasswordOrCode,
     AskLogin,
@@ -273,7 +273,7 @@ ORCHESTRATOR = Agent(
 SUBAGENT = Agent(
     "Subagent", "subagent", "phone", vision=True,
     operator=(*SCREEN, *DEVICE, *LOOK, *READ),
-    tools=(Log, Progress, ReadPage, Clip, AppAction, *DEVICE_TOOLS, YoutubeTranscript, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
+    tools=(Log, Progress, Clip, AppAction, *DEVICE_TOOLS, YoutubeTranscript, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
            Checkpoint),
 )
 
@@ -285,7 +285,7 @@ VERIFIER = Agent(
     "Verifier", "verifier", "phone", vision=True,
     operator=("interact", "press_key", "swipe", "open_app", "wait_for", *LOOK, *READ),  # list_apps: see DEVICE
     interactions=(*LOOKING, "type", "submit"),  # typing only into a search box (runtime.phone.searchable)
-    tools=(Note, ReadPage, Clip, Verdict),
+    tools=(Note, Clip, Verdict),
 )
 
 MEMORY = Agent(

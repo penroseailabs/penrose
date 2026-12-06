@@ -402,6 +402,8 @@ def interrupted(store):
 
 INTERRUPTING = '[interrupting your reply after hearing: "{heard}"]'
 ALSO_HEARD = '[the same words as heard a second way, less exact on numbers: "{text}"]'
+SHARED = ('[the user\'s whole turn, shared out among several errands: only the part above is for you. Their exact '
+          'words, for its numbers and names: "{theirs}"]')
 
 
 def _tokens(text):
@@ -409,15 +411,24 @@ def _tokens(text):
     return {word for word in "".join(c if c.isalnum() else " " for c in text.lower()).split() if not word.isdigit()}
 
 
-def their_words(store, text):
+def their_words(store, text, split=False):
     """What a session is sent for the user: their own words as transcribed, not the desk's retelling of them (a
     voice model slips on long numbers and names when it retells: it passed on 5125550198 as "1 2 5 5 5 0 1 9 8").
     The desk's words only when theirs are not in the log; and beside theirs when the desk's hold words the
     transcript lacks: the transcriber slips too, on what is spelled out (it wrote a name spelled letter by letter
     as "They are"), and the session reads both. Words spoken over the desk's reply carry what the user had heard of
     it when they spoke, so "that" and "the second one" mean what they heard, not what the written reply goes on to
-    say."""
+    say.
+
+    `split`: the desk shared one turn out among several errands (one reply, several calls). Each is sent the desk's
+    words for its part, with the user's own beside them only for their numbers and names: sent the whole turn, the
+    errand already at work took on the other errand's ask as well."""
     theirs = heard(store)
+    if split and text:
+        words = text + ("\n\n" + SHARED.format(theirs=theirs) if theirs and theirs != text else "")
+        if cut_at := interrupted(store):
+            words += "\n\n" + INTERRUPTING.format(heard=cut_at)
+        return words
     words = theirs or text
     if theirs and text and _tokens(text) - _tokens(theirs):
         words += "\n\n" + ALSO_HEARD.format(text=text)
@@ -467,7 +478,7 @@ NOT_THEIRS = ("Not done: no words of the user's ask for this. You are telling ne
               "never something to pass on or act on. Tell the user the news, then act only on what they say.")
 
 
-async def perform(store, name, arguments, provider="deepseek", models=None, for_user=None):
+async def perform(store, name, arguments, provider="deepseek", models=None, for_user=None, split=False):
     """Run the desk's tool `name` with `arguments` (JSON text). Returns what the desk is told, as a dict; a problem
     is {"error": ...}: the desk tells the user in a few words. `for_user` False: the reply that made the call only
     tells news (desk.ts), so it may read and search, but not start, steer or stop an errand."""
@@ -478,7 +489,7 @@ async def perform(store, name, arguments, provider="deepseek", models=None, for_
         args = json.loads(arguments or "{}")
         if not isinstance(args, dict):
             raise ToolError("Bad arguments.")
-        result = await _perform(store, name, args, provider, models)
+        result = await _perform(store, name, args, provider, models, split)
         if for_user is False and RENAMED.get(name, name) == "find_errand":
             result.pop("note", None)  # no words of the user's to hand over
         return result
@@ -488,7 +499,7 @@ async def perform(store, name, arguments, provider="deepseek", models=None, for_
         return {"error": "Bad arguments."}
 
 
-async def _perform(store, name, args, provider, models):
+async def _perform(store, name, args, provider, models, split=False):
     from ..api import chats as chats_api
     from ..api import runs as runs_api
 
@@ -500,7 +511,7 @@ async def _perform(store, name, args, provider, models):
             return _session(store, again, did="already started: nothing is started twice")
         chat_id = uid()
         store.execute("INSERT INTO chats VALUES (?,?,?)", (chat_id, "New conversation", time.time()))
-        _deliver(store, chat_id, their_words(store, text), provider, models)
+        _deliver(store, chat_id, their_words(store, text, split), provider, models)
         return _session(store, chat_id, started=True)
     if name == "find_errand":
         found = store.search_history([str(args.get("query") or "")], limit=5)
@@ -524,7 +535,7 @@ async def _perform(store, name, args, provider, models):
             run_id, node_id = waiting
             await runs_api.reply(run_id, runs_api.ReplyInput(content=code, node_id=node_id, sensitive=True))
             return _session(store, chat_id, did="sent the code privately")
-        _, working = _deliver(store, chat_id, their_words(store, text), provider, models)
+        _, working = _deliver(store, chat_id, their_words(store, text, split), provider, models)
         return _session(store, chat_id, did="steered" if working else "continued with it")
     if name == "stop_errand":
         latest = store.rows("SELECT id,status FROM runs WHERE chat_id=? ORDER BY updated DESC LIMIT 1", (chat_id,))
@@ -547,7 +558,7 @@ async def _perform(store, name, args, provider, models):
         if not text:
             raise ToolError("Say what to do instead.")
         try:
-            await chats_api.rewind(chat_id, points[0], chats_api.MessageInput(content=their_words(store, text), provider=provider, models=models))
+            await chats_api.rewind(chat_id, points[0], chats_api.MessageInput(content=their_words(store, text, split), provider=provider, models=models))
         except Exception as exc:  # noqa: BLE001 - an HTTPException's detail says why (a working task, no such point)
             raise ToolError(str(getattr(exc, "detail", exc))) from None
         return _session(store, chat_id, did="rewound and sent the new words")

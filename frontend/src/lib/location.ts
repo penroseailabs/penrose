@@ -14,8 +14,6 @@ export type Where =
 
 type Fix = { lat: number; lng: number; accuracy: number };
 const EVERY = 10 * 60_000;
-// How old a fix the phone app may send with a message: a minute.
-const FRESH = 60_000;
 
 function browserLocation(): Promise<Fix | "denied" | null> {
   if (!navigator.geolocation) return Promise.resolve(null);
@@ -25,6 +23,12 @@ function browserLocation(): Promise<Fix | "denied" | null> {
       (error) => resolve(error.code === error.PERMISSION_DENIED ? "denied" : null),
       { enableHighAccuracy: true, timeout: 15000, maximumAge: EVERY },
     ),
+  );
+}
+
+function position(options: PositionOptions): Promise<GeolocationCoordinates | null> {
+  return new Promise((resolve) =>
+    navigator.geolocation.getCurrentPosition(({ coords }) => resolve(coords), () => resolve(null), options),
   );
 }
 
@@ -57,7 +61,7 @@ function usePermission() {
 
 /**
  * A message from the companion app: the task runs where the user's own phone is. Its browser asks once, the
- * first time; after that the position is read as each message goes (a minute-old fix will do). Never holds
+ * first time; after that the position is read afresh as each message goes. Never holds
  * the message up for long, and never fails it: without a fix the phone simply stays where it was.
  */
 export async function sendPhoneLocation(deviceId: string) {
@@ -66,15 +70,13 @@ export async function sendPhoneLocation(deviceId: string) {
   const asking = (await navigator.permissions?.query({ name: "geolocation" }).catch(() => null))?.state;
   if (asking === "denied") return;
   const fix = await Promise.race([
-    new Promise<GeolocationCoordinates | null>((resolve) =>
-      navigator.geolocation.getCurrentPosition(
-        ({ coords }) => resolve(coords),
-        () => resolve(null),
-        { enableHighAccuracy: true, timeout: 4000, maximumAge: FRESH },
-      ),
-    ),
+    // Read now, never a kept one: a precise fix, else (indoors, where satellites take too long) the one the phone
+    // has from Wi-Fi and cell towers.
+    (async () =>
+      (await position({ enableHighAccuracy: true, timeout: 4000, maximumAge: 0 })) ??
+      (await position({ enableHighAccuracy: false, timeout: 3000, maximumAge: 0 })))(),
     // The first time the user is reading the browser's question: give them time to answer it.
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), asking === "granted" ? 5000 : 30_000)),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), asking === "granted" ? 8000 : 30_000)),
   ]);
   if (!fix) return;
   await api(`/devices/${deviceId}/location`, "POST", {
@@ -137,16 +139,5 @@ export function usePhoneLocation(deviceId: string | undefined, connected: boolea
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [deviceId, connected]);
-  // The phone app reads its position as the user comes back to it, so the fix a tap sends (sendPhoneLocation, which
-  // takes one up to a minute old) is there already rather than seconds away.
-  useEffect(() => {
-    if (!COMPANION || permission !== "granted") return;
-    const warm = () => {
-      if (!document.hidden) navigator.geolocation.getCurrentPosition(() => {}, () => {}, { enableHighAccuracy: true, timeout: 15000, maximumAge: FRESH });
-    };
-    warm();
-    document.addEventListener("visibilitychange", warm);
-    return () => document.removeEventListener("visibilitychange", warm);
-  }, [permission]);
   return COMPANION ? { source: "phone", permission } : where;
 }

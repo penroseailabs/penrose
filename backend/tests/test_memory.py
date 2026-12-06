@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 
 import pytest
 from app.errors import DeviceError
@@ -70,15 +71,21 @@ async def test_a_run_learns_from_the_users_words_and_replaces_a_memory_by_name(s
     assert payload["removed"] == ["I prefer vegetarian food."]
 
 
-async def test_the_gate_and_orchestrator_see_an_index_of_the_memories_and_never_their_text(store):
+async def test_the_gate_and_orchestrator_see_an_index_of_the_memories_and_the_text_only_of_the_ones_the_request_names(store):
     store.save_memory("home-city", "user", "Lives in Denver", "I live in Denver.\nWhy: said so on 3 Oct.")
     store.save_memory("instacart-login", "app", "Instacart logs in with phone + OTP", "Phone number, then OTP.", app=INSTACART)
     model = Script(**{"Fast response": lambda c, n: ANSWER})
-    await runner_for(store, model).run(chat_state(store))
+    await runner_for(store, model).run(chat_state(store, "Order my usual veggie burrito bowl"))
     context = model.of("Fast response")[0]["context"]
     assert context["memory_index"] == {"user": ["home-city: Lives in Denver"],
                                        "app": [f"instacart-login ({INSTACART}): Instacart logs in with phone + OTP"]}
-    assert "said so on 3 Oct" not in json.dumps(context) and "memories" not in context
+    assert "said so on 3 Oct" not in json.dumps(context) and "memories" not in context and "related" not in context
+    # A request that names one arrives with that one in full (runtime/related.py). A note about an app is not
+    # brought, though the request names it too: the agent that works in the app is given that one.
+    await runner_for(store, model).run(chat_state(store, "Which city is my home, and does the Instacart login need a phone?"))
+    context = model.of("Fast response")[1]["context"]
+    assert [m["name"] for m in context["related"]["memories"]] == ["home-city"]
+    assert "said so on 3 Oct" in context["related"]["memories"][0]["content"] and "Phone number, then OTP" not in json.dumps(context)
 
 
 async def test_the_gate_reads_a_memory_in_full_by_name_and_answers_from_it(store):
@@ -809,7 +816,8 @@ async def test_remember_alone_is_a_turn_once_and_a_memory_failure_is_a_journal_l
 
 def test_a_match_on_common_words_alone_is_no_match(store):
     """"temperature in New York now" found chats that only said "in", "new" and "now" (2026-11-04): a conversation
-    counts only when its words carry half the query's weight, rare words weighing most (bm25's IDF)."""
+    counts only when its words carry enough of the query's weight (COVERAGE), the words fewest conversations have
+    weighing most."""
     store.execute("INSERT INTO chats VALUES (?,?,?)", ("here", "Weather", 1))
     store.execute("INSERT INTO chats VALUES (?,?,?)", ("code", "Claude", 2))
     store.execute("INSERT INTO chats VALUES (?,?,?)", ("trip", "Trip", 3))
@@ -824,6 +832,64 @@ def test_a_match_on_common_words_alone_is_no_match(store):
     found = store.search_history("temperature in New York now", exclude_chat="here")
     assert [f["chat_id"] for f in found] == ["nyc"]
     assert store.search_history("in now", exclude_chat="here")  # a query of only common words still finds them
+
+
+def test_a_search_said_as_a_sentence_finds_the_conversation_by_what_it_is_about(store):
+    """People write to penrose in short commands, so "did", "we" and "last" are in as few conversations as the
+    thing asked about: weighed by rarity alone they decided the search, and "which pizza place did we pick last
+    time" found the conversation about taxes (2026-12-05). They are not weighed."""
+    said = {
+        "pizza": ("Find a good pizza place near the office", "Home Slice on South Congress has the best reviews."),
+        "taxes": ("What did we file last year?", "We filed the 1040 last April, the same time as the year before."),
+    }
+    for n in range(8):
+        said[f"c{n}"] = (f"Order item {n} from Instacart", f"Ordered item {n}.")
+    for place, (chat, (asked, answered)) in enumerate(said.items()):
+        store.execute("INSERT INTO chats VALUES (?,?,?)", (chat, chat, place))
+        store.message(chat, "user", asked)
+        store.message(chat, "assistant", answered, source="Orchestrator")
+    assert [f["chat_id"] for f in store.search_history("which pizza place did we pick last time")] == ["pizza"]
+    assert [f["chat_id"] for f in store.search_history("what did we file")] == ["taxes"]
+
+
+def test_a_word_no_conversation_has_is_not_left_out_of_the_search(store):
+    """Left out, a search for a product nobody had spoken of yet was a search for its common words, and found
+    every conversation that had those (2026-12-05: nine unrelated conversations for one model number and "price")."""
+    for n, thing in enumerate(("a kettle", "a desk lamp", "a bike lock", "a yoga mat")):
+        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", "Prices", n))
+        store.message(f"c{n}", "user", f"Check the price of {thing} at Target")
+    store.execute("INSERT INTO chats VALUES (?,?,?)", ("drill", "Drill", 9))
+    store.message("drill", "user", "Which cordless drill should I buy?")
+    assert store.search_history("Makita DF012 price") == []
+    store.execute("INSERT INTO chats VALUES (?,?,?)", ("makita", "Makita", 10))
+    store.message("makita", "user", "Is the Makita DF012 any good?")
+    assert [f["chat_id"] for f in store.search_history("Makita DF012 price")] == ["makita"]
+    # One word of two that nobody said is still a find: the other wordings are meant to miss.
+    assert [f["chat_id"] for f in store.search_history(["cordless drill", "Makita driver"])] == ["drill", "makita"]
+
+
+def test_a_long_conversation_does_not_keep_the_others_from_being_found(store):
+    """The matches came from one list of the best messages: a conversation with many of them filled it, and the
+    others that had passed were never listed."""
+    store.execute("INSERT INTO chats VALUES (?,?,?)", ("long", "Fridge", 1))
+    for n in range(40):
+        store.message("long", "user", f"Fridge {n}")
+    for n in range(4):
+        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", "Other", 2 + n))
+        store.message(f"c{n}", "user", f"The water from the fridge in the garage has tasted odd since Tuesday, for the {n}th time")
+    found = store.search_history("fridge", limit=5)
+    assert [f["chat_id"] for f in found] == ["long", "c0", "c1", "c2", "c3"]
+    assert [len(f["matches"]) for f in found] == [2, 1, 1, 1, 1]
+
+
+def test_a_search_is_split_into_words_as_the_index_splits_them():
+    from app.store import search_words
+
+    assert search_words("What did we order from Instacart?") == ["order", "instacart"]
+    assert search_words("to be or not") == ["to", "be", "or", "not"]  # nothing else to search by
+    assert search_words("Wi-Fi at O'Hare, gate B12") == ["wi", "fi", "hare", "gate", "b12"]
+    # A letter's marks belong to its word: split at them, a Hindi word was searched in pieces.
+    assert search_words("फ्लाइट बुकिंग") == ["फ्लाइट", "बुकिंग"]
 
 
 def test_a_memory_may_be_its_line_alone_and_is_read_with_its_line(store):
@@ -1018,3 +1084,196 @@ async def test_gmail_that_could_not_be_asked_is_never_read_as_no_emails(store):
     assert state["status"] == "completed"
     lines = [j["line"] for j in state["journal"]]
     assert sum("Gmail NOT searched for: gravastar: whether such emails exist is unknown" in line for line in lines) == 1
+
+
+def a_fridge_history(store):
+    store.save_memory("fridge", "thing", "Fridge is an LG LRFVS3006S", "Bought at Home Depot in March 2025. Serial 208KRXY1234. Filter LT1000P.")
+    store.save_memory("home-city", "user", "Lives in Austin", "Moved from Denver in 2024.")
+    store.save_memory("coupons", "feedback", "Always check coupons", "")
+    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Fridge repair", 1))
+    store.message("old", "user", "Book a repair for the fridge, the water tastes off")
+    store.message("old", "assistant", "Booked LG service for Tuesday at 10 am, reference 55812.", source="Orchestrator")
+    store.execute("INSERT INTO chats VALUES (?,?,?)", ("other", "Groceries", 2))
+    store.message("other", "user", "Order milk from Instacart")
+
+
+async def test_a_new_request_arrives_with_what_it_brings_to_mind(store):
+    """The memories its words name, in full, and the earlier conversation that shares most with it, found by the
+    runtime before the first agent is called: neither the gate nor the orchestrator has to think of searching."""
+    a_fridge_history(store)
+    state = chat_state(store, "The fridge water tastes off again, what do I tell the repair people?")
+    model = Script(Orchestrator=lambda c, n: orch(finish("Done.")))
+    await runner_for(store, model).run(state)
+    gate, orchestrator = model.of("Fast response")[0]["context"], model.of("Orchestrator")[0]["context"]
+    related = gate["related"]
+    # Only the memory the request names, and only one that holds more than its line.
+    assert [m["name"] for m in related["memories"]] == ["fridge"] and "Serial 208KRXY1234" in related["memories"][0]["content"]
+    assert [(c["title"], len(c["matches"])) for c in related["earlier_conversations"]] == [("Fridge repair", 1)]
+    assert "water tastes off" in related["earlier_conversations"][0]["matches"][0]
+    assert "chat_id" not in related["earlier_conversations"][0]
+    assert orchestrator["related"] == related  # the same for the whole task
+    keys = list(gate)
+    assert keys.index("related") == keys.index("request") + 1  # after what stays the same for the chat
+    assert "related" not in __import__("app.api.chats", fromlist=["run_view"]).run_view(state)  # the agents' reading only
+
+
+async def test_nothing_comes_to_mind_for_a_request_that_names_nothing_or_a_task_already_under_way(store):
+    from app.runtime import related
+
+    a_fridge_history(store)
+    for request in ("Ok, go ahead please", "Yes", "What is the capital of Peru?"):
+        model = Script(**{"Fast response": lambda c, n: ANSWER})
+        await runner_for(store, model).run(chat_state(store, request))
+        assert "related" not in model.of("Fast response")[0]["context"], request
+    # A word many memories have names none of them, and half a request is not the conversation.
+    for n in range(9):
+        store.save_memory(f"order-{n}", "thing", f"Usual order {n} at the deli", f"Details of order {n}.")
+    assert "memories" not in await related.to(store, "what was my usual order")
+    assert "earlier_conversations" not in await related.to(store, "Order a fridge magnet and some tape from Target")
+    # A task that is continued is not searched for again: what it began with stays.
+    state = make_state(store, request="The fridge water tastes off", related={"memories": ["kept"]})
+    model = Script(Orchestrator=lambda c, n: orch(finish("Done.")))
+    await runner_for(store, model).run(state)
+    assert model.of("Orchestrator")[0]["context"]["related"] == {"memories": ["kept"]} and not model.of("Fast response")
+
+
+def test_the_memories_brought_to_mind_fit_a_fixed_room(store):
+    from app.runtime import related
+
+    for n in range(21):
+        store.save_memory(f"note-{n}", "thing", f"Something else, number {n}", "z" * 50)
+    for n in range(2):
+        store.save_memory(f"bike-{n}", "thing", f"Trek bicycle part {n}", "x" * 700)
+    store.save_memory("bike-lock", "thing", "Kryptonite lock for the Trek", "y" * 5000)
+    found = related.memories_about(store, ["trek", "bike"])
+    assert len(found) == 2 and all(len(m["content"]) == 700 for m in found)  # two fit; the long one is read by name
+
+
+async def test_a_memory_is_brought_by_a_word_of_its_name_not_by_a_word_every_conversation_has(store):
+    """"need" and "new" are in one memory's line and nowhere else in the memories, so among the memories they
+    look as telling as "fridge". The user's conversations know better: every one of them has those words."""
+    from app.runtime import related
+
+    store.save_memory("fridge", "thing", "Fridge is an LG LRFVS3006S", "Serial 208KRXY1234.")
+    store.save_memory("garage-door", "thing", "Opener needs a new remote", "Chamberlain B4613T.")
+    store.save_memory("coupons", "feedback", "Always check coupons", "Honey first, then the store's own page.")
+    for n in range(6):
+        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", f"Errand {n}", n))
+        store.message(f"c{n}", "user", f"I need a new plan for errand {n}")
+
+    async def brought(request):
+        return [m["name"] for m in (await related.to(store, request)).get("memories", [])]
+
+    assert await brought("I need a new kettle") == []
+    assert await brought("Is the fridge still under warranty?") == ["fridge"]
+    assert await brought("The garage remote stopped working") == ["garage-door"]
+    assert await brought("Where did I put the remote?") == []  # one word of the description is not the memory's subject
+    assert await brought("Compare fridges, and a fridge filter") == ["fridge"]  # by stem, and one word however often said
+
+
+def errands(store, count=6):
+    """Conversations that all say "need", "new" and "plan": words that tell nothing among them."""
+    for n in range(count):
+        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", f"Errand {n}", n))
+        store.message(f"c{n}", "user", f"I need a new plan for errand {n}, let me know")
+
+
+def notified(store, label, title, text, key, days_ago=1, package=None):
+    from app import notifications
+
+    return notifications.keep(store, "device-1", {"type": "notification", "app": package or f"com.example.{label.lower()}",
+                                                  "label": label, "title": title, "text": text, "key": key},
+                              now=time.time() - days_ago * 86400)
+
+
+async def test_a_new_request_arrives_with_the_notifications_it_brings_to_mind(store):
+    """The phone's notifications are kept on this computer, so a request is given the few that share its telling
+    words, wherever in them the words are, and Gmail's too: nothing reads the mail itself for a new request."""
+    from app import notifications
+    from app.runtime import related
+
+    store.profile_set(notifications.SINCE, time.time() - 30 * 86400)
+    errands(store)
+    long_start = "Thank you for contacting us. " * 8
+    notified(store, "Gmail", "Maytag Care", long_start + "Your dishwasher repair visit is booked: a technician comes Thursday between 9 and 12.",
+             "m1", package="com.google.android.gm")
+    notified(store, "Gmail", "Parkside Dental", "Let us know if you need a new plan for your next cleaning.", "m2", package="com.google.android.gm")
+    for n in range(40):  # the log of a phone in use: most of it is about other things
+        notified(store, "WhatsApp", f"Book club {n}", f"Who brings the snacks for chapter {n}?", f"k{n}")
+    for n in range(4):  # a group's messages are one lead, the best of them
+        notified(store, "WhatsApp", "Neighbors", f"Is the dishwasher technician any good? Asking for repair number {n}", f"n{n}", days_ago=3)
+    state = chat_state(store, "When does the technician come for the dishwasher repair?")
+    model = Script(Orchestrator=lambda c, n: orch(finish("Done.")))
+    await runner_for(store, model).run(state)
+    lines = model.of("Fast response")[0]["context"]["related"]["notifications"]
+    assert [line.split(" · ")[:2] for line in lines] == [["Notification Gmail", "Maytag Care"], ["Notification WhatsApp", "Neighbors"]]
+    assert "technician comes Thursday" in lines[0] and "Thank you for contacting us. Thank you" not in lines[0]  # the part that matched
+    # Words every conversation has bring nothing, however many of them a notification shares.
+    assert "notifications" not in await related.to(store, "Let me know, I need a new plan")
+    # What was passed to this chat is in its conversation already.
+    store.execute("UPDATE notifications SET chat_id='here' WHERE title='Maytag Care'")
+    found = await related.to(store, "When does the technician come for the dishwasher repair?", "here")
+    assert [line.split(" · ")[1] for line in found["notifications"]] == ["Neighbors"]
+
+
+async def test_a_long_request_is_held_to_its_most_telling_words(store):
+    """A request of many words shares two or three middling ones with many emails. A notification must hold a
+    share of what the request's most telling words weigh, so those are not brought; one about the same thing is."""
+    from app import notifications
+    from app.runtime import related
+
+    store.profile_set(notifications.SINCE, time.time() - 30 * 86400)
+    errands(store)
+    notified(store, "Gmail", "Summit Bank", "Your statement is ready. Compare savings rates and options before Friday.", "b1")
+    notified(store, "Gmail", "REI", "Your order of the Osprey Atmos backpack and the Jetboil stove has shipped.", "b2")
+    request = ("Compare the Osprey Atmos and the Gregory Baltoro backpack for a week in the Sierra, check which stove "
+               "options fit inside, and tell me before Friday which one to keep")
+    found = await related.to(store, request)
+    assert [line.split(" · ")[1] for line in found["notifications"]] == ["REI"]
+    weights = related.telling(store, ["osprey", "atmos", "backpack", "stove", "compare", "options", "friday"])
+    assert related.least(weights, 0.4) > related.NAMED  # three shared words are not enough of this request
+
+
+async def test_a_new_request_arrives_with_the_browsing_it_brings_to_mind_and_never_waits_for_it(store):
+    """The history is the gateway's to answer, from what it last read of the phone. Its lines are passed on as
+    they come; a gateway that is slow, or fails, costs the request nothing but those lines."""
+    from app.runtime import related
+
+    a_fridge_history(store)
+    devices = FakeDevices()
+    devices.history_related_lines = ["searched 02 Dec · lg fridge water filter", "lg.com · 2 visits on 1 day: Water Filters (02 Dec)"]
+    state = chat_state(store, "The fridge water tastes off again, what do I tell the repair people?")
+    model = Script(Orchestrator=lambda c, n: orch(finish("Done.")))
+    await runner_for(store, model, devices=devices).run(state)
+    found = model.of("Orchestrator")[0]["context"]["related"]
+    assert found["history"] == devices.history_related_lines and list(found) == ["memories", "earlier_conversations", "history"]
+    weights, least, wait = devices.history_related_asked[0]
+    assert "fridge" in weights and "the" not in weights and all(0 <= w <= 1 for w in weights.values())
+    assert least >= related.NAMED and wait == related.PHONE_WAIT < 1
+
+    class Broken(FakeDevices):
+        async def history_related(self, weights, least, wait):
+            raise RuntimeError("the gateway is restarting")
+
+    found = await related.to(store, "The fridge water tastes off again", "chat", Broken())
+    assert "history" not in found and found["memories"]  # what this computer holds is still brought
+
+
+async def test_the_gateway_is_given_a_moment_for_the_history_and_no_more():
+    import httpx
+    from app.device.client import Devices
+
+    async def slow(request):
+        raise httpx.ReadTimeout("no answer in time", request=request)
+
+    def answering(request):
+        assert request.url.path == "/history/related" and json.loads(request.content) == {"words": {"fridge": 0.9}, "least": 1.3}
+        return httpx.Response(200, json={"lines": ["searched 02 Dec · fridge filter"]})
+
+    devices = Devices()
+    for handler, lines in ((slow, []), (answering, ["searched 02 Dec · fridge filter"]),
+                           (lambda request: httpx.Response(503, json={"detail": "starting"}), [])):
+        await devices.client.aclose()
+        devices.client = httpx.AsyncClient(base_url="http://gateway", transport=httpx.MockTransport(handler))
+        assert await devices.history_related({"fridge": 0.9}, 1.3, 0.4) == lines
+    await devices.close()

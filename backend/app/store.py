@@ -1,11 +1,11 @@
 import json
 import logging
 import math
-import re
 import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 import weakref
 from collections import defaultdict
@@ -37,9 +37,72 @@ PUBLIC_SOURCES = ("Fast response", "Orchestrator", "Final response")
 NOTIFICATION = "notification"
 # The most messages an agent reads word for word; compaction normally keeps a chat far below it.
 CONVERSATION_CAP = 1000
-# How much of a query's word weight an earlier conversation must match to be found (Store.covering): the idea of
-# Lucene's minimum_should_match, weighed by rarity.
-COVERAGE = 0.5
+# How much of a wording's word weight an earlier conversation must hold to be found (Store.covering): the idea of
+# Lucene's minimum_should_match, weighed by rarity. A search that misses the conversation costs more than one that
+# also brings an unrelated one, so the share is low. Measured on a history of 37 conversations (2026-12-05), 25
+# things asked for as a sentence: at a half 3 were missed, at this share none, with one unrelated conversation
+# more per search.
+COVERAGE = 0.4
+# Words that say nothing about what a conversation is about. A search does not weigh them (search_words). How rare
+# a word is in the user's own conversations cannot tell these apart: people write to penrose in short commands, so
+# "did", "we" and "last" are in as few conversations as "hotel" and "refund", and stay so however many there are
+# (measured 2026-12-05: "did" in 3 of 37 conversations, "hotel" in 3). English only; in another language the
+# commonest of them still weigh little, being in most conversations. The last line is the parts every web
+# address has: a request with a link in it is not about "https".
+STOP_WORDS = frozenset("""
+a an the and or but if so as of at by for from in into on onto to with without about over under up down out off
+i me my mine we us our you your he him his she her it its they them their this that these those there here
+is am are was were be been being do does did done have has had will would shall should can could may might must
+what which who whom whose when where why how not no nor yes any some all each every both either neither
+just only also too very then than again ever never now last time before after other same get got
+ok okay yeah yep sure please thanks thank hi hello hey go ahead
+http https www com
+""".split())
+# How the indexes split a text into words and bring each to its stem (messages_fts, notifications_fts).
+TOKENS = "porter unicode61 remove_diacritics 2"
+
+
+def rarity(holders, total):
+    """How much a word tells one text from the others, 0 to 1, when `holders` of `total` texts have it: the IDF
+    of BM25 as a share of the weight of a word only one text has. A word none has counts as that; with fewer
+    than two texts there is nothing to tell apart, and every word is 1."""
+    if total < 2:
+        return 1.0
+    n = min(max(holders, 1), total)
+    return math.log(1 + (total - n + 0.5) / (n + 0.5)) / math.log(1 + (total - 0.5) / 1.5)
+
+
+def stems_of(texts):
+    """The stems of each text's words, a set per text, as the indexes split and stem them: "fridges" and "fridge"
+    are one. For matching short texts (a memory's line, a page's title) against a request's words without an
+    index of their own. Needs FTS5 (sqlite3.OperationalError without it)."""
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute(f"CREATE VIRTUAL TABLE texts USING fts5(body, tokenize='{TOKENS}')")
+        db.execute("CREATE VIRTUAL TABLE words USING fts5vocab(texts, instance)")
+        db.executemany("INSERT INTO texts(rowid, body) VALUES (?,?)", list(enumerate(texts)))
+        found = [set() for _ in texts]
+        for stem, text in db.execute("SELECT term, doc FROM words"):
+            found[text].add(stem)
+        return found
+    finally:
+        db.close()
+
+
+def search_words(text):
+    """The words of one wording of a search, lower case, each once: split as the index splits them (letters and
+    digits, with the marks that belong to a letter, so a Hindi word stays whole), without one-letter words and
+    without the words that carry no topic (STOP_WORDS). A wording of only such words keeps them."""
+    found, word = [], ""
+    for ch in f"{text} ":
+        if unicodedata.category(ch)[0] in "LNM":
+            word += ch
+        else:
+            if len(word) > 1:
+                found.append(word.lower())
+            word = ""
+    found = list(dict.fromkeys(found))
+    return [w for w in found if w not in STOP_WORDS] or found
 
 
 def public(prefix=""):
@@ -559,86 +622,110 @@ class Store:
         )
 
     def search_history(self, query, limit=8, exclude_chat=None, after=None, before=None, coverage=COVERAGE, excerpts=2):
-        """Earlier conversations that mention `query` (a string, or several wordings of the same thing): the
-        user's messages and Relay's public replies, grouped by conversation, best match first, as
-        [{chat_id, title, date, matches: [{role, date, excerpt}]}] (the `excerpts` best matches of each). Words match by their stem and any of them
-        counts; rarer words weigh more (bm25). `after` / `before` (timestamps) keep it to a stretch of time. The
-        conversation the agent is in (`exclude_chat`) is left out: the agent reads that one anyway. `coverage`: how
-        much of one wording's word weight a conversation must hold (1: every word of it that is known anywhere)."""
+        """Earlier conversations that speak of `query` (a string, or several wordings of the same thing): the
+        user's messages and Relay's public replies, by conversation, best first, as
+        [{chat_id, title, date, matches: [{role, date, excerpt}]}] (the `excerpts` best matches of each). Words
+        match by their stem; a conversation is found when it holds enough of one wording (`coverage`, see
+        covering). `after` / `before` (timestamps) keep it to a stretch of time. The conversation the agent is in
+        (`exclude_chat`) is left out: the agent reads that one anyway. `coverage`: the share of one wording's word
+        weight a conversation must hold (1: every word of it)."""
         queries = [query] if isinstance(query, str) else list(query)
-        wordings = [list(dict.fromkeys(w.lower() for w in re.findall(r"[^\W_]+", q, re.UNICODE) if len(w) > 1))
-                    for q in queries]
+        wordings = [search_words(q) for q in queries]
         words = list(dict.fromkeys(w for ws in wordings for w in ws))[:24]
         if not words:
             return []
-        where = f"WHERE {public('m.')} AND m.chat_id IS NOT ? AND m.created>=? AND m.created<? AND "
-        args = (*PUBLIC_SOURCES, exclude_chat, after or 0, before if before is not None else float("inf"))
         try:
             self.rows("SELECT 1 FROM messages_fts LIMIT 0")
             fts = True
         except sqlite3.OperationalError:  # no FTS5: plain substring matches, newest first
             fts = False
-        kept = self.covering(wordings, words, where, args, fts, coverage)
-        if not kept:
-            return []
-        among = f"m.chat_id IN ({','.join('?' for _ in kept)}) AND "
+        lo, hi = after or 0, before if before is not None else float("inf")
+        kept = self.covering([[w for w in ws if w in words] for ws in wordings], words, exclude_chat, lo, hi, fts, coverage)
+        # Each conversation's own best messages: taken from one list of matching messages, a long conversation
+        # filled it and the others that had passed were never listed.
         if fts:
-            rows = self.rows(
-                "SELECT m.chat_id,c.title,m.role,m.content,m.created FROM messages_fts JOIN messages m ON m.rowid=messages_fts.rowid "
-                f"JOIN chats c ON c.id=m.chat_id {where}{among}messages_fts MATCH ? ORDER BY bm25(messages_fts) LIMIT ?",
-                (*args, *kept, " OR ".join(f'"{w}"' for w in words), limit * 6),
-            )
+            best = ("SELECT c.title,m.role,m.content,m.created FROM messages_fts JOIN messages m ON m.rowid=messages_fts.rowid "
+                    f"JOIN chats c ON c.id=m.chat_id WHERE {public('m.')} AND m.chat_id=? AND m.created>=? AND m.created<? "
+                    "AND messages_fts MATCH ? ORDER BY bm25(messages_fts) LIMIT ?")
+            match = (" OR ".join(f'"{w}"' for w in words),)
         else:
-            rows = self.rows(
-                f"SELECT m.chat_id,c.title,m.role,m.content,m.created FROM messages m JOIN chats c ON c.id=m.chat_id {where}{among}("
-                + " OR ".join("m.content LIKE ?" for _ in words) + ") ORDER BY m.created DESC LIMIT ?",
-                (*args, *kept, *(f"%{w}%" for w in words), limit * 6),
-            )
-        zone, chats = self.zone(), {}
-        for row in rows:
-            if row["chat_id"] not in chats and len(chats) >= limit:
+            best = ("SELECT c.title,m.role,m.content,m.created FROM messages m JOIN chats c ON c.id=m.chat_id "
+                    f"WHERE {public('m.')} AND m.chat_id=? AND m.created>=? AND m.created<? AND ("
+                    + " OR ".join("m.content LIKE ?" for _ in words) + ") ORDER BY m.created DESC LIMIT ?")
+            match = tuple(f"%{w}%" for w in words)
+        zone, found = self.zone(), []
+        for chat_id in kept[:limit]:
+            rows = self.rows(best, (*PUBLIC_SOURCES, chat_id, lo, hi, *match, excerpts))
+            if not rows:
                 continue
-            chat = chats.setdefault(row["chat_id"], {
-                "chat_id": row["chat_id"], "title": row["title"], "date": self.local_day(row["created"], zone), "matches": [],
+            # The best-matching conversation is most likely the one meant: it is quoted at three times the
+            # length, so a reply of several lines is read whole and not finished from imagination.
+            width = 220 if found else 660
+            found.append({
+                "chat_id": chat_id, "title": rows[0]["title"], "date": self.local_day(rows[0]["created"], zone),
+                "matches": [{"role": row["role"], "date": self.local_day(row["created"], zone),
+                             "excerpt": excerpt(row["content"], words, width=width)} for row in rows],
             })
-            if len(chat["matches"]) < excerpts:
-                # The best-matching conversation is most likely the one meant: it is quoted at three times the
-                # length, so a reply of several lines is read whole and not finished from imagination.
-                best = next(iter(chats)) == row["chat_id"]
-                chat["matches"].append({
-                    "role": row["role"], "date": self.local_day(row["created"], zone),
-                    "excerpt": excerpt(row["content"], words, width=660 if best else 220),
-                })
-        return list(chats.values())
+        return found
 
-    def covering(self, wordings, words, where, args, fts, coverage=COVERAGE):
-        """The conversations whose matching words carry at least `coverage` of one wording's weight, the weight of a
-        word being its BM25 IDF across all messages (the rarer, the heavier). Any single word matching is not
-        enough: "temperature in New York now" must not find chats that only say "in", "new" and "now". A word no
-        message contains weighs nothing: it can match nowhere (and recall's other wordings are meant to miss)."""
-        test = "messages_fts MATCH ?" if fts else "content LIKE ?"
-        source = "messages_fts" if fts else "messages"
+    def covering(self, wordings, words, exclude_chat, lo, hi, fts, coverage=COVERAGE):
+        """The conversations that hold at least `coverage` of one wording's weight, best first.
+
+        A word weighs by how few conversations have it (the IDF of BM25, counted by conversation, over every
+        conversation there is but the one left out: that one holds the request the search is made for, and
+        counted, it made each word of the request look more common than it is). By message it was wrong: a message is a line or two, so every word is in few of
+        them and "did" weighed more than "order". A word no conversation has weighs as much as a word one
+        conversation has, and no conversation holds it: left out, a search for a product nobody had spoken of
+        yet ("Makita DF012 price") was a search for its common words ("price") and found every conversation that
+        had those. Any single word matching is not enough: "temperature in New York now" must not find chats
+        that only say "new".
+
+        The order is by the weight of all the search's words a conversation holds, a word counting for more
+        the more of the conversation's messages (in the stretch of time) have it."""
+        join = ("messages_fts JOIN messages m ON m.rowid=messages_fts.rowid" if fts else "messages m") + " JOIN chats c ON c.id=m.chat_id"
+        test = "messages_fts MATCH ?" if fts else "m.content LIKE ?"
         found = (lambda w: f'"{w}"') if fts else (lambda w: f"%{w}%")
-        total = self.rows(f"SELECT count(*) AS n FROM {source}")[0]["n"]
+        total = self.rows(
+            f"SELECT count(DISTINCT m.chat_id) AS n FROM messages m JOIN chats c ON c.id=m.chat_id WHERE {public('m.')} "
+            "AND m.chat_id IS NOT ?", (*PUBLIC_SOURCES, exclude_chat),
+        )[0]["n"]
         weight, holders = {}, {}
         for w in words:
-            if not (n := self.rows(f"SELECT count(*) AS n FROM {source} WHERE {test}", (found(w),))[0]["n"]):
-                continue
-            weight[w] = max(math.log((total - n + 0.5) / (n + 0.5)), 1e-6)  # as FTS5's bm25 weighs it
-            join = "messages_fts JOIN messages m ON m.rowid=messages_fts.rowid" if fts else "messages m"
-            holders[w] = {r["chat_id"] for r in self.rows(
-                f"SELECT DISTINCT m.chat_id FROM {join} {where}{'messages_fts MATCH ?' if fts else 'm.content LIKE ?'}",
-                (*args, found(w)),
-            )}
+            rows = self.rows(
+                f"SELECT m.chat_id, SUM(m.created>=? AND m.created<?) AS n FROM {join} WHERE {public('m.')} AND m.chat_id IS NOT ? "
+                f"AND {test} GROUP BY m.chat_id",
+                (lo, hi, *PUBLIC_SOURCES, exclude_chat, found(w)),
+            )
+            n = max(len(rows), 1)
+            weight[w] = math.log(1 + (total - n + 0.5) / (n + 0.5))  # never 0, as Lucene counts it
+            holders[w] = {r["chat_id"]: r["n"] for r in rows if r["n"]}
+        passed = set()
+        for ws in wordings:
+            whole = sum(weight[w] for w in ws)
+            for chat in set().union(*(holders[w] for w in ws)):
+                if sum(weight[w] for w in ws if chat in holders[w]) >= coverage * whole - 1e-9:
+                    passed.add(chat)
 
-        def covers(chat):
-            for ws in wordings:
-                known = [w for w in ws if w in weight]
-                if known and sum(weight[w] for w in known if chat in holders[w]) >= coverage * sum(weight[w] for w in known) - 1e-9:
-                    return True
-            return False
+        def held(chat):
+            return sum(weight[w] * n / (n + 1) for w in words if (n := holders[w].get(chat)))
 
-        return sorted(chat for chat in set().union(*holders.values()) if covers(chat)) if holders else []
+        return sorted(passed, key=lambda chat: (-held(chat), chat))
+
+    def conversations_with(self, words, exclude_chat=None):
+        """({word: how many conversations have it}, how many conversations there are), the one left out not
+        counted. Words match by their stem. Needs the search index (sqlite3.OperationalError without FTS5)."""
+        total = self.rows(
+            f"SELECT count(DISTINCT m.chat_id) AS n FROM messages m JOIN chats c ON c.id=m.chat_id WHERE {public('m.')} "
+            "AND m.chat_id IS NOT ?", (*PUBLIC_SOURCES, exclude_chat),
+        )[0]["n"]
+        have = {}
+        for w in words:
+            have[w] = self.rows(
+                "SELECT count(DISTINCT m.chat_id) AS n FROM messages_fts JOIN messages m ON m.rowid=messages_fts.rowid "
+                f"JOIN chats c ON c.id=m.chat_id WHERE {public('m.')} AND m.chat_id IS NOT ? AND messages_fts MATCH ?",
+                (*PUBLIC_SOURCES, exclude_chat, f'"{w}"'),
+            )[0]["n"]
+        return have, total
 
     def conversations_between(self, after=None, before=None, limit=12, exclude_chat=None):
         """The conversations active in a stretch of time (timestamps; None for open), newest first, as

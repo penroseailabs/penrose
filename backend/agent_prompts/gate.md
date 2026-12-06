@@ -63,6 +63,8 @@ work: delegate them.
 
 {{memories}}
 
+{{related}}
+
 {{evidence}}
 
 {{capabilities}}

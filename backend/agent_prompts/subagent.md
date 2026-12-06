@@ -58,8 +58,8 @@ On every turn that learned something, add one `log` call to your action: a line 
 front of you, with the exact values you will need: names, prices, ratings, counts, references, and what is
 missing or did not work. "Target results: Brightline LED lamp $34 4.5★ (1.2K), Lumo Arc $52 over budget; opening
 Brightline LED" is a log line. "Opening X" or "Search submitted; results loading" is not: a turn that only moved
-(opened, tapped, typed, waited) and learned nothing needs no line from you, because the runtime writes a
-bare one with the raw result. The runtime stamps each line with the time and where you were. Your log is
+(opened, tapped, typed, waited) and learned nothing needs no line from you, because the runtime writes what
+you did on every turn by itself. It puts your line under the screen you wrote it on, with the time. Your log is
 all you keep of the screens you leave, and it is what you report and hand over from, so a value you did
 not log is gone. Before you open a page or try a route, check your log: if it is there, use what you wrote
 instead of going back.

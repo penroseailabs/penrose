@@ -72,7 +72,7 @@ the content the app shows is in a database SQLite can read.
 
 The rule that comes out of it: **a Highway is for apps whose content is the user's own and stored on the phone**:
 conversations, contacts, calendars, files. For an app that is a window on a server's catalog, the faster reads are
-the ones already built on the screen side: a web page read whole (`read_page`), deep links, and one look that reads
+the ones already built on the screen side: a web page read whole (Page text), deep links, and one look that reads
 a whole list.
 
 ### The general form: show the agent the tables and let it write the SQL (evaluated 2026-12-04, not built)
@@ -167,7 +167,7 @@ Ranked by how many model turns each saves; a model turn is 2 to 6 s, a phone act
 | **Jump to a screen** (links, an app's own activity started with extras, app shortcuts) | Navigating to it: 3 to 6 turns | Built: `open_link`, and `open` with an activity and text extras on the ops lane (`bridge/ops.py`), used by `open_chat`. An app's exported activities and shortcuts could be listed for the agent per app. |
 | **One call with a known outcome** (`app_action`, `type_and_submit`, bursts) | A turn per tap, and a look after each | Built. Each new Highway action should end in a state the data confirms. |
 | **Outcomes from data instead of a look** | "Did it send?" checks: 1 to 2 turns | Built for WhatsApp (status tags). General form: the bridge reports a database write as an event, so `wait_for` wakes on "the message row appeared" instead of on pixels. Not built. |
-| **Read a web page whole** (`read_page`, Chrome over DevTools) | Scrolling a page | Built; this is the lever for server-driven shopping and booking sites. |
+| **Read a web page whole** (Page text, read by the runtime each turn; Chrome over DevTools) | Scrolling a page | Built; this is the lever for server-driven shopping and booking sites. |
 | **Notifications as events** | Opening an app to see what arrived | Built (`notifications.py`). |
 | **In-process SQL through the bridge** | The copy for large databases; reading SQLCipher stores (Signal) | Not built. The Xposed module already runs inside each app; a `query` command there would run the SELECT on the app's own open connection: no copy, encrypted stores readable, cost independent of size. The largest single step after this one. |
 | **Reply from the notification** (RemoteInput) | Opening the chat to answer | Not built, not tested. Works for any messenger that offers "Reply" on its notification; it is the app's own send path, so the server sees it. |

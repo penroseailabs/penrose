@@ -70,6 +70,8 @@ ALLOWED = (
 # The guided Google sign-in on the computer's phone (api/devices.py), for a user who is never at the computer: start,
 # follow and stop it, and answer what it asks (the account's phone number, the password, Google's terms).
 SIGNIN = re.compile(r"/api/devices/[A-Za-z0-9_-]{1,40}/google/signin(/phone|/password|/agree)?")
+# Where the user is, sent with each message from the phone app: the task runs there (frontend/src/lib/location.ts).
+LOCATION = re.compile(r"/api/devices/[A-Za-z0-9_-]{1,40}/location")
 APPROVAL_SECONDS = 600
 RETRY_SECONDS = (1, 2, 5, 10, 20, 30)
 MAX_FRAME = 4 * 1024 * 1024
@@ -181,7 +183,7 @@ def notice(chat: dict) -> dict:
 
 
 def allowed(method: str, path: str) -> bool:
-    if SIGNIN.fullmatch(path):
+    if SIGNIN.fullmatch(path) or (method == "POST" and LOCATION.fullmatch(path)):
         return True
     for methods, prefix, exact in ALLOWED:
         if methods and method not in methods:

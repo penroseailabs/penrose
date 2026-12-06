@@ -967,7 +967,7 @@ class Ops:
         if (node := list_around(snapshot, el)) is None:
             raise OpError(f"{where} is not a list, nor a row of one")
         if node.get("virtual") or node.get("dom") or str(node.get("h")).startswith(("cdp:", "ua:")):
-            raise OpError(f"{where} is drawn by Compose or a web page, which keeps no adapter: scroll it, or read_page a web page")
+            raise OpError(f"{where} is drawn by Compose or a web page, which keeps no adapter: scroll it; a web page is whole in Page text")
         r = await self.device.call("list_data", h=node["h"], process=el.process, limit=start + limit)
         if not r.get("ok", True):
             raise OpError(f"{r.get('error')} (on {where})")
@@ -995,7 +995,7 @@ class Ops:
         el = resolve(screen, op.get("target"))
         where = describe_element(el)
         if el.node.get("virtual") or el.node.get("dom") or str(el.node.get("h")).startswith(("cdp:", "ua:")):
-            raise OpError(f"{where} is drawn by Compose or a web page: read_page reads a page, and Screen shows the rest")
+            raise OpError(f"{where} is drawn by Compose or a web page: a web page is whole in Page text, and Screen shows the rest")
         r = await self.device.call("text", h=el.node["h"], process=el.process, start=start, limit=LIST_CHARS)
         if not r.get("ok", True):
             raise OpError(f"{r.get('error')} (on {where})")

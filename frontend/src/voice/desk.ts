@@ -550,6 +550,10 @@ export class Desk extends EventTarget {
   private toolItems: string[] = []; // its calls and their results in the conversation, taken out when it ends
   private rounds = 0; // tool calls made in it
   private routed = false; // one of them handed the user's words over: what follows in the chain is words, not calls
+  private words: string[] = []; // the user's lines it follows: out of the conversation once handed over
+  // The calls the reply in flight has written, run when it is done: only then is it known whether it shares the
+  // user's words out among several errands.
+  private written: { item: NonNullable<Realtime["item"]>; forUser: boolean }[] = [];
   private calls = 0; // tools running now
   private acked = false; // the user has heard a word of it ("Checking.")
   private holding = false; // the reply in flight follows a tool: its sound waits for its end (it may only call again)
@@ -830,6 +834,7 @@ export class Desk extends EventTarget {
       this.stateItem = "";
       this.toolItems = [];
       this.lines = [];
+      this.words = [];
       this.endChain();
       for (const item of opened.items) this.post({ type: "conversation.item.create", item: { ...item, id: this.line() } });
       for (const pcm of this.waiting.splice(0)) this.send(pcm); // after the memory, so the words land in context
@@ -986,9 +991,30 @@ export class Desk extends EventTarget {
     }
   }
 
-  /** A chain is over: its tool calls and their results leave the conversation (the state shows what they did). */
+  /** A chain is over: its tool calls and their results leave the conversation (the state shows what they did), and
+   *  so do the user's words it handed to an errand. */
   private endChain() {
     for (const id of this.toolItems.splice(0)) this.remove(id);
+    this.dropHanded();
+    this.rounds = 0;
+    this.routed = false;
+    this.acked = false;
+  }
+
+  /** The user's words this chain follows leave the conversation once a tool has handed them to an errand: they are
+   *  that errand's now (the state shows them under it). Left in, the desk read the next thing said ("Also, find me
+   *  somewhere to eat") as more of them, handed both to the errand again and started a second one as well. */
+  private dropHanded() {
+    const handed = this.routed ? new Set(this.words) : new Set<string>();
+    this.words = [];
+    if (!handed.size) return;
+    this.lines = this.lines.filter((l) => !handed.has(l.id));
+    for (const id of handed) this.remove(id);
+  }
+
+  /** The user's words begin a new chain: what follows them is heard at once. */
+  private newChain() {
+    this.dropHanded(); // a chain still running when they spoke again has handed its words over by now, or never will
     this.rounds = 0;
     this.routed = false;
     this.acked = false;
@@ -1086,7 +1112,11 @@ export class Desk extends EventTarget {
     const why = (["user", "opened", "news", "tool", "progress", "answered"] as Why[]).find((w) => wants.has(w));
     if (!why) return;
     if (why === "answered") this.due = []; // a greeting tells no news
-    for (const item of this.outbox.splice(0)) this.post({ type: "conversation.item.create", item: { ...item, id: this.line() } });
+    for (const item of this.outbox.splice(0)) {
+      const id = this.line();
+      this.words.push(id);
+      this.post({ type: "conversation.item.create", item: { ...item, id } });
+    }
     this.prune();
     this.remove(this.stateItem);
     this.stateItem = `state_${++this.seq}`;
@@ -1197,11 +1227,8 @@ export class Desk extends EventTarget {
           this.blip = false;
           if (event.item_id) this.ignored.add(event.item_id);
         } else {
-          // The user's words begin a new chain: what follows them is heard at once.
           this.wants.add("user");
-          this.rounds = 0;
-          this.routed = false;
-          this.acked = false;
+          this.newChain();
           this.timing.turn = Date.now();
           const turn = this.timing.turn;
           window.clearTimeout(this.nodWait);
@@ -1209,6 +1236,7 @@ export class Desk extends EventTarget {
           if (event.item_id) {
             this.pendingTranscripts.add(event.item_id);
             this.line(event.item_id);
+            this.words.push(event.item_id);
             if (this.overDesk) this.echoes.add(event.item_id);
           }
         }
@@ -1238,11 +1266,10 @@ export class Desk extends EventTarget {
           late = !(this.active && this.why.has("user")) && !this.wants.has("user");
           if (late) {
             this.wants.add("user");
-            this.rounds = 0;
-            this.routed = false;
-            this.acked = false;
+            this.newChain();
             this.timing.turn = Date.now();
           }
+          this.words.push(event.item_id);
         }
         if (event.item_id && this.echoes.delete(event.item_id) && this.isEcho(text)) {
           // A turn that began over the desk's voice and is the desk's own words: the microphone heard the
@@ -1339,10 +1366,15 @@ export class Desk extends EventTarget {
           if (this.forUser) this.wants.add("user");
         } else if (event.item?.type === "function_call") {
           this.called = true;
-          void this.call(event.item, this.forUser);
+          this.written.push({ item: event.item, forUser: this.forUser });
         }
         break;
       case "response.done": {
+        // One reply that hands the user's words to more than one errand shares them out: each errand is sent the
+        // part the desk wrote for it (sent their whole turn, the errand already at work took on the other's ask).
+        const written = this.written.splice(0);
+        const split = written.filter((c) => WORDS.has(c.item.name || "")).length > 1;
+        for (const c of written) void this.call(c.item, c.forUser, split);
         const held = this.held.splice(0);
         // Whether the user hears (or heard) anything of this reply.
         let voiced = this.spoke && !this.superseded;
@@ -1403,7 +1435,7 @@ export class Desk extends EventTarget {
    *  something is left to say: a routing tool's result only confirms where the words went (the desk said that
    *  before calling, when it did), but a reply it read or a search it made is what the user asked for, and a
    *  problem must be told. */
-  private async call(item: NonNullable<Realtime["item"]>, forUser: boolean) {
+  private async call(item: NonNullable<Realtime["item"]>, forUser: boolean, split = false) {
     this.emit("tool", item.name || "");
     this.calls++;
     // Whether the user has heard what the desk is doing: in this reply (unless its sound is held), or earlier in
@@ -1421,6 +1453,7 @@ export class Desk extends EventTarget {
         provider,
         models,
         for_user: forUser,
+        split,
       });
       output = done.output;
       failed = !!done.result.error;
@@ -1575,8 +1608,7 @@ export class Desk extends EventTarget {
     void api("/voice/desk/log", "POST", { role: "user", text }).catch(() => {});
     this.outbox.push({ type: "message", role: "user", content: [{ type: "input_text", text }] });
     this.wants.add("user");
-    this.rounds = 0;
-    this.acked = false;
+    this.newChain();
     if (!this.ws) void this.connect();
     this.drain();
   }
@@ -1665,6 +1697,7 @@ export class Desk extends EventTarget {
     this.wants.clear();
     this.lost.clear();
     this.outbox = [];
+    this.written = [];
     this.held = [];
     this.holding = false;
     this.superseded = false;

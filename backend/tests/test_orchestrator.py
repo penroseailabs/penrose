@@ -108,10 +108,10 @@ async def test_a_failed_step_is_run_again_with_the_orchestrators_note_and_what_t
     assert retry["note_from_orchestrator"] == "try again"
     previous = json.loads(retry["previous_attempt"])
     assert previous["report"]["summary"] == "The OTP screen never came."
-    assert [line.split(" | ", 1)[1] for line in previous["log"]] == ["App open on the login screen"]
+    assert [line.split(" | ", 1)[1] for line in previous["log"] if " | " in line] == ["App open on the login screen"]
     assert "tapped [1] Continue" in previous["last_actions"][0]
     log_part = next(v for k, v in retry.items() if k.startswith("Your log"))
-    assert log_part.endswith("(nothing yet)")  # a new attempt starts its own log
+    assert log_part == "@ com.example MainActivity"  # a new attempt starts its own log: only where it is
     assert state["plan"][0]["attempts"] == 2 and state["plan"][0]["status"] == "done"
 
 
@@ -146,8 +146,8 @@ async def test_an_unfinished_handover_is_evaluated_and_a_rewritten_step_keeps_wh
     assert "problem" not in seen[1]["plan"][0]
     retry = json.loads(attempts[5]["previous_attempt"])
     assert retry["goal"] == "Log in to Instacart" and retry["report"]["status"] == "unfinished"
-    assert [line.split(" | ", 1)[1] for line in retry["log"]] == ["The Login button has no number"] * 4 and retry["screens"]
-    assert retry["log"][0].startswith("T+00:00 @ com.example MainActivity | ")  # where it was, said once
+    assert [line.split(" | ", 1)[1] for line in retry["log"] if " | " in line] == ["The Login button has no number"] * 4 and retry["screens"]
+    assert [line for line in retry["log"] if line.startswith("@")] == ["@ com.example MainActivity"]  # where it was, said once
     assert attempts[5]["note_from_orchestrator"] == "continue from the handover"
     assert state["plan"][0]["goal"] == "Log in on the Instacart website" and state["plan"][0]["status"] == "done"
 

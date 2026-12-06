@@ -125,14 +125,19 @@ def test_a_working_errand_shows_what_it_does_what_is_on_the_phone_and_its_notes(
     step = {**new_step(step_spec("order")), "status": "running", "app": {"name": "DoorDash", "package": "com.dd.doordash"},
             "sessions": {"subagent": {
                 "progress": "[now] Add 1 x Pad Thai, large\n[next] Checkout",
-                "log": ["T+00:06 @ app.relay.home HomeActivity | (runtime) open_app(com.dd.doordash) -> opened",
-                        "T+00:34 @ com.dd.doordash CartActivity | Cart open: 1 x Pad Thai [48] (Large), total 21.40"]}}}
+                "log": ["@ app.relay.home HomeActivity", "  T+00:06 open_app(com.dd.doordash) -> opened →",
+                        '@ com.dd.doordash "Your cart"', "  T+00:34 | Cart open: 1 x Pad Thai [48] (Large), total 21.40",
+                        "  T+00:35 tapped [48] Pad Thai via touch"]}}}
     put_run(store, "aaaaaa1111", "running", plan=[step],
             notes=["Request: the usual pad thai.", "DoorDash usual is Thai Basil Kitchen.", "Large costs 16.50.", "Next: place it."])
     mine = errand(deskstate.state(store)["text"], "aaaaaa")
     assert "doing: Add 1 x Pad Thai, large" in mine
     assert "on the phone now (DoorDash): Cart open: 1 x Pad Thai (Large), total 21.40" in mine  # no element numbers
-    assert "(runtime)" not in mine and "com.dd." not in mine
+    assert "open_app" not in mine and "tapped" not in mine and "com.dd." not in mine  # the agent's own words only
+    # A log kept before the log was written screen by screen: the runtime's lines were marked.
+    old = {"log": ["T+00:06 @ app.relay.home HomeActivity | (runtime) open_app(com.dd.doordash) -> opened",
+                   "T+00:34 @ com.dd.doordash CartActivity | Cart open, total 21.40", "T+00:35 | (runtime) tapped Pad Thai"]}
+    assert deskstate.on_phone(step, old) == ("DoorDash", "Cart open, total 21.40")
     notes = [line.strip() for line in mine.splitlines() if line.startswith("     - ") and "user," not in line]
     assert notes == ["- DoorDash usual is Thai Basil Kitchen.", "- Large costs 16.50.", "- Next: place it."]  # the last three
 
@@ -808,6 +813,15 @@ async def test_words_the_desk_heard_differently_go_beside_the_transcript(store):
     desk.write(store, "assistant", {"text": "Okay."})
     desk.write(store, "user", {"text": "Add that to the cart."})
     assert desk.their_words(store, "add that") == "Add that to the cart."
+
+
+async def test_a_turn_shared_out_sends_each_errand_its_own_part(store):
+    # One reply handed one turn to two errands: each is sent what the desk wrote for it, the whole turn only beside.
+    desk.write(store, "user", {"text": "Text Sam the tracking link. Also find a taco place nearby."})
+    assert desk.their_words(store, "Find a taco place nearby.", split=True) == (
+        "Find a taco place nearby.\n\n[the user's whole turn, shared out among several errands: only the part above "
+        'is for you. Their exact words, for its numbers and names: "Text Sam the tracking link. Also find a taco place nearby."]'
+    )
 
 
 async def test_the_same_words_are_not_passed_on_twice(store):

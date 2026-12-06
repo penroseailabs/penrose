@@ -182,8 +182,6 @@ class Settings(BaseSettings):
     # progress and older actions, so a long session stays as short to read as a new one. The log already
     # compacts each turn as it goes, so this only keeps a very long session's log from growing. 0: never.
     phone_checkpoint_turns: int = Field(default=25, ge=0, le=100)
-    # The most characters of a web page read_page shows (about a quarter as many tokens); the rest is cut.
-    page_read_chars: int = Field(default=12000, ge=1000, le=50000)
     # After an action, the longest the look waits for the screen to stop changing. A tap or typed text waits only
     # until the app's bridge sees no layout for settle_quiet_ms (usually 150-250 ms in all); keys, swipes and
     # launches, which the app cannot see coming, wait all of it.

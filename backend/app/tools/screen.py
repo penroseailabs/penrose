@@ -6,8 +6,8 @@ Interactions the screen offers). Phone agents act only on numbered elements, nev
 action did and what it learned, so a long session reads as a short story instead of a list of raw actions.
 `note` is the verifier's: what it will need later, since old screens are not kept. `progress` is the agent's
 own plan for its step, the one thing besides the brief that stays in front of it every turn: the
-orchestrator's task list, one level down. `read_page` reads a whole web page in one call instead of
-scrolling through it a screen at a time. `clip` keeps a picture from the screen for the user's answer
+orchestrator's task list, one level down. There is no tool to read a web page: the runtime reads the whole
+page each time it reads the screen (runtime.phone.read_page). `clip` keeps a picture from the screen for the user's answer
 (runtime/pictures.py): the agent names the element, the runtime cuts it out of one screenshot.
 """
 
@@ -23,7 +23,7 @@ class Log(Tool):
     you: what your last action showed (from Last result and the screen), with the exact values you will need
     (names, prices, ratings, counts, references, what is missing or did not work). It is all you keep of the
     screens you leave: your log is shown back to you every turn, the screens are not, and the runtime adds
-    where you were. A turn that only moved and learned nothing needs none: the runtime logs its raw result.
+    where you were. A turn that only moved and learned nothing needs none: the runtime logs what you did.
     It joins the turn's action and does nothing on the phone. Never a code or a password."""
 
     tool: Literal["log"] = "log"
@@ -40,22 +40,6 @@ class Note(Tool):
 
     tool: Literal["note"] = "note"
     text: str = Field(description="One line, e.g. 'Cart total $11.98 for 2 × Horizon Organic whole milk'.")
-
-
-class ReadPage(Tool):
-    """Read the whole web page on screen again (Chrome or a web page inside an app): every element of it,
-    including everything below the screen, read as Screen reads them (text and labels such as ratings), in
-    your next turn. A page is read for you the turn it opens (open_link, a tap, a search), and its Page
-    text stays in your state while you are on it: never scroll a web page to read it. Call read_page only
-    for a page that changed in place (more rows loaded after a scroll, a search on the same page) or whose
-    text is missing (it was still loading). It may join any turn and runs last, after the turn's other
-    actions. It has no element numbers: scroll only to reach an element you need to tap. Its images are
-    numbered in page order ((image 3 "its alt text")) so that clip can keep one with page_image=3 while
-    the text is shown. A list that loads more as you scroll shows only what has loaded."""
-
-    tool: Literal["read_page"] = "read_page"
-    start: int = Field(0, description="Where to read on from in a long page: the character its Page text says "
-                                      "the shown part ends at. 0 (the default): from the top.")
 
 
 class AppAction(TurnTool):

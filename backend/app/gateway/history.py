@@ -19,14 +19,21 @@ Left out:
   searches above), sign-in and verification pages, addresses on this computer or the home network, pages with no
   title.
 
+A new request is also given what it brings to mind of this (runtime/related.py, `related` below). That must not
+wait for the phone, so it is answered from what was last read, kept in memory: the searches and pages as above,
+with the stems of their words. The phone is read again behind the answer, for the next request, and when it comes
+up; a phone that is off, starting or busy is simply not read, and the request gets what is there, or nothing.
+
 Measured on a test phone: thousands of visits, most of them synced from the account's other devices; after the
 above, a few thousand visits of some hundreds of pages and searches. A two-word match takes 4 ms; the copy takes a second when
 Chrome wrote since the last one (6.6 MB).
 """
 
+import asyncio
 import json
 import logging
 import re
+import sqlite3
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -36,7 +43,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..config import settings
-from . import app_data, core
+from ..store import rarity, stems_of
+from . import app_data, core, watch
 
 router = APIRouter()
 log = logging.getLogger("gateway.history")
@@ -62,6 +70,10 @@ LOCAL = re.compile(r"localhost|[\d.]+|\[[\da-f:]+\]|.*\.(local|lan|home|internal
 OWN_ID = re.compile(r'"cache_guid":"([^"]{8,64})"')
 
 recorded = set()  # slots whose own sync id is in the file
+RELATED_LINES = 5  # of what a new request brings to mind
+RELATED_ITEMS = 8  # the searches and pages those lines are made from
+known = {}  # slot -> Known: its history as last read, for `related`
+reading = {}  # slot -> the read under way
 
 
 class SearchRequest(BaseModel):
@@ -255,3 +267,99 @@ async def search(slot: str, body: SearchRequest):
     if not queries:
         raise HTTPException(422, "Give at least one query.")
     return {"results": core.scrub(await history(slot, queries), core.redactions.get(slot, set()))}
+
+
+# --- what a new request brings to mind ------------------------------------------------------------------------
+
+
+class RelatedRequest(BaseModel):
+    words: dict[str, float] = Field(min_length=1, max_length=40)
+    least: float = Field(gt=0)
+
+
+class Known:
+    """A phone's history as last read: each search the user typed and each page they went to on their other
+    devices, with its visits and the stems of its words (a page's are its title's and its site's)."""
+
+    def __init__(self, stamp, own, zone, pages, searches):
+        self.stamp, self.own, self.zone = stamp, own, zone
+        items = {}
+        for url, title, at, guid in pages:
+            if guid not in own and (page := page_of(url, title, [])):
+                item = items.setdefault(("page", page[0], same_page(page[1])), {"text": f"{page[1]} {page[0]}", "visits": []})
+                item["visits"].append((url, title, at, guid))
+        for term, at, guid in searches:
+            if guid not in own:
+                items.setdefault(("search", term), {"text": term, "visits": []})["visits"].append((term, at, guid))
+        self.kinds = [key[0] for key in items]
+        self.visits = [item["visits"] for item in items.values()]
+        self.having = defaultdict(list)  # stem -> the items that have it
+        for index, stems in enumerate(stems_of([item["text"] for item in items.values()])):
+            for stem in stems:
+                self.having[stem].append(index)
+
+    def brought(self, weights, least):
+        """The lines for a request, as a look-up's are written. `weights`: {a word of the request: how much it
+        tells among the user's conversations}. In a search or a page the word weighs that, or less when many of
+        them have it (store.rarity); one is taken when its words weigh `least` together, the heaviest first."""
+        score = defaultdict(float)
+        for (_, common), stems in zip(weights.items(), stems_of(list(weights)), strict=True):
+            got = set.intersection(*(set(self.having.get(stem, ())) for stem in stems)) if stems else set()
+            for index in got:
+                score[index] += min(rarity(len(got), len(self.kinds)), common)
+        best = sorted((i for i in score if score[i] >= least), key=lambda i: (-score[i], i))[:RELATED_ITEMS]
+        pages = sorted((visit for i in best if self.kinds[i] == "page" for visit in self.visits[i]), key=lambda v: -v[2])
+        searches = sorted((visit for i in best if self.kinds[i] == "search" for visit in self.visits[i]), key=lambda v: -v[1])
+        return found_lines([], pages, searches, set(), self.zone, RELATED_LINES, set())[0]
+
+
+async def read(slot):
+    """Read the phone's history into `known`. Nothing here is waited for by a request."""
+    own = await own_devices(slot)
+    answer = await app_data.query(slot, app_data.Query(package=CHROME, file="History", folder=FOLDER, queries={
+        "pages": [PAGES.format(every="1"), []], "searches": [SEARCHES.format(every="1"), []]}))
+    if not answer.get("ok") or any(part.get("error") for part in answer["results"].values()):
+        return
+    if (had := known.get(slot)) and (had.stamp, had.own) == (answer["stamp"], own):
+        return  # Chrome wrote nothing since
+    pages, searches = answer["results"]["pages"]["rows"], answer["results"]["searches"]["rows"]
+    known[slot] = await asyncio.to_thread(Known, answer["stamp"], own, zone_of(answer.get("utc_offset")), pages, searches)
+
+
+def read_behind(slot):
+    """Start reading the phone's history again, unless a read is under way or the phone is not up."""
+    if slot in reading or not watch.ready(slot):
+        return
+
+    async def run():
+        try:
+            await read(slot)
+        except Exception as exc:  # the phone went away, Chrome is not set up: the next request tries again
+            log.info("%s: Chrome's history was not read: %s", slot, str(exc)[:200])
+        finally:
+            reading.pop(slot, None)
+
+    reading[slot] = asyncio.create_task(run())
+
+
+async def came_up(slot):
+    read_behind(slot)
+
+
+watch.on_ready(came_up)
+
+
+@router.post("/history/related")
+async def related(body: RelatedRequest):
+    """What a new request brings to mind of the user's own browsing: {"lines": [...]}, from the history as last
+    read. Answered at once: the phone is not asked, and is read again behind the answer. Not a request on a
+    phone (no slot in its path): it wakes none and waits for none."""
+    lines = []
+    for slot in core.slots:
+        if not lines and (had := known.get(slot)):
+            try:
+                lines = core.scrub(had.brought(body.words, body.least), core.redactions.get(slot, set()))
+            except sqlite3.OperationalError:  # no FTS5 to stem the words with
+                lines = []
+        read_behind(slot)
+    return {"lines": lines}

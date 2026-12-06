@@ -53,7 +53,7 @@ MEMORIES_READ = 16  # memories read in full that a task keeps before it; a later
 # Of what every agent that talks to the user knows (runner.base_context), what changes while a task runs: the
 # conversation gains a line with every reply, a step puts a file on the phone, the user gives a value privately.
 # The orchestrator reads these after what stays the same for the whole task (decide).
-CHANGING = ("conversation", "request", "phone_files", "private_entries")
+CHANGING = ("conversation", "request", "related", "phone_files", "private_entries")
 # A report's status -> the step's. unfinished: the runtime ended the session and the subagent handed over.
 REPORTED = {"completed": "done", "failed": "failed", "needs_input": "needs_input", "unfinished": "unfinished"}
 

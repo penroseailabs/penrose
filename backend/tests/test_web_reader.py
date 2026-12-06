@@ -32,7 +32,7 @@ def test_a_web_paragraph_cut_by_the_page_reader_says_where_the_rest_is():
     text = {"cls": "web:text", "b": [0, 100, 1080, 300], "dom": True, "virtual": True, "text": words[:300] + "…", "cut": 315}
     screen = render(snapshot(page(text), pkg="com.android.chrome"))
     line = next(t for t in screen.text.splitlines() if "Terms of carriage" in t)
-    assert "(cut: read_page has all of it)" in line and len(line) < 260
+    assert "(cut: Page text has all of it)" in line and len(line) < 260
 
 
 def test_a_labelled_grid_says_its_name_on_its_first_member_only():

@@ -4,6 +4,7 @@ import re
 
 import pytest
 from app.agents.registry import HANDOVER, SUBAGENT, VERIFIER
+from app.bridge.screen import render, top_words
 from app.bridge.tools import MAX_BURST
 from app.config import settings
 from app.errors import DeviceError, NeedUser, PhoneSetupError
@@ -141,7 +142,9 @@ async def test_a_needs_input_report_needs_a_question(store):
     assert "NOT ACCEPTED: report needs_input needs question" in last_result(s.calls[1]["context"])
 
 
-LOG = "Your log, oldest first (time @ where you were | what you wrote)"
+LOG = ('Your log, oldest first ("@" a screen you were on, ×N your Nth time there; under it, in order, what you did '
+       'there and, after "|", what you wrote)')
+BACK_TO = "Screens you came back to (times you have been there | what you last wrote there)"
 
 
 async def test_the_log_is_kept_stamped_and_old_actions_leave_the_recent_list(store, monkeypatch):
@@ -150,13 +153,14 @@ async def test_the_log_is_kept_stamped_and_old_actions_leave_the_recent_list(sto
     def decide(text):
         n = turn_no(text)
         if n == 1:
-            assert section(text, LOG) == "(nothing yet)"
+            assert section(text, LOG) == "@ com.example MainActivity"  # where it is, before it has done anything
             return phone(log("Cart total $62"), click(1))
         if n == 4:
             lines = section(text, LOG).splitlines()
-            # Where it was is said once, then only when it changes; a turn without a line gets the runtime's.
-            assert lines[0] == "- T+00:00 @ com.example MainActivity | Cart total $62"
-            assert lines[1].startswith("- T+00:00 | (runtime) tapped [1] Continue") and len(lines) == 3
+            # The screen is said once, then only when it is another one. Under it: what the agent wrote, and what
+            # each turn did, which the runtime writes whether or not the agent wrote a line.
+            assert lines[:2] == ["@ com.example MainActivity", "  T+00:00 | Cart total $62"]
+            assert all(line.startswith("  T+00:00 tapped [1] Continue") for line in lines[2:]) and len(lines) == 5
             recent = section(text, "Recent actions, oldest first (1 earlier, summed up in your log)").splitlines()
             assert [line.split(".")[0] for line in recent] == ["2", "3"]
             assert section(text, "Screens so far, oldest first") is None  # the log says where it was
@@ -164,7 +168,7 @@ async def test_the_log_is_kept_stamped_and_old_actions_leave_the_recent_list(sto
         return phone(click(1))
 
     end, s = await run(store, decide, phone=FakePhone(lambda done: screen_of(f"Screen {done}")))
-    assert s.mem["log"][0].endswith(" | Cart total $62") and s.mem["notes"] == []
+    assert s.mem["log"][1].endswith(" | Cart total $62") and s.mem["notes"] == []
     assert clock(125) == "T+02:05"
 
 
@@ -186,7 +190,7 @@ async def test_the_verifier_keeps_notes_the_trail_and_many_actions(store, monkey
     assert end.passed and s.mem["notes"] == ["Cart total $62"]
 
 
-PAGE_TEXT = "Page text (the whole page, also what is below the screen; shown every turn while you stay on this page, so never scroll it to read it)"
+PAGE_TEXT = "Page text (the whole page as it is now, also what is below the screen: never scroll it to read it)"
 
 
 def web_page(h, url, title="Results", ready="complete"):
@@ -197,45 +201,58 @@ def page_shown(text):
     return section(text, PAGE_TEXT)
 
 
-async def test_read_page_joins_a_turn_and_the_page_stays_shown_while_on_it(store):
-    """The agent is already on the page (the runtime read nothing: the fake phone showed it from the start), asks
-    for it with read_page in the turn of a tap, and sees the text that turn and the turns after, as long as
-    the screen stays on the page."""
+async def test_a_web_page_on_screen_is_in_every_turn_whole_with_nothing_to_call(store):
+    """The agent is on a page from its first turn: the page's text is in that turn's state and in each turn
+    after it, read again whenever the screen was. The read is no action of the agent's: Last result has none."""
     screen = snapshot(web_page(5, "https://shop.example/s?q=tea"), element(1, "Continue"), pkg="com.android.chrome")
     tree = [{"dom": True, "wrole": "link", "text": "Mint candy $4", "c": [
         {"dom": True, "text": "4.5", "desc": "Rated 4.5 out of 5 stars"}]}]
 
     def decide(text):
         n = turn_no(text)
+        assert page_shown(text).splitlines() == ["Results https://shop.example/s?q=tea", "Mint candy $4",
+                                                 "  Rated 4.5 out of 5 stars"]
         if n == 1:
-            assert page_shown(text) is None
-            return phone(log("Results page open"), click(2), {"tool": "read_page"})
+            return phone(log("Results page open"), click(2))
         if n == 2:
-            assert last_result(text).startswith("tapped [2] Continue")
-            assert "read_page -> read the whole page" in last_result(text)
-            assert page_shown(text).splitlines() == ["Results https://shop.example/s?q=tea", "Mint candy $4",
-                                                     "  Rated 4.5 out of 5 stars"]
-            return phone(log("Mint $4, 4.5 stars"), click(2))
-        assert page_shown(text).startswith("Results https://shop.example/s?q=tea")  # still on the page: still shown
+            assert last_result(text).startswith("tapped [2] Continue") and "page" not in last_result(text)
+            return phone(log("Mint $4, 4.5 stars"))  # nothing on the phone: the screen is not read, nor the page
         return phone(report())
 
     phone_ = FakePhone(lambda done: screen)
     phone_.pages = {5: {"ok": True, "title": "Results", "url": "https://shop.example/s?q=tea", "nodes": tree}}
     end, s = await run(store, decide, phone=phone_)
     assert end.status == "completed"
-    assert s.phone.calls.count({"cmd": "web_page", "h": 5}) == 1  # read once, after the tap, through the page's handle
+    assert s.phone.calls.count({"cmd": "web_page", "h": 5}) == 2  # with each look: at the start, after the tap
 
 
-async def test_a_page_that_opens_is_read_for_you_and_forgotten_when_you_leave_it(store):
-    """A tap lands on a web page: the runtime reads it whole that turn. The text stays while the screen stays on
-    that page (no second read) and is replaced when another page opens."""
+async def test_a_page_that_changes_in_place_reads_as_it_is_now(store):
+    """A search on the same page, more rows loaded: the same address, other words. The agent asks for nothing:
+    the turn after its action has the page as it is then."""
+    screen = snapshot(web_page(5, "https://shop.example/s"), element(1, "Continue"), pkg="com.android.chrome")
+    phone_ = FakePhone(lambda done: screen)
+    phone_.pages = {5: {"ok": True, "nodes": [{"dom": True, "text": "Mint candy $4"}]}}
+
+    def decide(text):
+        if turn_no(text) == 1:
+            assert "Mint candy $4" in page_shown(text)
+            phone_.pages[5] = {"ok": True, "nodes": [{"dom": True, "text": "Green tea $7"}]}
+            return phone(click(2))
+        assert "Green tea $7" in page_shown(text) and "Mint candy" not in page_shown(text)
+        return phone(report())
+
+    end, s = await run(store, decide, phone=phone_)
+    assert end.status == "completed"
+
+
+async def test_a_page_that_opens_is_read_and_its_text_goes_when_you_leave_it(store):
     pages = {
         5: {"ok": True, "title": "Results", "url": "https://shop.example/s?q=tea", "nodes": [{"dom": True, "text": "Mint candy $4"}]},
         6: {"ok": True, "title": "Mint candy", "url": "https://shop.example/p/mint", "nodes": [{"dom": True, "text": "Mint candy, 100 g, $4"}]},
     }
 
     def screens(done):
-        if done == 0:
+        if done == 0 or done >= 4:
             return screen_of("Home")
         if done < 3:
             return snapshot(web_page(5, "https://shop.example/s?q=tea"), element(1, "Continue"), pkg="com.android.chrome")
@@ -244,17 +261,13 @@ async def test_a_page_that_opens_is_read_for_you_and_forgotten_when_you_leave_it
     def decide(text):
         n = turn_no(text)
         if n == 1:
+            assert page_shown(text) is None  # no web page on screen: no Page text
             return phone(click(1))
-        if n == 2:
-            assert "read_page (by the runtime: a new page opened) -> read the whole page (13 characters)" in last_result(text)
+        if n in (2, 3):
             assert page_shown(text).splitlines() == ["Results https://shop.example/s?q=tea", "Mint candy $4"]
-            return phone(click(1))
-        if n == 3:
-            assert "read_page" not in last_result(text)  # the same page: not read again
-            assert page_shown(text).splitlines() == ["Results https://shop.example/s?q=tea", "Mint candy $4"]
+            assert "read" not in last_result(text)
             return phone(click(1))
         if n == 4:
-            assert "read_page (by the runtime: a new page opened)" in last_result(text)
             assert page_shown(text).splitlines() == ["Mint candy https://shop.example/p/mint", "Mint candy, 100 g, $4"]
             return phone({"tool": "press_key", "key": "back"})
         assert page_shown(text) is None  # back on the launcher: the page is gone
@@ -262,68 +275,52 @@ async def test_a_page_that_opens_is_read_for_you_and_forgotten_when_you_leave_it
 
     phone_ = FakePhone(screens)
     phone_.pages = pages
-    phone_.screens = lambda done: screens(done) if done < 4 else screen_of("Home")
     end, s = await run(store, decide, phone=phone_)
     assert end.status == "completed"
-    assert [c for c in s.phone.calls if c["cmd"] == "web_page"] == [{"cmd": "web_page", "h": 5}, {"cmd": "web_page", "h": 6}]
+    assert [c["h"] for c in s.phone.calls if c["cmd"] == "web_page"] == [5, 5, 6]
 
 
-async def test_a_page_still_loading_is_not_read_for_you_until_it_has_loaded(store):
+async def test_a_page_still_loading_is_read_and_says_there_may_be_more(store):
     def screens(done):
-        if done == 0:
-            return screen_of("Home")
-        ready = "loading" if done == 1 else "complete"
+        ready = "loading" if done == 0 else "complete"
         return snapshot(web_page(5, "https://shop.example/s", ready=ready), element(1, "Continue"), pkg="com.android.chrome")
 
     def decide(text):
-        n = turn_no(text)
-        if n == 1:
-            return phone(click(1))
-        if n == 2:
-            assert "read_page" not in last_result(text) and page_shown(text) is None
-            return phone(click(1))
-        if n == 3:
-            assert "read_page (by the runtime: a new page opened)" in last_result(text)
-            return phone(report())
+        if turn_no(text) == 1:
+            assert page_shown(text).splitlines()[-2:] == ["Mint candy $4", "(the page is still loading: there may be more of it next turn)"]
+            return phone(click(2))
+        assert page_shown(text).splitlines()[-1] == "Mint candy $4"
+        return phone(report())
 
     phone_ = FakePhone(screens)
     phone_.pages = {5: {"ok": True, "nodes": [{"dom": True, "text": "Mint candy $4"}]}}
     end, s = await run(store, decide, phone=phone_)
     assert end.status == "completed"
-    assert s.phone.calls.count({"cmd": "web_page", "h": 5}) == 1
 
 
-async def test_read_page_alone_on_a_page_already_shown_costs_a_turn_and_a_notice(store):
+async def test_a_page_longer_than_the_page_script_reads_says_it_goes_on(store):
+    screen = snapshot(web_page(5, "https://shop.example/s"), element(1, "Continue"), pkg="com.android.chrome")
+    phone_ = FakePhone(lambda done: screen)
+    phone_.pages = {5: {"ok": True, "truncated": True, "nodes": [{"dom": True, "text": "Mint candy $4"}]}}
+    end, s = await run(store, then_report(phone(click(2))), phone=phone_)
+    assert page_shown(s.calls[0]["context"]).splitlines()[-1] == "(the page goes on below this: scroll down and read the rest on Screen)"
+
+
+async def test_a_page_that_cannot_be_read_says_so_and_is_asked_once_while_on_it(store):
     screen = snapshot(web_page(5, "https://shop.example/s"), element(1, "Continue"), pkg="com.android.chrome")
 
     def decide(text):
-        n = turn_no(text)
-        if n == 1:
-            return phone(click(1), {"tool": "read_page"})
-        if n == 2:
-            assert page_shown(text) and section(text, "Notices") is None
-            return phone({"tool": "read_page"})
-        assert "That turn only read the page again" in section(text, "Notices")
-        return phone(report())
+        assert page_shown(text) == "(the page could not be read: no such page. Work from Screen.)"
+        return phone(click(2)) if turn_no(text) < 3 else phone(report())
 
-    phone_ = FakePhone(lambda done: screen)
-    phone_.pages = {5: {"ok": True, "nodes": [{"dom": True, "text": "Mint candy $4"}]}}
-    end, s = await run(store, decide, phone=phone_)
+    end, s = await run(store, decide, phone=FakePhone(lambda done: screen))  # the fake phone knows no page 5
     assert end.status == "completed"
+    assert s.phone.calls.count({"cmd": "web_page", "h": 5}) == 1
 
 
-async def test_read_page_on_a_page_still_loading_says_it_may_be_incomplete(store):
-    page = element(5, cls="android.webkit.WebView", webview=True, title="Results", url="https://shop.example/s",
-                   page={"nodes": 3, "ready": "loading"})
-    phone_ = FakePhone(lambda done: snapshot(page, pkg="com.android.chrome"))
-    phone_.pages = {5: {"ok": True, "nodes": [{"dom": True, "text": "Mint candy $4"}]}}
-    end, s = await run(store, then_report(phone({"tool": "read_page"})), phone=phone_)
-    assert "it was still loading, so it may be incomplete" in last_result(s.calls[1]["context"])
-
-
-async def test_read_page_without_a_web_page_says_so(store):
+async def test_there_is_no_tool_to_read_a_page(store):
     end, s = await run(store, then_report(phone({"tool": "read_page"})))
-    assert "read_page -> NOT RUN: no web page is on screen" in last_result(s.calls[1]["context"])
+    assert "unknown tool 'read_page'" in last_result(s.calls[1]["context"])
 
 
 async def test_a_note_from_an_agent_that_keeps_a_log_is_kept_as_a_log_line(store):
@@ -331,7 +328,7 @@ async def test_a_note_from_an_agent_that_keeps_a_log_is_kept_as_a_log_line(store
         if turn_no(text) == 1:
             return phone(note("Cart total $62"), click(1))
         assert "note -> kept as your log (you have no note tool)" in last_result(text)
-        assert "Cart total $62" in section(text, "Your log, oldest first (time @ where you were | what you wrote)")
+        assert "  T+00:00 | Cart total $62" in section(text, LOG).splitlines()
         return phone(report())
 
     end, s = await run(store, decide)
@@ -700,7 +697,7 @@ async def test_without_a_valid_handover_what_the_session_kept_goes_back(store):
                 phone=FakePhone(lambda done: screen_of("Same")), handover=HANDOVER)
     end = await s.run()
     assert len(s.calls) == 5  # the handover turn was offered
-    assert end.status == "failed" and "Its log: T+00:00 @ com.example MainActivity | Fri 23: 7:50 PM" in end.summary
+    assert end.status == "failed" and "Its log: T+00:00 | Fri 23: 7:50 PM" in end.summary  # its own lines
     assert s.step["turns"][-1]["result"]["status"] == "failed"
 
 
@@ -731,20 +728,75 @@ async def test_each_turn_reads_the_screens_so_far_and_the_end_of_its_last_thinki
     assert end.passed and len(s.calls) == 3
 
 
-async def test_a_log_line_says_where_it_was_written_when_that_changed(store):
+async def test_the_log_is_the_way_the_agent_came_screen_by_screen(store):
+    """A screen is a line of its own ("@"); under it, what the agent wrote there and what it did. An action that
+    led to another screen ends "→" and the screen it led to is the next line; one that stayed keeps its outcome."""
     sat = snapshot(element(1, "Sat", flags=("click", "selected")), element(2, "Sun", flags=("click",)), element(3, "Next"))
     sun = snapshot(element(1, "Sat", flags=("click",)), element(2, "Sun", flags=("click", "selected")), element(3, "Next"))
     end, s = await run(store, then_report(phone(log("Sat: 7:50 PM"), click(3)), phone(log("Sun: none"), click(3)),
                                           phone(log("Sun again"), click(3))), phone=FakePhone(sat, sun, sun, sun))
-    assert [line.split(" | ", 1)[0] for line in s.mem["log"]] == [
-        "T+00:00 @ com.example MainActivity · selected: Sat", "T+00:00 @ com.example MainActivity · selected: Sun", "T+00:00"]
+    lines = s.mem["log"]
+    assert lines[:5] == [
+        "@ com.example MainActivity · selected: Sat", "  T+00:00 | Sat: 7:50 PM", "  T+00:00 tapped [3] Next via touch →",
+        "@ com.example MainActivity · selected: Sun", "  T+00:00 | Sun: none"]
+    assert lines[5].startswith("  T+00:00 tapped [3] Next via touch") and not lines[5].endswith("→")
+    assert lines[6] == "  T+00:00 | Sun again" and len(lines) == 8
+
+
+def titled(title, *rows):
+    """A screen of an app that draws every screen in one Activity: the words of its title bar, then rows to tap."""
+    return snapshot(label(100, title, b=[160, 120, 700, 190]),
+                    *[element(i, row, b=[0, 400 + 200 * i, 1080, 560 + 200 * i]) for i, row in enumerate(rows, 1)])
+
+
+def test_the_words_at_the_top_that_do_not_scroll_name_a_screen():
+    bar = [element(1, None, desc="Navigate up", b=[0, 100, 140, 240]), label(2, "Order 1041", b=[160, 120, 700, 190]),
+           label(3, "", b=[960, 120, 1040, 190]), label(4, "Delivered", b=[160, 190, 700, 240])]
+    rows = element(5, None, flags=("can_scroll_down",), cls="android.widget.ScrollView", b=[0, 250, 1080, 2300],
+                   c=[label(6, "2 x Oat milk", b=[40, 300, 900, 360])])
+    foot = label(7, "Total $9.80", b=[40, 2310, 900, 2380])
+    # Not a control's own words, an icon font's glyph, what scrolls, or what is lower down.
+    assert top_words(render(snapshot(*bar, rows, foot))) == ["Order 1041", "Delivered"]
+    assert top_words(render(snapshot(label(2, "Order 1041")))) == []  # no box: where it is drawn is not known
+
+
+async def test_a_screen_is_named_by_the_words_at_its_top_and_coming_back_to_it_is_counted(store):
+    """An app that draws every screen in one Activity: the Activity tells two screens apart no more than the app
+    does, so the words of the title bar name them. A screen the agent is on again says which time it is, as soon
+    as it is there, and the screens it came back to are listed with what it last wrote there."""
+    orders, order = titled("Your orders", "Order 1041"), titled("Order 1041", "Reorder")
+    seen = []
+
+    def decide(text):
+        seen.append(text)
+        n = turn_no(text)
+        if n in (1, 3):
+            return phone(click(1))
+        if n == 2:
+            return phone({"tool": "press_key", "key": "back"})
+        if n == 4:
+            return phone(log("Order 1041: 2 x Oat milk, $9.80"), {"tool": "press_key", "key": "back"})
+        return phone(report())
+
+    end, s = await run(store, decide, phone=FakePhone(orders, order, orders, order, orders))
+    assert end.status == "completed"
+    assert section(seen[0], LOG) == '@ com.example "Your orders"' and section(seen[0], BACK_TO) is None
+    assert section(seen[3], LOG).splitlines() == [
+        '@ com.example "Your orders"', "  T+00:00 tapped [1] Order 1041 via touch →",
+        '@ com.example "Order 1041"', "  T+00:00 pressed Android Back →",
+        '@ com.example "Your orders" ×2', "  T+00:00 tapped [1] Order 1041 via touch →",
+        '@ com.example "Order 1041" ×2']
+    assert section(seen[3], BACK_TO).splitlines() == [
+        '- com.example "Your orders": 2 | (nothing written)', '- com.example "Order 1041": 2 | (nothing written)']
+    assert section(seen[4], BACK_TO).splitlines() == [
+        '- com.example "Order 1041": 2 | Order 1041: 2 x Oat milk, $9.80', '- com.example "Your orders": 3 | (nothing written)']
 
 
 async def test_the_last_turn_only_accepts_a_final_tool(store):
     end, s = await run(store, lambda text: phone(log("got to Screen 1"), click(1)),
                        phone=FakePhone(lambda done: screen_of(f"Screen {done}")), max_turns=2)
     assert "This is your final turn" in section(s.calls[1]["context"], "Notices")
-    assert end.status == "failed" and end.summary.startswith("The session used all its 2 turns. Its log: T+00:00 @ ") and len(s.calls) == 2
+    assert end.status == "failed" and end.summary.startswith("The session used all its 2 turns. Its log: T+00:00 | got to Screen 1") and len(s.calls) == 2
     assert " | got to Screen 1" in end.summary and "tapped [1]" in end.summary  # says where it got to
 
 
@@ -1126,7 +1178,7 @@ async def test_clip_keeps_the_picture_the_app_draws_and_falls_back_to_the_screen
     assert [(r["kind"], r["caption"], r["w"], r["h"]) for r in rows] == [("clip", "Pegasus Trail, $129", 120, 90), ("clip", "Your order", 720, 300)]
 
 
-async def test_clip_keeps_an_image_of_the_page_read_page_read_from_the_page_itself(store):
+async def test_clip_keeps_an_image_of_the_page_in_page_text_from_the_page_itself(store):
     import base64
     import io
 
@@ -1144,7 +1196,7 @@ async def test_clip_keeps_an_image_of_the_page_read_page_read_from_the_page_itse
     def decide(text):
         n = turn_no(text)
         if n == 1:
-            return phone(click(2), {"tool": "read_page"})
+            return phone(click(2))
         if n == 2:
             assert '(image 1 "The lake")' in text
             return phone({"tool": "clip", "page_image": 1, "caption": "The lake at sunrise"},
@@ -1214,9 +1266,7 @@ async def test_the_turn_is_in_pieces_with_what_stays_the_same_first(store):
 
     def decide(text):
         seen.append(text)
-        if turn_no(text) == 1:
-            return phone(click(2), {"tool": "read_page"})
-        return phone(click(2)) if turn_no(text) == 2 else phone(report())
+        return phone(click(2)) if turn_no(text) < 3 else phone(report())
 
     phone_ = FakePhone(lambda done: screen)
     phone_.pages = {5: {"ok": True, "title": "Results", "url": "https://shop.example/s?q=tea",
@@ -1224,7 +1274,7 @@ async def test_the_turn_is_in_pieces_with_what_stays_the_same_first(store):
     end, _ = await run(store, decide, phone=phone_)
     assert end.status == "completed"
     first, second, third = seen[:3]
-    assert [p.cache for p in first.pieces] == [True, False] and "".join(first.pieces) == first
+    assert [p.cache for p in first.pieces] == [True, True, False] and "".join(first.pieces) == first
     brief, page, rest = second.pieces
     assert brief.cache and page.cache and not rest.cache and brief + page + rest == second
     assert page.startswith("\n\n" + PAGE_TEXT) and "Last result:" in rest and rest.rstrip().endswith(section(second, "Interactions"))

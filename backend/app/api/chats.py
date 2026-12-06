@@ -139,8 +139,9 @@ def rewindable(db, chat_id, runs=None):
 
 def run_view(state):
     """A run as the window reads it: its nodes (the plan's view) and status, without the plan itself, which the
-    nodes repeat, and without a briefing's dossier, which only the orchestrator reads."""
-    return {k: v for k, v in state.items() if k not in ("plan", "briefing")}
+    nodes repeat, and without a briefing's dossier and what the request brought to mind, which only the agents
+    read."""
+    return {k: v for k, v in state.items() if k not in ("plan", "briefing", "related")}
 
 
 def thoughts(db, chat_id):

@@ -186,3 +186,126 @@ def test_a_database_outside_the_databases_folder_and_one_with_a_journal(tmp_path
     chrome.path("main.db-journal").write_bytes(b"\0" * 512)  # as Chrome leaves it between writes: an emptied header
     assert app_data.run_queries(chrome, "1", {"t": ["SELECT x FROM t", []]})["t"]["rows"] == [[1]]
     assert chrome.path("work.db").exists()
+
+
+# --- what a new request brings to mind (runtime/related.py) ---------------------------------------------------------
+
+
+@pytest.fixture
+def phone_up(chrome, monkeypatch):
+    """One phone, up, with nothing read of it yet."""
+    up = {"device-1": True}
+    monkeypatch.setattr(core, "slots", {"device-1": "emulator-5600"})
+    monkeypatch.setattr(history, "known", {})
+    monkeypatch.setattr(history, "reading", {})
+    monkeypatch.setattr(history.watch, "ready", lambda slot: up[slot])
+    return up
+
+
+async def brought(least=1.3, **weights):
+    answer = await history.related(history.RelatedRequest(words=weights, least=least))
+    return answer["lines"]
+
+
+async def behind():
+    """Let the read that an answer started finish."""
+    for task in list(history.reading.values()):
+        await task
+
+
+async def test_a_new_request_gets_the_searches_and_pages_that_share_its_telling_words(chrome, phone_up):
+    chrome.visit("https://www.google.com/search?q=kettle", "gooseneck kettle for pour over - Google Search", at(8),
+                 searched="Gooseneck kettle for pour over")
+    chrome.visit("https://www.amazon.com/dp/B0STAGG", "Fellow Stagg EKG Electric Gooseneck Kettle", at(6), at(7))
+    chrome.visit("https://www.amazon.com/dp/B0BONA", "Bonavita Gooseneck Kettle 1L", at(7))
+    chrome.visit("https://www.amazon.com/dp/B0TOAST", "Breville Smart Toaster", at(5))
+    chrome.visit("https://www.nytimes.com/wirecutter/reviews/best-electric-kettle", "The Best Electric Kettle | Wirecutter", at(9))
+    chrome.visit("https://www.amazon.com/dp/B0OWN", "Hario Gooseneck Kettle", at(1), device="this-phone-sync-id-01234")  # penrose's own
+    for n in range(30):  # the rest of a history: other things
+        chrome.visit(f"https://www.example.com/recipes/{n}", f"Weeknight recipe {n}", at(n))
+    await history.read("device-1")
+    # "Order the gooseneck kettles I looked at": by stem, wherever a word is, and nothing needs every word.
+    lines = await brought(gooseneck=1.0, kettles=0.9, order=0.2, looked=0.3)
+    assert lines == [
+        "searched 12 Nov · gooseneck kettle for pour over",
+        "amazon.com · 3 visits on 2 days: Fellow Stagg EKG Electric Gooseneck Kettle (14 Nov); Bonavita Gooseneck Kettle 1L (13 Nov)",
+    ]
+    # One shared word is not what a page is about; and a word the user's conversations are full of weighs little.
+    assert await brought(kettles=0.9, order=0.2) == [] and await brought(gooseneck=0.3, kettles=0.3) == []
+    # What the request must weigh rises with the request (related.least): two words of a long one are not enough.
+    assert await brought(least=2.4, gooseneck=1.0, kettles=0.9, toaster=1.0) == []
+
+
+async def test_a_new_request_never_waits_for_the_phone(chrome, phone_up, monkeypatch):
+    chrome.visit("https://www.rei.com/product/1", "Osprey Atmos AG 65 Backpack", at(3))
+    for n in range(20):
+        chrome.visit(f"https://www.example.com/recipes/{n}", f"Weeknight recipe {n}", at(n))
+    asked = {"osprey": 1.0, "backpack": 1.0}
+    # Nothing was read yet: the answer is empty, at once, and the phone is read behind it.
+    assert await brought(**asked) == [] and chrome.reads == 0 and "device-1" in history.reading
+    assert await brought(**asked) == [] and len(history.reading) == 1  # one read at a time
+    await behind()
+    assert chrome.reads == 1 and not history.reading
+    # From then on a request is answered from what was read, and each one has the phone read again for the next.
+    chrome.visit("https://www.rei.com/product/2", "Osprey Aether 55 Backpack", at(0))
+    assert await brought(**asked) == ["rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (17 Nov)"]
+    await behind()
+    assert len(await brought(**asked)) == 1 and "Osprey Aether 55 Backpack" in (await brought(**asked))[0]
+    await behind()
+    # A phone that is off or starting is not asked: the request gets what was last read.
+    phone_up["device-1"] = False
+    reads = chrome.reads
+    assert len(await brought(**asked)) == 1 and not history.reading and chrome.reads == reads
+
+    # A read that fails (the phone went away under it) costs nothing: what was read stays.
+    async def gone(slot, body):
+        raise RuntimeError("device offline")
+
+    phone_up["device-1"] = True
+    monkeypatch.setattr(app_data, "query", gone)
+    assert len(await brought(**asked)) == 1
+    await behind()
+    assert len(await brought(**asked)) == 1 and history.known["device-1"].stamp == str(reads)
+    await behind()
+
+
+async def test_the_history_is_read_when_the_phone_comes_up_and_kept_while_chrome_writes_nothing(chrome, phone_up, monkeypatch):
+    chrome.visit("https://www.rei.com/product/1", "Osprey Atmos AG 65 Backpack", at(3))
+    await history.came_up("device-1")
+    await behind()
+    first = history.known["device-1"]
+    assert chrome.reads == 1 and first.kinds == ["page"]
+
+    async def unchanged(slot, body):
+        return {**await chrome.query(slot, body), "stamp": first.stamp}
+
+    monkeypatch.setattr(app_data, "query", unchanged)
+    await history.read("device-1")
+    assert history.known["device-1"] is first  # the same history: not built again
+
+
+async def test_the_worker_asks_the_gateway_itself_not_a_phone(chrome, phone_up, monkeypatch):
+    """The request has no phone in its path: it wakes none, and waits for none that is starting."""
+    import httpx
+    from app import gateway
+    from app.device.client import Devices
+
+    woken = []
+
+    async def wake(slot):
+        woken.append(slot)
+
+    monkeypatch.setattr(gateway.sleep, "wake", wake)
+    chrome.visit("https://www.rei.com/product/1", "Osprey Atmos AG 65 Backpack", at(3))
+    for n in range(20):
+        chrome.visit(f"https://www.example.com/recipes/{n}", f"Weeknight recipe {n}", at(n))
+    await history.read("device-1")
+    phone_up["device-1"] = False
+    devices = Devices()
+    await devices.client.aclose()
+    devices.client = httpx.AsyncClient(base_url="http://gateway", transport=httpx.ASGITransport(app=gateway.app))
+    assert await devices.history_related({"osprey": 1.0, "backpack": 1.0}, 1.3, 0.4) == [
+        "rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (17 Nov)"]
+    assert await devices.history_related({"osprey": 1.0}, 1.3, 0.4) == [] and not woken
+    await devices.close()
+

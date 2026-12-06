@@ -92,6 +92,8 @@ class Call(BaseModel):
     # Whether the reply that made this call answers the user's words (False: it only tells news). None from a page
     # that predates it.
     for_user: bool | None = None
+    # The reply that made this call handed the user's words to more than one errand: each gets its own part.
+    split: bool = False
 
 
 @router.post("/tool")
@@ -101,7 +103,7 @@ async def tool(body: Call):
     provider = body.models.agent.provider if body.models else body.provider
     result = await desk.perform(
         common.store, body.name, body.arguments, provider, body.models.model_dump() if body.models else None,
-        for_user=body.for_user,
+        for_user=body.for_user, split=body.split,
     )
     # The desk reads the captions (`on_screen`); the pictures themselves are for the phone's screen.
     output = json.dumps({k: v for k, v in result.items() if k != "pictures"} if isinstance(result, dict) else result, ensure_ascii=False)

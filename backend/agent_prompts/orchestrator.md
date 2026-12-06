@@ -74,6 +74,8 @@ or the final answer.
 
 {{memories}}
 
+{{related}}
+
 {{evidence}}
 
 {{freshness}}

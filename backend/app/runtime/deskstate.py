@@ -149,7 +149,10 @@ def doing(step, kept):
 
 def on_phone(step, kept):
     """What the errand's agent last wrote about the screen in front of it: (app, words), or ("", "")."""
-    lines = [line for line in kept.get("log") or [] if isinstance(line, str) and "| (runtime)" not in line]
+    # The agent's own lines are "  T+01:10 | what it wrote": a screen's "@ ..." line and the runtime's line of an
+    # action have no " | " (a log kept before 2026-12-05 marked the runtime's lines "(runtime)" instead).
+    lines = [line for line in kept.get("log") or [] if isinstance(line, str) and " | " in line
+             and not line.startswith("@") and "| (runtime)" not in line]
     if not lines:
         return "", ""
     return ((step.get("app") or {}).get("name") or ""), plain(lines[-1].split(" | ", 1)[-1], SCREEN_CHARS)

@@ -95,7 +95,7 @@ async def test_a_phone_agent_answers_with_native_tool_calls_and_no_thinking(monk
     assert user[0] == {"type": "text", "text": "Screen:\n[4] Button"}
     assert user[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     tools = {t["function"]["name"]: t["function"] for t in payload["tools"]}
-    assert {"interact", "open_app", "request_screenshot", "log", "read_page", "report", "checkpoint"} <= set(tools) and "tap_at" not in tools
+    assert {"interact", "open_app", "request_screenshot", "log", "report", "checkpoint"} <= set(tools) and "tap_at" not in tools
     assert "finish" not in tools  # the harness's own ending: the subagent ends with report
     assert "tool" not in tools["report"]["parameters"]["properties"] and tools["report"]["description"].startswith("End your work")
     assert calls == [{"name": "interact", "arguments": {"element": 4, "interaction": "tap"}},
