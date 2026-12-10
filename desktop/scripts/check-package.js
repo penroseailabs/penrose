@@ -8,6 +8,8 @@ const root = path.resolve(__dirname, "..", "..");
 const FORBIDDEN_NAMES = [/^\.env(\..+)?$/, /^\.dev-login\.json$/, /\.sqlite3?$/, /\.db$/, /^config\.json$/];
 const FORBIDDEN_DIRS = new Set(["tests", "__pycache__", ".pytest_cache", "data"]);
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/i;
+// A library's own module in a folder with one of those names: OpenCV's cv2.data (app/bridge/seen.py).
+const LIBRARY_MODULE = /(^|\/)_internal\/cv2\/data\/__init__\.py$/;
 
 /** Values of secret-looking variables in the developer's own .env files: none may appear in the app. */
 function localSecrets() {
@@ -40,7 +42,9 @@ function checkPackage(appOutDir) {
     // A library's own files (wrangler's, in coordinator/node_modules) may be named anything.
     if (!parts.includes("node_modules")) {
       if (FORBIDDEN_NAMES.some((re) => re.test(parts.at(-1)))) problems.push(`developer file: ${rel}`);
-      if (parts.slice(0, -1).some((part) => FORBIDDEN_DIRS.has(part))) problems.push(`test or dev folder: ${rel}`);
+      if (parts.slice(0, -1).some((part) => FORBIDDEN_DIRS.has(part)) && !LIBRARY_MODULE.test(rel)) {
+        problems.push(`test or dev folder: ${rel}`);
+      }
     }
     if (secrets.length) {
       const bytes = fs.readFileSync(file);

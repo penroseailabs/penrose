@@ -267,7 +267,7 @@ def test_where_two_tiles_overlap_the_one_drawn_on_top_takes_the_words():
 
 async def test_a_tile_that_keeps_changing_is_no_longer_waited_for_and_shows_what_it_last_said(monkeypatch):
     np = pytest.importorskip("numpy")
-    reader = FakeReader(delay=0.15)
+    reader = FakeReader(delay=0.25)  # under MAX_WAIT, and far enough from no wait at all for a slow machine
     phone, _ = a_phone(monkeypatch, reader)
     frame = [0]
 
@@ -282,9 +282,9 @@ async def test_a_tile_that_keeps_changing_is_no_longer_waited_for_and_shows_what
         began = time.monotonic()
         await phone.add(windows_of(video))
         waits.append(time.monotonic() - began)
-        await asyncio.sleep(0.3)  # the reading behind the look finishes
-    assert min(waits[:2]) >= 0.1  # new, then changed once: waited for
-    assert max(waits[2:]) < 0.1  # changed again and again: read behind the look
+        await asyncio.sleep(0.5)  # the reading behind the look finishes
+    assert min(waits[:2]) >= 0.2  # new, then changed once: waited for
+    assert max(waits[2:]) < 0.2  # changed again and again: read behind the look
     assert video["seen"] == "SALE"  # what it last said
 
 
