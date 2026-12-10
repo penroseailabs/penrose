@@ -100,7 +100,8 @@ class Clip(Tool):
     )
     picture: bool = Field(
         default=True,
-        description="true: the largest image inside the element (a product photo, a hotel photo), clean, for showing "
-        "the thing itself. false: the element as drawn, words and all (a result card, a confirmation, a chart).",
+        description="true: the largest image inside the element (a product photo, a hotel photo, a poster) as the "
+        "app or page loaded it: the original picture, whole, with nothing drawn over it, for showing the thing itself. "
+        "false: a clip of the element as it shows on screen, words and all (a result card, a confirmation, a chart).",
     )
     caption: str = Field(description="A few words for the user, e.g. 'Brightline LED lamp, $34' or 'Your Instacart order IC-1234'.")

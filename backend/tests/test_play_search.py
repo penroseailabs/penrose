@@ -136,7 +136,7 @@ def chrome(monkeypatch):
 
     monkeypatch.setattr(play.core, "adb", adb)
     monkeypatch.setattr(web, "browser_path", browser_path)
-    monkeypatch.setattr(play.websockets, "connect", connect)
+    monkeypatch.setattr(web.websockets, "connect", connect)
     monkeypatch.setattr(play, "library", library)
     return state
 
@@ -180,7 +180,8 @@ async def test_a_bounce_that_does_not_pass_is_an_error_for_that_query_only(chrom
     assert answers[1]["found"].startswith('Play app "Instacart')
 
 
-async def test_without_chrome_running_play_is_not_searched(chrome):
-    chrome["prepare"] = "pid=\n"
-    with pytest.raises(web.WebUnavailable, match="Chrome is not running"):
+async def test_a_chrome_that_cannot_be_started_is_reported(chrome):
+    chrome["prepare"] = "pid=\n"  # not running, and still not after it was started (web.reach, tests/test_web_search.py)
+    with pytest.raises(web.WebUnavailable, match="could not be started"):
         await play.apps("device-1", ["food delivery"])
+    assert web.BROWSER_UP in [args[1] for args in chrome["commands"]]

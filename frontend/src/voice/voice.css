@@ -380,6 +380,20 @@
 .voice-cards::-webkit-scrollbar {
   display: none;
 }
+/* "Clear all", once nothing is running: a quiet pill at the tray's right edge, like a lock screen's. */
+.voice-clear {
+  flex: none;
+  align-self: center;
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.16));
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-1, 12px);
+  cursor: pointer;
+}
 /* The tray's cards are as wide as a phone's lock-screen notification. */
 .voice-cards .swipe {
   max-width: 320px;

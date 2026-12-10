@@ -38,6 +38,7 @@ def phone(tmp_path, monkeypatch, trims):
     monkeypatch.setattr(sleep, "state", {})
     monkeypatch.setattr(sleep, "timers", {})
     monkeypatch.setattr(sleep, "awake_until", {})
+    monkeypatch.setattr(sleep, "woken", [])  # what a wake starts beside it (Chrome's sync) has its own tests
     commands = []
 
     async def adb(slot, *args, **kwargs):

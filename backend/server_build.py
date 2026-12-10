@@ -15,6 +15,10 @@ BACKEND = Path(__file__).resolve().parent
 # Standard-library packages with no use in a service (windows, tests, Python's own tools).
 LEFT_OUT = {"antigravity", "ensurepip", "idlelib", "lib2to3", "test", "this", "tkinter", "turtle", "turtledemo"}
 
+# Libraries that read files of their own when they run, which PyInstaller does not take along with the code:
+# the text recogniser's settings file and its models (app/bridge/seen.py).
+WITH_DATA = {"rapidocr"}
+
 
 def imports(folder):
     """Every module named by an import statement under `folder`, wherever it is in the file."""
@@ -48,6 +52,8 @@ def arguments():
     packages = {name for name in stdlib if (spec := importlib.util.find_spec(name)) and spec.submodule_search_locations}
     for name in sorted(packages | libraries):
         args += ["--collect-submodules", name]
+    for name in sorted(WITH_DATA & libraries):
+        args += ["--collect-data", name]
     for name in sorted(LEFT_OUT | {"app", "pytest"}):
         args += ["--exclude-module", name]
     return args

@@ -98,10 +98,29 @@ def test_a_photo_becomes_a_jpeg_with_a_thumbnail(store, monkeypatch):
     with api_client(store, monkeypatch) as client:
         file_id = upload(client, "red.png", png((3000, 1500)), mime="image/png")
         done = client.post(f"/api/uploads/{file_id}/complete").json()
-        assert done["kind"] == "image" and done["mime"] == "image/jpeg" and max(done["w"], done["h"]) <= 1600
+        assert done["kind"] == "image" and done["mime"] == "image/jpeg"
+        assert max(done["w"], done["h"]) == attachments.PHOTO_SIDE  # a larger photo is made the size a model reads
         thumb = client.get(f"/api/uploads/{file_id}/thumb")
         assert thumb.headers["content-type"] == "image/jpeg" and thumb.content[:2] == b"\xff\xd8"
         assert client.get(f"/api/uploads/{file_id}/nonsense").status_code == 404
+
+
+def test_a_phone_screenshot_keeps_every_pixel(store, monkeypatch):
+    chat(store)
+    with api_client(store, monkeypatch) as client:
+        file_id = upload(client, "screen.png", png((1080, 2340)), mime="image/png")
+        done = client.post(f"/api/uploads/{file_id}/complete").json()
+        assert (done["w"], done["h"]) == (1080, 2340)
+
+
+def test_a_photo_too_heavy_for_a_model_is_saved_lighter():
+    from PIL import Image
+
+    noise = Image.effect_noise((2576, 2576), 90).convert("RGB")
+    out = io.BytesIO()
+    noise.save(out, "PNG")
+    jpeg, size = attachments.jpeg_of(out.getvalue())
+    assert len(jpeg) <= attachments.PHOTO_BYTES and size[0] == size[1] and Image.open(io.BytesIO(jpeg)).size == size
 
 
 def test_a_word_document_gives_up_its_text(store, monkeypatch):

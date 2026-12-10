@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import logging
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -13,7 +14,10 @@ from . import adbwire
 from .chrome import CHROME, WEBVIEW_HANDLE, ChromePages, is_page_view
 from .config import settings
 from .opscatalog import NOTIFIER  # noqa: F401
+from .seen import OWN_WAIT, PictureWords
 from .webframes import WebViewFrames, has_blocked, page_node
+
+log = logging.getLogger(__name__)
 
 
 class DeviceError(RuntimeError):
@@ -40,7 +44,7 @@ class Adb:
             return out if binary else out.decode(errors="replace")
         try:
             proc = await asyncio.create_subprocess_exec(
-                *prefix, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                *prefix, *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
         except FileNotFoundError:
             raise DeviceError(f"adb not found at {self.path}; set ADB_PATH") from None
@@ -107,6 +111,7 @@ READ_ONLY = {"hello", "diag", "snapshot", "settle", "changed", "events", "networ
 # Window types that are device chrome rather than content.
 SYSTEM_CHROME = {"STATUS_BAR", "STATUS_BAR_ADDITIONAL", "NAVIGATION_BAR", "NAVIGATION_BAR_PANEL", "WALLPAPER",
                  "SCREENSHOT", "SECURE_SYSTEM_OVERLAY", "ACCESSIBILITY_OVERLAY", "DOCK_DIVIDER", "POINTER"}
+SYSTEM_BARS = {"STATUS_BAR", "NAVIGATION_BAR"}  # drawn over the edges of an app's screen (seen.py leaves them out)
 NO_BRIDGE, UNLISTED = "no bridge in this process", "the bridge does not list this window"
 NOT_RESPONDING = "the app is not responding"
 # The window manager's title of Android's "<app> isn't responding" dialog (drawn by system_server, package android),
@@ -189,20 +194,27 @@ class XposedDevice:
     def __init__(self, serial=None):
         self.adb = Adb(serial=serial)
         self.connections: dict[str, Connection] = {}
+        self.side_connections: dict[str, Connection] = {}  # one more socket per bridge, for pictures (own_image)
         self._target = None  # (process, monotonic time resolved)
         self._pid_names = {}  # pid -> process name, checked against the window's package before reuse
         self._unlisted_since = {}  # window token -> when its bridge was first seen not listing it
         self.chrome = ChromePages(self.adb)
         self.webviews: dict[str, WebViewFrames] = {}  # app process -> the reader of its WebViews' frames
         self._webview_n = itertools.count(1)
+        # the words in pictures and wordless elements (seen.py), a picture's read from its own image where it has one
+        self.pictures = PictureWords(self.adb.serial, fetch=self.own_image)
+        self.bars = []  # the status and navigation bars' frames at the last display(): drawn over an app's edges
 
     async def close(self):
         for process in list(self.connections):
             await self.drop(process)
+        for process in list(self.side_connections):
+            await self.drop_side(process)
         await self.chrome.close()
         for pages in self.webviews.values():
             await pages.close()
         self.webviews.clear()
+        await self.pictures.close()
 
     async def drop(self, process):
         """Close the socket to `process`'s bridge and remove its adb forward: each connect makes a new one, which
@@ -248,14 +260,17 @@ class XposedDevice:
     async def connect(self, process):
         if process in self.connections:
             return self.connections[process]
+        self.connections[process] = await self.open_socket(process)
+        return self.connections[process]
+
+    async def open_socket(self, process):
         port = (await self.adb.run("forward", "tcp:0", f"localabstract:relaybridge.{process}")).strip()
         if not port.isdigit():
             raise DeviceError(f"adb forward returned {port!r}")
         # One JSON line per reply: a Compose screen's snapshot is easily a few hundred KB, far
         # above asyncio's 64 KB default line limit.
         reader, writer = await asyncio.open_connection("127.0.0.1", int(port), limit=MAX_REPLY_BYTES)
-        self.connections[process] = Connection(reader, writer, int(port))
-        return self.connections[process]
+        return Connection(reader, writer, int(port))
 
     async def display(self, dump=None):
         """Everything visible on the main display, top window first, from the window manager:
@@ -266,17 +281,19 @@ class XposedDevice:
         focus = None
         for m in re.finditer(r"mCurrentFocus=Window\{(\w+) ", dump):
             focus = m.group(1)
-        windows = []
+        windows, bars = [], []
         for block in re.split(r"\n(?=  Window #\d+ Window\{)", dump):
             head = re.match(r"\s*Window #\d+ Window\{(\w+) u\d+ ([^\n]*)\}:", block)
             if not head or "isVisible=true" not in block or "mDisplayId=0" not in block:
                 continue
             kind = re.search(r" ty=(\w+)", block)
             kind = kind.group(1) if kind else "?"
+            frame = re.search(r"Frames: [^\n]*?frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", block)
             if kind in SYSTEM_CHROME:
+                if kind in SYSTEM_BARS and frame:
+                    bars.append([int(v) for v in frame.groups()])
                 continue
             pid = re.search(r"mSession=Session\{\w+ (\d+):", block)
-            frame = re.search(r"Frames: [^\n]*?frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", block)
             mode = re.search(r"mWindowingMode=([\w-]+)", block)
             package = re.search(r" package=([\w.]+)", block)
             windows.append({
@@ -295,6 +312,7 @@ class XposedDevice:
                 self._pid_names[int(pid)] = name
         for w in windows:
             w["process"] = self._pid_names.get(w["pid"], "") or w["package"]
+        self.bars = bars
         return windows
 
     async def settle(self, settle):
@@ -411,6 +429,10 @@ class XposedDevice:
         chrome_problems = await self.attach_chrome_page(composite)
         web_page = chrome_problems is not None
         frame_problems = await self.attach_webview_frames(composite, ime=self.chrome.ime)
+        try:  # the words pictures show, for elements with none: a help to the look, never a reason for it to fail
+            await self.pictures.add(composite, keyboard=self.chrome.ime, bars=self.bars)
+        except Exception:  # noqa: BLE001
+            log.warning("Picture words: could not be added to this look", exc_info=True)
         return {
             "pkg": focused.get("package"), "process": focused.get("process"), "activity": main.get("activity"),
             "fragments": main.get("fragments", []), "screen": main.get("screen"),
@@ -557,6 +579,29 @@ class XposedDevice:
             )
         self._target = (process, now)
         return process
+
+    async def own_image(self, process, node):
+        """A picture's own image, as much of it as shows on screen (the bridge's or Chrome's capture as "source"),
+        for picture words. An app's bridge is asked over a socket of its own: on the one the looks use, requests
+        wait their turn, and a look waited behind pictures (11 s once, 2026-12-10)."""
+        args = {"h": node["h"], "visible": True, "as": "source"}
+        if str(node["h"]).startswith("cdp:") or WEBVIEW_HANDLE.match(str(node["h"])) or not process:
+            return await self.call("capture", process=process, timeout=OWN_WAIT, **args)
+        conn = self.side_connections.get(process)
+        try:
+            if conn is None:
+                conn = self.side_connections[process] = await self.open_socket(process)
+            return await conn.call({"cmd": "capture", **args}, OWN_WAIT)
+        except (ConnectionError, OSError, ValueError, TimeoutError, DeviceError):
+            await self.drop_side(process)
+            return None
+
+    async def drop_side(self, process):
+        conn = self.side_connections.pop(process, None)
+        if conn:
+            conn.close()
+            with contextlib.suppress(DeviceError, OSError):
+                await self.adb.run("forward", "--remove", f"tcp:{conn.port}", timeout=5, check=False)
 
     async def call(self, cmd, process=None, timeout=10, **args):
         if str(args.get("h", "")).startswith("cdp:"):  # an element of a Chrome page (chrome.py)

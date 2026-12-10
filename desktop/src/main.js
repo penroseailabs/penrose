@@ -302,8 +302,12 @@ function startService(name, args, env) {
   const { command, args: full, cwd } = serverCommand(args);
   const out = logStream(name);
   out.write(`\n--- ${new Date().toISOString()} ${name} ---\n`);
+  // stdin closed: a child the service starts inherits it, and one that reads it (`adb shell` forwards it to the
+  // phone) holds the pipe in a read that never ends, so anything else touching the pipe waits forever. A DLL that
+  // checked it while loading hung the gateway that way (2026-12-10).
   const child = spawn(command, full, {
     cwd, env: { ...process.env, ...(typeof env === "function" ? env() : env) }, windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
   });
   const started = Date.now();
   child.stdout.pipe(out);

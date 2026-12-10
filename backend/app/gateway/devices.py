@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from ..android import TIME_ZONE, google_accounts
 from ..bridge.ops import PACKAGE, OpError
 from ..config import settings
-from . import core, scope, signin, sleep, watch
+from . import core, history, scope, signin, sleep, watch
 
 router = APIRouter()
 
@@ -233,6 +233,7 @@ async def wake(slot: str, body: WakeRequest | None = None):
     core.require_slot(slot)
     if body and body.for_seconds:
         sleep.keep_awake(slot, body.for_seconds)
+        history.showed_up(slot)  # what they are about to ask may be about what they just looked at elsewhere
     return {"asleep": sleep.asleep(slot)}
 
 

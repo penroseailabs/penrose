@@ -77,7 +77,7 @@ async def process_result(executable, *args, timeout=25, outlive=False):
     """`outlive`: what it starts stays running after the gateway ends (adb's server, which others share). Anything
     else the gateway starts ends with it (app/processes.py)."""
     proc = await asyncio.create_subprocess_exec(
-        executable, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        executable, *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         **({"creationflags": processes.outlive_flags()} if outlive and processes.outlive_flags() else {}),
     )
     try:

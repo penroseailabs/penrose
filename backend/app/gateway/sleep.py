@@ -49,6 +49,11 @@ timers = {}  # slot -> the task counting down to sleep
 holds = defaultdict(int)  # slot -> work that needs the phone awake without a lease (a Google sign-in being driven)
 awake_until = {}  # slot -> when (time.monotonic) the user's presence stops keeping the phone awake
 locks = defaultdict(asyncio.Lock)
+woken = []  # callbacks(slot): the phone has just come out of sleep (history.py has Chrome sync)
+
+
+def on_wake(callback):
+    woken.append(callback)
 
 
 def enabled():
@@ -159,6 +164,8 @@ async def wake(slot):
             # Before it counts as awake: a look-up that comes meanwhile waits for this lock, then finds Chrome ready.
             await web.ensure_browser(slot)
             state[slot] = AWAKE
+            for callback in woken:
+                callback(slot)
         except TimeoutError:
             # Still locked: not marked awake, so the next use tries again; what uses it now sees the lock screen.
             log.warning("%s still shows its lock screen %d s after waking", slot, KEYGUARD_WAIT_SECONDS)

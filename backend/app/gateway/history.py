@@ -3,12 +3,26 @@ their other devices, as Chrome keeps it on this phone.
 
 Chrome signed in with history sync on keeps about 90 days of the account's visits in its History database on every
 device, each visit marked with the device it was made on. That database is read as root through app_data.py (a
-copy, taken again when Chrome wrote to it; nothing is synced for the look-up, only what is already there is read).
+copy, taken again when Chrome wrote to it).
+
+Chrome on the phone is asked to sync first (`freshen`), because left alone it does not: in the background Android
+freezes it, and it had nothing newer than its last time on screen (2026-12-06: an article the user opened on their
+own phone two minutes before asking about it was not there; Chrome had been frozen for five hours). A hidden tab on
+chrome://sync-internals (web.py's kind: never on screen) presses its "Trigger GetUpdates", which is what Chrome
+does itself when it comes to the front. Measured on the user's phone: Google answers in about 1.5 s with how many
+updates it sent; Chrome keeps what it received in an open transaction and writes it to the database 10 s after
+(its own commit timer), which shows as the database's journal file emptying. So a sync starts whenever the phone
+wakes and whenever the user shows up (typing, the window or phone app coming up), seconds before any look-up; a
+look-up waits for the one under way, or starts one when the last began more than RECENT_SECONDS ago: about two
+seconds when nothing is new, up to twelve when something is. A sync that cannot be made (Chrome's sync is off,
+Chrome does not answer) is never a reason to fail: what is there is read.
 
 What a look-up gets, for each query, is only what has every word of it: never the history itself.
 - the searches the user typed (Chrome's keyword_search_terms), one line per search with when and how often;
 - the pages they went to, one line per site with its visits, days and the pages they returned to most, each
-  with the day it was last opened.
+  with the day it was last opened and its address. A page has a word when its title, its site or the path of its
+  address has it: a page behind a site's waiting screen is titled "Just a moment...", and only its address
+  says what it is.
 
 Left out:
 - penrose's own browsing. A visit made on this phone carries no device, and those are never read. A visit made on
@@ -30,6 +44,7 @@ Chrome wrote since the last one (6.6 MB).
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -37,14 +52,14 @@ import sqlite3
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..config import settings
 from ..store import rarity, stems_of
-from . import app_data, core, watch
+from . import app_data, core, sleep, watch, web
 
 router = APIRouter()
 log = logging.getLogger("gateway.history")
@@ -54,6 +69,7 @@ FOLDER = "app_chrome/Default"
 LINES = 30  # of one look-up, shared between its queries
 TITLES = 3  # pages named on one line of a site
 TITLE_CHARS = 70
+ADDRESS_CHARS = 120  # a longer address is given without its query string
 CHROME_EPOCH = 11644473600  # Chrome counts microseconds from 1601
 
 # Visits made on other devices (this phone's own have no originator) whose page has every word, newest first; a
@@ -114,8 +130,23 @@ async def own_devices(slot):
     return set(known)
 
 
+def path_words(url):
+    """The words in the path of an address ("/news/best-electric-kettle-2026" -> "news best electric kettle"). Not
+    its query string, which matches anything; and no numbers or ids."""
+    return " ".join(re.findall(r"[^\W\d_]{3,}", unquote(urlsplit(url or "").path))).lower()
+
+
+def address(url):
+    """A page's address as a line gives it: whole, or without its query string when that makes it long."""
+    if len(url) <= ADDRESS_CHARS:
+        return url
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}{parts.path}"
+
+
 def page_of(url, title, found):
-    """(site, title) of a visit that says something about what the user looked at and has every word, else None."""
+    """(site, title) of a visit that says something about what the user looked at and has every word (in its
+    title, its site or the path of its address), else None."""
     parts = urlsplit(url or "")
     host = (parts.hostname or "").lower().removeprefix("www.").removeprefix("m.")
     name = re.sub(r"^\(\d+\+?\)\s*", "", " ".join((title or "").split()))  # "(3) Inbox": the counter is not the page
@@ -129,7 +160,7 @@ def page_of(url, title, found):
         return None
     if SIGN_IN.search(host + parts.path) or not name or name.lower() in (host, (url or "").lower()):
         return None
-    text = f"{name} {host}".lower()
+    text = f"{name} {host} {path_words(url)}".lower()
     return (host, name) if all(word in text for word in found) else None
 
 
@@ -181,8 +212,10 @@ def candidates(found, pages, searches, own, zone, seen):
         if not page or (page[0], same_page(page[1])) in seen:
             continue
         host, name = page
-        entry = sites[host].setdefault(same_page(name), {"title": name, "visits": 0, "days": set(), "last": at})
+        entry = sites[host].setdefault(same_page(name), {"title": name, "visits": 0, "days": set(), "last": at, "url": url})
         entry["visits"] += 1
+        if len(url) < len(entry["url"]):  # the same page under several addresses: the one without the tracking
+            entry["url"] = url
         entry["days"].add(local_day(at, zone).date())
 
     def rank(pages):
@@ -193,7 +226,8 @@ def candidates(found, pages, searches, own, zone, seen):
         listed = sorted(by_name.values(), key=lambda p: (-len(p["days"]), -p["visits"], -p["last"]))
         for start in range(0, len(listed), TITLES):
             # Each page with the day it was last opened: a date on the site's line was read as every page's.
-            titles = "; ".join(f"{shown(p['title'])} ({local_day(p['last'], zone):%d %b})" for p in listed[start:start + TITLES])
+            titles = "; ".join(f"{shown(p['title'])} ({local_day(p['last'], zone):%d %b}) {address(p['url'])}"
+                               for p in listed[start:start + TITLES])
             if start:
                 line = f"{host}, more: {titles}"
             else:
@@ -220,7 +254,8 @@ def found_lines(found, pages, searches, own, zone, share, seen):
 
 async def history(slot, queries):
     """[{"query", "found"} or {"query", "error"}] for each query: the lines of the user's own browsing that have
-    its words ("" when none). One read of Chrome's database for all of them."""
+    its words ("" when none). One read of Chrome's database for all of them, after Chrome has synced."""
+    await fresh(slot)
     own = await own_devices(slot)
     specs, asked = {}, {}
     for index, query in enumerate(queries):
@@ -269,6 +304,142 @@ async def search(slot: str, body: SearchRequest):
     return {"results": core.scrub(await history(slot, queries), core.redactions.get(slot, set()))}
 
 
+# --- Chrome's history brought up to date -------------------------------------------------------------------------
+
+SYNC_PAGE = "chrome://sync-internals/"
+PAGE_SECONDS = 3  # for the page to show Chrome's sync state
+SYNC_SECONDS = 6  # for Google to answer the sync
+APPLY_SECONDS = 1.5  # for Chrome to start writing what it received
+COMMIT_SECONDS = 12  # for Chrome to finish writing it (its own timer: 10 s after the first change)
+RECENT_SECONDS = 15  # a look-up takes a sync that began this recently, and waits for it
+PRESENCE_SECONDS = 60  # the user showing up starts one only when none began in this time
+FRESH_WAIT = 22  # the longest a look-up waits for one
+NO_SYNC_SECONDS = 600  # a Chrome whose sync is off is not asked again for this long
+
+syncing = {}  # slot -> (when it began, its task)
+unsynced = {}  # slot -> until when not to ask: Chrome's sync is off there
+
+# "Active" once the page shows that Chrome's sync runs; another state ("Disabled", "Paused"...) when it shows that
+# it does not; "" while the page has not said.
+SYNC_STATE = """(() => {
+  if (document.readyState !== 'complete' || !document.getElementById('trigger-refresh')) return '';
+  const m = /Transport State\\s*([^\\n]*)/.exec(document.body.innerText);
+  return m ? m[1].trim() : '';
+})()"""
+# Note what Chrome tells the page from here on: each answer of Google's ("GetUpdates Response", "Received 21
+# update(s).") and each new state ("Last Synced: Just now", which follows the answer).
+SYNC_WATCH = """(() => {
+  const seen = window.__relaySync = [];
+  const own = cr.webUIListenerCallback;
+  cr.webUIListenerCallback = function (name, ...rest) {
+    try {
+      if (name === 'onProtocolEvent') seen.push([String(rest[0].type), String(rest[0].details || ''), performance.now()]);
+      if (name === 'onAboutInfoUpdated') seen.push(['state', '', performance.now()]);
+    } catch (e) {}
+    return own.apply(this, [name, ...rest]);
+  };
+  document.getElementById('trigger-refresh').click();
+  return true;
+})()"""
+# -1 until Google has answered and Chrome has taken the answer in (its state follows, or 0.7 s passed); then how
+# many updates came, of any kind (1 for an answer that does not say).
+SYNC_DONE = """(() => {
+  const seen = window.__relaySync || [];
+  const answers = seen.filter(e => e[0] === 'GetUpdates Response');
+  if (!answers.length) return -1;
+  const last = answers[answers.length - 1][2];
+  if (!seen.some(e => e[0] === 'state' && e[2] >= last) && performance.now() - last < 700) return -1;
+  return answers.reduce((n, e) => { const m = /(\\d+)/.exec(e[1]); return n + (m ? +m[1] : 1); }, 0);
+})()"""
+
+
+async def unwritten(slot):
+    """Whether Chrome holds history it has not written to its database yet: its journal file is not empty (it is
+    emptied at each commit; a Chrome that Android froze in between keeps it until it runs again)."""
+    size = (await app_data.sh(slot, f"stat -c %s /data/data/{CHROME}/{FOLDER}/History-journal 2>/dev/null")).strip()
+    return size.isdigit() and int(size) > 0
+
+
+async def until(chrome, session, expression, seconds, pending):
+    """The page's answer to `expression` once it is no longer `pending`; `pending` when `seconds` passed."""
+    deadline = time.monotonic() + seconds
+    while True:
+        with contextlib.suppress(web.WebUnavailable, TimeoutError):  # between documents nothing answers
+            if (value := await chrome.evaluate(session, expression, timeout=2)) != pending and value is not None:
+                return value
+        if time.monotonic() > deadline:
+            return pending
+        await asyncio.sleep(0.1)
+
+
+async def sync(slot):
+    """Have Chrome on the phone sync now and write its history: "synced", or "off" when its sync does not run.
+    Chrome stays unfrozen until it has written (web.browser), or its commit timer would not run."""
+    async with web.browser(slot) as chrome:
+        target = await web.hidden_tab(slot, chrome, SYNC_PAGE)
+        try:
+            session = (await chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
+            state = await until(chrome, session, SYNC_STATE, PAGE_SECONDS, "")
+            if state != "Active":
+                if state:  # the page said so; one that said nothing is asked again next time
+                    unsynced[slot] = time.monotonic() + NO_SYNC_SECONDS
+                return "off"
+            await chrome.evaluate(session, SYNC_WATCH)
+            received = await until(chrome, session, SYNC_DONE, SYNC_SECONDS, -1)
+            if received < 0:
+                raise web.WebUnavailable("Google did not answer Chrome's sync")
+            # What came may be history: Chrome starts writing it at once. And an earlier sync's may still wait.
+            deadline = time.monotonic() + (APPLY_SECONDS if received else 0)
+            while not (waiting := await unwritten(slot)) and time.monotonic() < deadline:
+                await asyncio.sleep(0.2)
+            deadline = time.monotonic() + COMMIT_SECONDS
+            while waiting and time.monotonic() < deadline:
+                await asyncio.sleep(0.3)
+                waiting = await unwritten(slot)
+            return "synced"
+        finally:
+            with contextlib.suppress(Exception):
+                await chrome.call("Target.closeTarget", {"targetId": target}, timeout=2)
+
+
+def freshen(slot, recent=RECENT_SECONDS):
+    """Start bringing Chrome's history on the phone up to date, unless that is under way or began less than
+    `recent` seconds ago; the task doing it (None when the phone is not up or Chrome's sync is off). Never
+    raises, and neither does the task."""
+    began, task = syncing.get(slot, (0, None))
+    if task and (not task.done() or time.monotonic() - began < recent):
+        return task
+    if not watch.ready(slot) or time.monotonic() < unsynced.get(slot, 0):
+        return None
+
+    async def run():
+        try:
+            if await sync(slot) == "synced":
+                read_behind(slot)  # what a new request brings to mind is made from the same history
+        except Exception as exc:  # Chrome did not answer, the phone went away: what is there is read
+            log.warning("%s: Chrome's history was not brought up to date: %s", slot, str(exc)[:200] or type(exc).__name__)
+
+    task = asyncio.create_task(run())
+    syncing[slot] = (time.monotonic(), task)
+    return task
+
+
+async def fresh(slot):
+    """Wait until Chrome's history on the phone is up to date (a sync that began in the last RECENT_SECONDS, or
+    one started now), FRESH_WAIT at most."""
+    if task := freshen(slot):
+        await asyncio.wait({task}, timeout=FRESH_WAIT)
+
+
+def showed_up(slot):
+    """The phone woke, or the user is about to ask for something: sync now, so the look-up that follows waits
+    for nothing."""
+    freshen(slot, PRESENCE_SECONDS)
+
+
+sleep.on_wake(showed_up)
+
+
 # --- what a new request brings to mind ------------------------------------------------------------------------
 
 
@@ -286,7 +457,8 @@ class Known:
         items = {}
         for url, title, at, guid in pages:
             if guid not in own and (page := page_of(url, title, [])):
-                item = items.setdefault(("page", page[0], same_page(page[1])), {"text": f"{page[1]} {page[0]}", "visits": []})
+                item = items.setdefault(("page", page[0], same_page(page[1])),
+                                        {"text": f"{page[1]} {page[0]} {path_words(url)}", "visits": []})
                 item["visits"].append((url, title, at, guid))
         for term, at, guid in searches:
             if guid not in own:

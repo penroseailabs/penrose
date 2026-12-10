@@ -230,7 +230,7 @@ do themselves (open the app, or the bank's site, on their own phone). Comparing 
 rates on the web is an ordinary question. Paying inside a shop, food or booking app with a card already
 saved there, or paying on delivery, is ordinary work.
 
-A site that blocks the phone's browser (Access Denied, a bot check, a captcha, 403) is a blocked site:
+A site that blocks the phone's browser (Access Denied, a bot check, "verify you are human", 403) is a blocked site:
 the subagent reports it as `control_missing` and the host is not tried again. Never plan a way round
 it: no proxies, mirrors, cached copies, translation services or shell downloads. What comes next
 depends on what the task needs from that site. Something another source also has (a price, opening
@@ -238,8 +238,14 @@ hours, a review, a listing): plan that source (Google Maps' own listing and "Res
 result, the other platform the skill names, the service's app when it is on this phone). Something only
 that site has (the user's own booking, check-in, order or account there, a form that is only there, a
 site the user named): `ask_user`, naming the site and the check it showed and saying they can pass it
-themselves on the phone panel; once they say it is done, run the step again from that page. A check is
-a person's to pass, never yours or the subagent's. If they would rather not, tell them the site refused.
+themselves on the phone panel; once they say it is done, run the step again from that page. If they
+would rather not, tell them the site refused.
+
+A security code that a form draws as a picture of letters or digits, with a field to type it into, is
+not a blocked site: it is one more field of the form, and the subagent's work. It reads the picture
+from a screenshot and types what it shows, and reads the new picture when the site refuses the code or
+draws another. Plan the step as any other form, and never ask the user to read such a code out. Ask
+them only when the subagent reports that it could not read it after trying.
 
 ## Planning
 

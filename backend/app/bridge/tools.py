@@ -204,7 +204,7 @@ TOOLS = [
          "End the routine, once, as the only call. The supervisor learns the outcome from this, so give evidence, not intent. done: the WHOLE "
          "goal is visible on screen or in Events (an attempted tap is not proof; stop as soon as it is visible, do nothing beyond the goal). "
          "needs_input: a value only the user can give, an OTP or password, approval on another device, or a material choice (which product, "
-         "address or payment). blocked: a permanent restriction (captcha, paywall, region lock that set_location did not fix). error: an observed "
+         "address or payment). blocked: a permanent restriction (a bot check that refuses this browser, paywall, region lock that set_location did not fix). error: an observed "
          "failure or crash, or the needed app/page is unavailable. reason: one sentence naming what the screen shows. "
          "Examples: finish(status=\"done\", reason=\"Cart shows Whole Foods Oat Milk, delivery today 2-4 pm to Home\"); "
          "finish(status=\"needs_input\", reason=\"Instacart asks for a code texted to the user's phone\").",

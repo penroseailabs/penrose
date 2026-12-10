@@ -117,6 +117,9 @@ class Settings(BaseSettings):
     # Shell commands and port forwards go straight to adb's server, with no adb program started per command
     # (bridge/adbwire.py). False: every command starts the adb program, as before 2026-11-12.
     adb_direct: bool = True
+    # Words printed inside pictures (a shop's tiles, banners) are read for elements the app gives no words for and
+    # shown as seen="..." (bridge/seen.py). False: no picture is read.
+    picture_words: bool = True
     # Downloads APKs for install_app; without it install_app reports failure and agents use Play Store.
     apkeep_path: str = "apkeep"
     install_timeout_seconds: float = Field(default=300, gt=0)

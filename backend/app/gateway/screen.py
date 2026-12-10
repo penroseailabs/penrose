@@ -203,6 +203,7 @@ class FrameHub:
                     "--time-limit",
                     "180",
                     "-",
+                    stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
                 )

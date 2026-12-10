@@ -54,6 +54,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import re
 import time
 from pathlib import Path
 
@@ -63,7 +64,7 @@ import websockets
 from .screen import WEBVIEW_HANDLE, devtools_handle  # noqa: F401  (handles read over DevTools)
 
 WEB_JS = Path(__file__).resolve().parent / "web.js"
-SCRIPT_VERSION = "14"  # Web.SCRIPT_VERSION: both install window.__relay under this version
+SCRIPT_VERSION = "15"  # Web.SCRIPT_VERSION: both install window.__relay under this version
 NO_SCRIPT = "relay:no-script"  # what a call answers in a document that does not hold the script yet (Chrome.scripted)
 CONSENT_JS = Path(__file__).resolve().parent / "autoconsent.js"  # a build of @duckduckgo/autoconsent, see NOTICE
 REJECT_COOKIE_BANNERS = True
@@ -1312,30 +1313,43 @@ class ChromePages:
         if cmd == "web_page":
             return await self.page()
         if cmd == "capture":
-            return await self.capture(h)
+            return await self.capture(h, args.get("as", ""), bool(args.get("visible")))
         return {"ok": False, "error": f"{cmd} is not supported on web elements"}
 
-    async def capture(self, h):
+    async def capture(self, h, as_="", visible=False):
         """A picture of one element, from Chrome itself: the page says where the element is now ("box", document
         CSS px) and DevTools renders exactly that clip, also when it is below the fold, so the bounds and the
-        pixels are from the same instant. Answers {"jpeg": base64, "w", "h"} like the bridge's capture."""
+        pixels are from the same instant. Answers {"jpeg": base64, "w", "h"} like the bridge's capture. An image's
+        own file comes first (from Chrome's cache, or the page's data: URL), unless `as_` is "drawn"; with "source"
+        nothing else will do. `visible`: the answer names the part of the file that shows on screen ("part",
+        fractions of the image: left, top, right, bottom), for an <img> only."""
         if h.split(":")[3:]:  # an element of a frame read apart: DevTools clips in the main frame's coordinates only
             return {"ok": False, "error": "capture is not supported inside a frame"}
-        box = await self.act(h, "box")
+        box = await self.act(h, "box", {"visible": True} if visible else None)
         if not box.get("ok"):
             return box
         if box["w"] < 1 or box["h"] < 1:
             return {"ok": False, "error": "the element has no size"}
-        if box.get("src", "").startswith(("http://", "https://")):
+        src = box.get("src", "") if as_ != "drawn" and (box.get("img") or as_ != "source") else ""
+        if visible and not box.get("part"):
+            src = ""  # none of it shows
+        own = {"ok": True, "w": box.get("nw") or 0, "h": box.get("nh") or 0, "source": "cache"}
+        if visible:
+            own["part"] = box["part"]
+        if (data := re.match(r"data:image/[\w.+-]+;base64,", src)) is not None:
+            return {**own, "jpeg": src[data.end():], "source": "page"}
+        if src.startswith(("http://", "https://")):
             # The original, from the browser's own cache: no request, no CORS, full size. A miss falls through.
             try:
                 await self.visible.send("Page.enable")  # getResourceContent answers only with the domain on
                 tree = (await self.visible.send("Page.getFrameTree")).get("frameTree") or {}
                 got = await self.visible.send("Page.getResourceContent", {"frameId": tree["frame"]["id"], "url": box["src"]}, timeout=8)
                 if got.get("base64Encoded") and got.get("content"):
-                    return {"ok": True, "jpeg": got["content"], "w": box.get("nw") or 0, "h": box.get("nh") or 0, "source": "cache"}
+                    return {**own, "jpeg": got["content"]}
             except (ChromeError, TimeoutError, KeyError):
                 pass
+        if as_ == "source":
+            return {"ok": False, "error": "no image file of its own in the browser's cache"}
         try:
             shot = await self.visible.send("Page.captureScreenshot", {
                 "format": "jpeg", "quality": 88, "captureBeyondViewport": True,

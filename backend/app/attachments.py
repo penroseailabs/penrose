@@ -34,6 +34,12 @@ CONTEXT_CHARS = 24_000  # what the agents are given of the chat's documents toge
 EXCERPT_CHARS = 2_000  # of a document that no longer fits whole
 MAX_FILES = 10  # on one message
 PHONE_FOLDER = "/sdcard/Download/penrose"
+# A photo penrose reads is kept as sharp as a model can read it: small print in a screenshot or on a document is
+# what the user sent it for. 2576 px is the longest side the current vision models take at full detail (a phone's
+# screenshot is under it and is kept whole); a larger photo is made that size.
+PHOTO_SIDE = 2576
+PHOTO_QUALITY = (92, 85, 75)  # the first that fits PHOTO_BYTES, with full colour detail (no chroma subsampling)
+PHOTO_BYTES = 3_500_000  # of one photo: under what a model's API takes for an image, as base64 too
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif"}
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".yaml", ".yml", ".ini", ".rtf"}
@@ -366,15 +372,13 @@ def images_of(store, ids):
 
 def jpeg_of(data):
     """A photo as a JPEG for the chat and the models, turned the way it is meant to be seen and no larger than the
-    models need: (bytes, (w, h)), or None when it is not a picture."""
+    models read at full detail (PHOTO_SIDE): (bytes, (w, h)), or None when it is not a picture."""
     from PIL import Image, ImageOps
-
-    from .runtime import pictures
 
     try:
         original = Image.open(io.BytesIO(data))
-        if (original.format == "JPEG" and original.mode == "RGB" and max(original.size) <= pictures.MAX_SOURCE_SIDE
-                and original.getexif().get(0x0112, 1) == 1):
+        if (original.format == "JPEG" and original.mode == "RGB" and max(original.size) <= PHOTO_SIDE
+                and len(data) <= PHOTO_BYTES and original.getexif().get(0x0112, 1) == 1):
             return data, original.size  # already a right-way-up JPEG of a good size: re-encoding would only lose detail
         image = ImageOps.exif_transpose(original)
         if image.mode in ("RGBA", "LA", "P"):
@@ -384,12 +388,19 @@ def jpeg_of(data):
             image = flat
         else:
             image = image.convert("RGB")
-        if max(image.size) > pictures.MAX_SOURCE_SIDE:
-            image.thumbnail((pictures.MAX_SOURCE_SIDE,) * 2)
+        if max(image.size) > PHOTO_SIDE:
+            image.thumbnail((PHOTO_SIDE,) * 2, Image.LANCZOS)
     except Exception:
         return None
-    out = io.BytesIO()
-    image.save(out, "JPEG", quality=pictures.JPEG_QUALITY, optimize=True)
+    for quality in PHOTO_QUALITY:
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=quality, subsampling=0, optimize=True)
+        if out.tell() <= PHOTO_BYTES:
+            break
+    while out.tell() > PHOTO_BYTES:  # all noise, or grain in every pixel: smaller until it fits
+        image = image.resize((max(1, image.width * 4 // 5), max(1, image.height * 4 // 5)), Image.LANCZOS)
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=PHOTO_QUALITY[-1], optimize=True)
     return out.getvalue(), image.size
 
 

@@ -143,7 +143,7 @@ final class Server {
             case "changed": return Settle.change(r.getLong("since"), Math.min(r.optLong("max", 2000), 30000)).put("ok", true);
             case "settle": return Settle.await(r.optLong("quiet", 150), r.optLong("max", 500), r.optBoolean("from_call", true)).put("ok", true);
             case "web_page": return Web.page(r.getInt("h"));
-            case "capture": return capture(r.getInt("h"));
+            case "capture": return capture(r.getInt("h"), r.optString("as", ""), r.optBoolean("visible"));
             case "select": return fail("select is for web <select> elements");
             case "events": return ok().put("events", Events.since(r.optLong("since"), false)).put("seq", Events.lastSeq());
             case "network": return ok().put("calls", Events.since(r.optLong("since"), true));
@@ -199,11 +199,35 @@ final class Server {
      * main thread, so the bounds and the pixels are from the same instant and nothing drawn over it by another
      * view (a button floating on a photo, the keyboard) is in it. A DOM element of a WebView's page is cut out of
      * the WebView's drawing at the place the page reports now (Web.capture). Answers {"jpeg": base64, "w", "h"}.
+     * `as`: "drawn" for the drawing even of an image view; "source" for only the image the app loaded (an image
+     * view's bitmap), failing where there is none. `visible`: only the part of that image that shows on screen.
      */
-    static JSONObject capture(int h) throws Exception {
+    static JSONObject capture(int h, String as, boolean visible) throws Exception {
         Dump.Target t = target(h);
         if (t == null) return fail("stale handle");
-        if (t.isWeb()) return Web.capture(t);
+        boolean drawn = "drawn".equals(as), source = "source".equals(as);
+        if (t.isWeb()) return source ? fail("no image of its own: a page's element is drawn") : Web.capture(t);
+        if (!drawn && !t.isVirtual()) {
+            // The image as the app loaded it: the decoded bitmap, not the view's scaled, masked drawing of it. Only
+            // what must be read there is read on the main thread (the bitmap, where the view shows it); copying,
+            // cutting, shrinking and the JPEG are done here, so the app's frames are not held up by a large picture.
+            Object[] got = onMain(() -> {
+                View v = t.view.get();
+                if (!(v instanceof android.widget.ImageView) || !v.isAttachedToWindow()) return null;
+                android.graphics.Bitmap image = loadedBitmap(((android.widget.ImageView) v).getDrawable());
+                if (image == null) return null;
+                return new Object[] {image, visible ? shownPart((android.widget.ImageView) v, image) : null};
+            }, 2000);
+            if (got != null) {
+                android.graphics.Bitmap image = (android.graphics.Bitmap) got[0];
+                if (visible && got[1] == null) return fail("the picture is not on screen");
+                if (image.getConfig() == android.graphics.Bitmap.Config.HARDWARE) image = image.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                if (visible) image = cutAndShrink(image, (Rect) got[1]);
+                return ok().put("jpeg", encode(image)).put("w", image.getWidth()).put("h", image.getHeight()).put("source", "bitmap");
+            }
+        }
+        // as "source": only the image the app loaded, nothing drawn (a Compose image, a view that draws itself)
+        if (source) return fail("no image of its own: it is drawn");
         return onMain(() -> {
             View v = t.view.get();
             if (v == null || !v.isAttachedToWindow() || v.getWidth() <= 0 || v.getHeight() <= 0) return fail("the element is not on screen");
@@ -219,17 +243,45 @@ final class Server {
                 crop = new Rect(screen.left - off[0], screen.top - off[1], screen.right - off[0], screen.bottom - off[1]);
                 info.recycle();
             }
-            if (crop == null && v instanceof android.widget.ImageView) {
-                // The image as the app loaded it: the decoded bitmap, not the view's scaled, masked drawing of it.
-                android.graphics.Bitmap source = loadedBitmap(((android.widget.ImageView) v).getDrawable());
-                if (source != null) return ok().put("jpeg", encode(source)).put("w", source.getWidth()).put("h", source.getHeight()).put("source", "bitmap");
-            }
             return ok().put("jpeg", encode(draw(v, crop))).put("w", crop == null ? v.getWidth() : crop.width())
                 .put("h", crop == null ? v.getHeight() : crop.height());
         }, 4000);
     }
 
-    /** The bitmap behind a drawable, in a software config (a hardware bitmap is copied), or null when there is none. */
+    /**
+     * The part of an ImageView's image that shows on screen now (what scrolling, a parent's edge or the view's own
+     * crop leave of it), in the image's px; null when none of it shows. The view draws its drawable within the
+     * drawable's bounds, through its image matrix, shifted by its padding: the view's visible rect is taken back
+     * through that to the bitmap. On the main thread.
+     */
+    static Rect shownPart(android.widget.ImageView v, android.graphics.Bitmap image) {
+        android.graphics.drawable.Drawable d = v.getDrawable();
+        Rect bounds = d == null ? null : d.getBounds();
+        Rect seen = new Rect();
+        if (bounds == null || bounds.width() <= 0 || bounds.height() <= 0 || !v.getLocalVisibleRect(seen)) return null;
+        android.graphics.Matrix toView = new android.graphics.Matrix(v.getImageMatrix()), toImage = new android.graphics.Matrix();
+        toView.postTranslate(v.getPaddingLeft(), v.getPaddingTop());
+        if (!toView.invert(toImage)) return null;
+        android.graphics.RectF part = new android.graphics.RectF(seen);
+        toImage.mapRect(part);
+        float sx = image.getWidth() / (float) bounds.width(), sy = image.getHeight() / (float) bounds.height();
+        Rect cut = new Rect(Math.round((part.left - bounds.left) * sx), Math.round((part.top - bounds.top) * sy),
+            Math.round((part.right - bounds.left) * sx), Math.round((part.bottom - bounds.top) * sy));
+        return cut.intersect(0, 0, image.getWidth(), image.getHeight()) && cut.width() >= 8 && cut.height() >= 8 ? cut : null;
+    }
+
+    /** `cut` (image px) out of an image, at most SHOWN_SIDE px on its longer side. */
+    static android.graphics.Bitmap cutAndShrink(android.graphics.Bitmap image, Rect cut) {
+        android.graphics.Bitmap shown = cut.width() == image.getWidth() && cut.height() == image.getHeight() ? image
+            : android.graphics.Bitmap.createBitmap(image, cut.left, cut.top, cut.width(), cut.height());
+        float shrink = Math.min(1f, SHOWN_SIDE / (float) Math.max(shown.getWidth(), shown.getHeight()));
+        return shrink < 1f ? android.graphics.Bitmap.createScaledBitmap(shown, Math.max(1, Math.round(shown.getWidth() * shrink)),
+            Math.max(1, Math.round(shown.getHeight() * shrink)), true) : shown;
+    }
+
+    static final int SHOWN_SIDE = 1280;  // px: a picture read for its words needs no more
+
+    /** The bitmap behind a drawable (a hardware one as it is: the caller copies it), or null when there is none. */
     static android.graphics.Bitmap loadedBitmap(android.graphics.drawable.Drawable d) {
         try {
             while (d instanceof android.graphics.drawable.DrawableWrapper) d = ((android.graphics.drawable.DrawableWrapper) d).getDrawable();
@@ -248,7 +300,6 @@ final class Server {
                 return b;
             }
             if (b == null || b.getWidth() < 32 || b.getHeight() < 32) return null;
-            if (b.getConfig() == android.graphics.Bitmap.Config.HARDWARE) b = b.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
             return b;
         } catch (Throwable t) {
             return null;

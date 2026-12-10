@@ -276,6 +276,8 @@ class Element:
         parts = [self.role + (f"<{c}>" if not self.label and (c := app_class(self.node)) and c != self.role else "")]
         if self.label:
             parts.append(f'"{self.label}"')
+        if self.node.get("seen"):  # words read off its picture, for an element the app gives none for (seen.py)
+            parts.append(f'seen="{self.node["seen"]}"')
         if self.node.get("dom") and {"edit", "select", "adjust"} & self.flags and self.node.get("text"):
             parts.append(f'value="{clip_words(clean(self.node["text"]), 80)}"')
         if self.node.get("hint") and self.node.get("hint") != self.label:
@@ -731,7 +733,12 @@ def render(snapshot, events=()):
                     if len(said) > 200 or node.get("cut"):
                         # Cut as other long text is, and said so: the whole words are in Page text.
                         said = clip_words(said, 200).rstrip("…") + ("… (cut: Page text has all of it)" if node.get("dom") else "…")
-                    lines.append(f'{indent}{lead}"{said}"{extra}' + (f" {{{', '.join(marks)}}}" if marks else ""))
+                    # A picture's own words read off it (seen.py) follow what the app or page calls it.
+                    shown = f' seen="{node["seen"]}"' if node.get("seen") else ""
+                    lines.append(f'{indent}{lead}"{said}"{shown}{extra}' + (f" {{{', '.join(marks)}}}" if marks else ""))
+                elif node.get("seen"):  # a picture with no words of its own but words printed in it (seen.py)
+                    printed = True
+                    lines.append(f'{indent}{role(node)} seen="{node["seen"]}"')
                 elif "spinner" in flags:
                     lines.append(f"{indent}(loading spinner)")
                 elif node.get("webview"):  # a page that fits its WebView has no scroll flag to number it by

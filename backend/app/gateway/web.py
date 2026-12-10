@@ -18,7 +18,12 @@ How, measured on a test phone:
 - A sleeping phone is in deep Doze (sleep.py), which cuts apps off the network, and Android's cached-app
   freezer stops Chrome's processes, so DevTools does not answer. Each look-up first unfreezes them and gives
   Chrome a short network pass (`deviceidle tempwhitelist`), without waking the screen. Android freezes them
-  again about ten seconds later on its own.
+  again about ten seconds later on its own, so they are unfrozen again every few seconds for as long as the
+  connection is used.
+- Chrome is waited for, not given up on (`reach`). After a long sleep the phone's memory is back with this
+  computer (memory.py) and Chrome answers nothing for seconds (2026-12-06: six seconds of silence, five seconds
+  after a wake, failed a look-up's Google search); and a Chrome that Android stopped, or that runs without its
+  browser, is started (`BROWSER_UP`), whatever is on the phone's screen staying in front.
 - bridge/chrome.py reads only `page` targets, and a hidden tab is not one, so the phone agent never sees it.
 """
 
@@ -49,6 +54,10 @@ READER = (Path(__file__).resolve().parent / "google_results.js").read_text(encod
 RESULTS = 5  # results kept per query
 NETWORK_PASS_MS = 30_000
 LOAD_SECONDS = 6  # the first connection out of Doze can take a few seconds
+READY_SECONDS = 25  # for Chrome to answer: frozen, or reading its memory back from this computer's disk
+ANSWER_SECONDS = 2  # one ask of Chrome's DevTools socket
+UNFREEZE_EVERY = 4  # seconds: Android freezes a cached Chrome again about ten seconds after it was unfrozen
+AGAIN_WITHIN = 30  # seconds from its start in which a search that Chrome dropped is made again
 SEARCH_SECONDS = 10
 SHOW_SECONDS = 5  # a results page loaded in the hidden tab (Google's JavaScript check, a card drawn by script)
 CARD_SECONDS = 2.5  # for a card drawn by script to appear once the results are in
@@ -61,14 +70,18 @@ opening = defaultdict(asyncio.Lock)  # per slot: one of the two opens Chrome's f
 # Chrome's browser up, as each wake leaves it (sleep.wake). Chrome started by a push message (Firebase, after the
 # phone restarts) runs without its browser, and then has no DevTools socket: seen 2026-11-04, a look-up's Google
 # search failed and its answer took a minute and a half in Chrome on screen instead. Opening Chrome's window
-# starts the browser and the socket; Home then puts back the home screen, which sleep leaves in front. One adb
-# round trip; when the socket is listening already (nearly always), it only reads /proc/net/unix.
+# starts the browser and the socket; what was in front is then put back in front (`am task focus`: the home
+# screen, which sleep leaves there, or the app a task is in when a look-up finds Chrome stopped), Home when
+# nothing was. One adb round trip; when the socket is listening already (nearly always), it only reads
+# /proc/net/unix.
+LISTENING = "grep -qE ' 00010000 0001 01 +[0-9]+ @" + SOCKET + "$' /proc/net/unix"
 BROWSER_UP = (
-    "up() { grep -qE ' 00010000 0001 01 +[0-9]+ @" + SOCKET + "$' /proc/net/unix; }; "
+    "up() { " + LISTENING + "; }; "
     "if up; then echo up; exit; fi; "
+    "front=$(dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity | grep -oE ' t[0-9]+' | grep -oE '[0-9]+'); "
     f"am start -W -n {CHROME}/com.google.android.apps.chrome.Main >/dev/null 2>&1; "
     "n=0; while ! up && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done; "
-    "input keyevent KEYCODE_HOME; "
+    'if [ -n "$front" ]; then am task focus $front >/dev/null 2>&1; else input keyevent KEYCODE_HOME; fi; '
     "if up; then echo started; else echo failed; fi"
 )
 
@@ -84,17 +97,27 @@ async def ensure_browser(slot):
     return said
 
 # Unfreeze Chrome's browser, its network service and its page processes, let it use the network through Doze,
-# and say whether Chrome runs. One adb round trip, about 0.2 s.
+# and say whether Chrome runs and whether its DevTools socket is listening. One adb round trip, about 0.2 s.
 PREPARE = (
     f'for p in $(pidof {CHROME}) $(ps -A -o PID,NAME | grep {CHROME}: | awk "{{print \\$1}}"); do '
     "am unfreeze $p >/dev/null 2>&1; done; "
     f"cmd deviceidle tempwhitelist -d {NETWORK_PASS_MS} {CHROME} >/dev/null 2>&1; "
-    f"echo pid=$(pidof {CHROME})"
+    f"echo pid=$(pidof {CHROME}); "
+    "if " + LISTENING + "; then echo socket=up; else echo socket=none; fi"
 )
 
 
 class WebUnavailable(Exception):
-    pass
+    """Chrome could not be asked. `again`: the same search may well work when made again (a page that did not
+    load on the first connection out of Doze), unlike a refusal."""
+
+    def __init__(self, message, again=False):
+        super().__init__(message)
+        self.again = again
+
+
+# Chrome's connection breaking or going silent under a search: the search is made again (`searched`).
+DROPPED = (OSError, TimeoutError, websockets.WebSocketException, httpx.HTTPError)
 
 
 class SearchRequest(BaseModel):
@@ -104,6 +127,12 @@ class SearchRequest(BaseModel):
 def chrome_running(output):
     """Whether PREPARE found Chrome running."""
     return any(line.startswith("pid=") and line[4:].strip() for line in output.splitlines())
+
+
+def browser_listening(output):
+    """Whether PREPARE found Chrome's DevTools socket listening: a Chrome that a push message started runs
+    without its browser, and has none."""
+    return "socket=none" not in output.splitlines()
 
 
 def found_lines(answer):
@@ -162,7 +191,7 @@ async def browser_path(slot):
                     raise WebUnavailable(f"adb forward returned {out[:80]!r}")
                 ports[slot] = int(out)
             try:
-                async with httpx.AsyncClient(timeout=3) as client:
+                async with httpx.AsyncClient(timeout=ANSWER_SECONDS) as client:
                     version = (await client.get(f"http://127.0.0.1:{ports[slot]}/json/version")).json()
                 return urlparse(version["webSocketDebuggerUrl"]).path
             except (httpx.HTTPError, ValueError, KeyError):
@@ -171,6 +200,65 @@ async def browser_path(slot):
                     await core.command_result("-s", core.slots[slot], "forward", "--remove", f"tcp:{port}", timeout=5)
                 if attempt:
                     raise WebUnavailable("Chrome's DevTools socket did not answer") from None
+
+
+async def reach(slot):
+    """The browser's DevTools websocket path, once Chrome answers: unfrozen and through Doze, started when it is
+    not running or runs without its browser, and asked again for up to READY_SECONDS while it stays silent (each
+    ask unfreezes it again). WebUnavailable only when Chrome cannot be started or never answers in that time."""
+    deadline, started = time.monotonic() + READY_SECONDS, False
+    while True:
+        said = (await core.adb(slot, "shell", PREPARE, timeout=10)).decode(errors="replace")
+        if not (chrome_running(said) and browser_listening(said)):
+            if started or (await ensure_browser(slot)).startswith("failed"):
+                raise WebUnavailable("Chrome could not be started on the phone")
+            started = True
+            continue
+        try:
+            return await browser_path(slot)
+        except WebUnavailable:
+            if time.monotonic() > deadline:
+                raise WebUnavailable(f"Chrome's DevTools socket did not answer in {READY_SECONDS} s") from None
+            log.warning("Chrome on %s does not answer yet: asking again", slot)
+
+
+async def keep_unfrozen(slot):
+    """Unfreeze Chrome again every few seconds, for as long as a connection to it is used."""
+    while True:
+        await asyncio.sleep(UNFREEZE_EVERY)
+        with contextlib.suppress(Exception):  # the phone went away: the search under way reports that
+            await core.adb(slot, "shell", PREPARE, timeout=10)
+
+
+@contextlib.asynccontextmanager
+async def browser(slot):
+    """A DevTools connection to the browser of the phone's Chrome, which answers for as long as it is used."""
+    path = await reach(slot)
+    keeper = asyncio.create_task(keep_unfrozen(slot))
+    try:
+        async with websockets.connect(f"ws://127.0.0.1:{ports[slot]}{path}", max_size=64 * 1024 * 1024,
+                                      open_timeout=5, ping_interval=None) as ws:
+            yield Browser(ws)
+    finally:
+        keeper.cancel()
+
+
+async def searched(slot, what, search, seconds):
+    """What `search()` returns, within `seconds`; made again when Chrome dropped it (its connection broke or went
+    silent, a page did not load on the first connection out of Doze) less than AGAIN_WITHIN seconds after the
+    first began. `what` names it in the log."""
+    began = time.monotonic()
+
+    async def patiently():
+        while True:
+            try:
+                return await search()
+            except (WebUnavailable, *DROPPED) as exc:
+                if (isinstance(exc, WebUnavailable) and not exc.again) or time.monotonic() - began > AGAIN_WITHIN:
+                    raise
+                log.warning("%s on %s was dropped (%s): searching again", what, slot, str(exc)[:120] or type(exc).__name__)
+
+    return await asyncio.wait_for(patiently(), seconds)
 
 
 def no_tab(exc):
@@ -229,24 +317,34 @@ async def read_shown(chrome, session, query):
     return answer
 
 
+async def refetched(chrome, session, reader, limit, queries, answers):
+    """`answers` with the queries whose fetch failed outright (`failed`: Chrome was cut off the network or stopped
+    under it, as when the phone comes out of a long sleep) fetched once more, a moment later."""
+    answers = list(answers) + [None] * (len(queries) - len(answers))
+    failed = [n for n, a in enumerate(answers) if a is None or (isinstance(a, dict) and a.get("failed"))]
+    if failed:
+        await asyncio.sleep(0.5)
+        again = await chrome.evaluate(session, f"({reader})({json.dumps([queries[n] for n in failed])}, {limit})",
+                                      timeout=SEARCH_SECONDS) or []
+        for n, answer in zip(failed, again, strict=False):
+            answers[n] = answer
+    return answers
+
+
 async def google(slot, queries):
     """[{"query", "found"} or {"query", "error"}] for each query, from Google in a hidden tab of the phone's Chrome."""
-    if not chrome_running((await core.adb(slot, "shell", PREPARE, timeout=10)).decode(errors="replace")):
-        raise WebUnavailable("Chrome is not running")
-    path = await browser_path(slot)
-    async with websockets.connect(f"ws://127.0.0.1:{ports[slot]}{path}", max_size=64 * 1024 * 1024,
-                                  open_timeout=3, ping_interval=None) as ws:
-        chrome = Browser(ws)
+    async with browser(slot) as chrome:
         target = await hidden_tab(slot, chrome, TAB_URL)
         try:
             session = (await chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
             deadline = time.monotonic() + LOAD_SECONDS
             while await chrome.evaluate(session, "location.host+' '+document.readyState") != "www.google.com complete":
                 if time.monotonic() > deadline:
-                    raise WebUnavailable("google.com did not load")
+                    raise WebUnavailable("google.com did not load", again=True)
                 await asyncio.sleep(0.05)
             answers = await chrome.evaluate(session, f"({READER})({json.dumps(queries)}, {RESULTS})",
                                             timeout=SEARCH_SECONDS) or []
+            answers = await refetched(chrome, session, READER, RESULTS, queries, answers)
             checked = [n for n, a in enumerate(answers) if isinstance(a, dict) and a.get("check")]
             if checked:
                 await show(chrome, session, queries[checked[0]])
@@ -281,8 +379,9 @@ async def search(slot: str, body: SearchRequest):
     if not queries:
         raise HTTPException(422, "Give at least one query.")
     try:
-        answers = await asyncio.wait_for(google(slot, queries), 35)
-    except (WebUnavailable, OSError, TimeoutError, websockets.WebSocketException, httpx.HTTPError) as exc:
+        answers = await searched(slot, "Google's search", lambda: google(slot, queries), 60)
+    except (WebUnavailable, *DROPPED) as exc:
         detail = str(exc) if isinstance(exc, WebUnavailable) else f"Chrome did not answer ({type(exc).__name__})"
+        log.warning("Google could not be searched on %s: %s", slot, detail)
         raise HTTPException(503, f"Google could not be searched: {detail}.") from None
     return {"results": core.scrub(answers, core.redactions.get(slot, set()))}

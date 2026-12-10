@@ -21,6 +21,7 @@ from pathlib import Path
 import grpc
 
 METHOD = "/android.emulation.control.EmulatorController/streamScreenshot"
+SCREENSHOT = "/android.emulation.control.EmulatorController/getScreenshot"
 RGB888 = 2
 
 
@@ -178,3 +179,19 @@ def open_stream(port: int, token: str, width: int, height: int):
     return channel, call(
         image_format(width, height), metadata=[("authorization", f"Bearer {token}")]
     )
+
+
+def open_screenshot(port: int, token: str):
+    """The channel (close it when done) and a call that answers with one picture of the screen as it is now,
+    (width, height, rgb), scaled to the size asked for: about 14 ms for 720 x 1600 (2026-12-09), where adb's
+    screencap took 500."""
+    channel = grpc.aio.insecure_channel(
+        f"127.0.0.1:{port}", options=[("grpc.max_receive_message_length", 64 << 20)]
+    )
+    call = channel.unary_unary(SCREENSHOT, response_deserializer=parse_image)
+    metadata = [("authorization", f"Bearer {token}")]
+
+    def shot(width: int, height: int, timeout: float = 1.0):
+        return call(image_format(width, height), metadata=metadata, timeout=timeout)
+
+    return channel, shot

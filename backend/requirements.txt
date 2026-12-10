@@ -13,6 +13,15 @@ anthropic>=1.17,<2
 cryptography>=43,<47
 # Reading PDFs a user attaches to a message (app/attachments.py).
 pypdf>=6.1.3,<7
+# The words printed inside pictures on the phone's screen (app/bridge/seen.py): PaddleOCR's models (in the
+# rapidocr package) run by ONNX Runtime, the same code on Windows, macOS and Linux. With numpy and opencv it adds
+# about 250 MB. On Windows the DirectML build of ONNX Runtime reads on a GPU when there is one; the two builds
+# install the same module, so only one of them is ever named.
+rapidocr>=3.10,<4
+onnxruntime-directml>=1.24,<2; sys_platform == "win32"
+onnxruntime>=1.24,<2; sys_platform != "win32"
+# SVG pictures (a site's logo, an illustration) drawn to pixels for the recogniser: resvg, one wheel per platform.
+resvg-py>=0.5,<0.6
 
 # The user's time zone (store.zone): Windows has no system time zone database, so without it every zone was UTC.
 tzdata>=2024.1

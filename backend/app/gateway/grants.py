@@ -82,7 +82,7 @@ async def follow(slot):
     third_party = (await core.adb(slot, "shell", "pm list packages -3", timeout=15)).decode(errors="replace")
     await grant(slot, [*re.findall(r"package:(\S+)", third_party), BROWSER])
     proc = await asyncio.create_subprocess_exec(settings.adb_path, "-s", core.slots[slot], "shell", watch_command(),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         async for line in proc.stdout:  # ends when the phone goes down or restarts

@@ -150,7 +150,8 @@ web app instead: open `https://claude.ai` in Chrome and sign in there as above.
 3. The second factor: read the screen for one of three shapes. (a) A number or an "approve" with no
    field: tell the user the number and the device, wait. (b) A field for a code: ask for the code,
    naming where it was sent. (c) Something only the user can do (a device choice, a passkey on another
-   device, a captcha, enrolment): `ask_login` with the exact prompt.
+   device, a puzzle or "I'm not a robot" check, enrolment): `ask_login` with the exact prompt. A code
+   drawn as a picture to type in is yours: read it from a screenshot and type it.
 4. Post-login prompts ("Stay signed in?", "Trust this browser?", "Save password?", "Turn on
    notifications?"): say yes to staying signed in and no to anything that is not the task.
 5. After a wait of more than a couple of minutes with no change, ask the user whether the prompt reached

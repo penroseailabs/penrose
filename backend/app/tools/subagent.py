@@ -125,8 +125,9 @@ class AskLogin(TurnTool):
     """Hand the sign-in to the user: the phone panel grows and they sign in to the app themselves, then
     tell you they are done and you continue from the screen. Use it the moment a sign-in needs more than
     one code or password you can ask for with ask_for_password_or_code: a verification you cannot read or complete
-    (a screen that stays blank or unreadable, a captcha, a choice among the user's own devices or
-    contacts, a "confirm on your other device"), or a login flow that has not worked after two tries.
+    (a screen that stays blank or unreadable, a puzzle or "I'm not a robot" check, a choice among the
+    user's own devices or contacts, a "confirm on your other device"), or a login flow that has not worked
+    after two tries. A code drawn as a picture to type in is not one of these: read it and type it.
     Leave the app on its sign-in screen first. The user may instead answer with their user id and ask
     you to go on with their password: then choose the password sign-in, enter the id, focus the password
     field and ask_for_password_or_code for the password.

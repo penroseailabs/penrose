@@ -94,8 +94,11 @@ const CARD_PX = 63;
 const GAP_PX = 8;
 const FADE_PX = 24;
 const PEEK_PX = 16;
-const cardsHeight = (n: number) =>
-  n > 3 ? FADE_PX + 3 * (CARD_PX + GAP_PX) + PEEK_PX : FADE_PX * 2 + n * (CARD_PX + GAP_PX) - GAP_PX;
+// The "Clear all" row above the cards, once nothing is running: its height plus the gap under it.
+const CLEAR_PX = 28 + GAP_PX;
+const cardsHeight = (n: number, clear = false) =>
+  (n > 3 ? FADE_PX + 3 * (CARD_PX + GAP_PX) + PEEK_PX : FADE_PX * 2 + n * (CARD_PX + GAP_PX) - GAP_PX) +
+  (clear ? CLEAR_PX : 0);
 const STAGE_HOLD_MS = 4000; // the phone's screen stays up this long after penrose stops using it
 
 /** Relay's words on screen as it says them: on unless the user turned them off on this phone. */
@@ -272,13 +275,15 @@ function Screen({ ws, onClose, onSidebar, onAttach, voice }: Props & { voice: Co
   const offering = push.offer && phase !== "ringing" && !cards.length;
   const briefs = offering ? [] : ws.forYou.ready.filter((item) => !cards.some((card) => card.chatId === item.chat_id));
   const inTray = cards.length + briefs.length;
+  // Once the running task has ended, the session cards can all be cleared at once.
+  const canClear = !!answer && cards.length > 0 && busy === 0;
 
   return (
     <div
       className={`voice ${phase} ${muted ? "is-muted" : ""} ${shown ? "has-shown" : ""} ${phoneUp ? "has-phone" : ""} ${
         keypad || voice.asking || routeOpen ? "has-sheet" : ""
       } ${inTray ? "has-cards" : ""}`}
-      style={{ "--cards-h": `${cardsHeight(inTray)}px` } as React.CSSProperties}
+      style={{ "--cards-h": `${cardsHeight(inTray, canClear)}px` } as React.CSSProperties}
       role="dialog"
       aria-label="Talk to penrose"
     >
@@ -347,6 +352,11 @@ function Screen({ ws, onClose, onSidebar, onAttach, voice }: Props & { voice: Co
         </div>
         {inTray > 0 && (
           <div className="voice-cards" role="group" aria-label="penrose has news">
+            {canClear && (
+              <button type="button" className="voice-clear" onClick={() => later()}>
+                Clear all
+              </button>
+            )}
             <BriefCards items={briefs} ws={ws} onTalk={answer} onClose={onClose} />
             {answer && cards.map((card) => (
               <SwipeCard

@@ -153,7 +153,7 @@ async def call_audio(ws: WebSocket, slot: str, owner: str = ""):
     try:
         helper = await asyncio.create_subprocess_exec(
             settings.adb_path, "-s", serial, "shell", f"su -c '{HELPER}'",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         lines = []
         try:

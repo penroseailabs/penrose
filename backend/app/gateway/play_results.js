@@ -84,5 +84,5 @@
     const d = new DOMParser().parseFromString(trusted(await r.text()), 'text/html');
     return pkg ? page(d, pkg) : results(d);
   };
-  return Promise.all(queries.map(q => one(q).catch(e => ({error: String(e && e.message || e).slice(0, 200)}))));
+  return Promise.all(queries.map(q => one(q).catch(e => ({error: String(e && e.message || e).slice(0, 200), failed: true}))));
 })

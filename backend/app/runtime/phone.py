@@ -676,7 +676,7 @@ class PhoneAgent:
                     continue
                 # The app draws the element for us (the bridge's capture: bounds and pixels from the same instant,
                 # nothing floating over it); the screenshot is the fallback for what it cannot draw.
-                got = await self.capture_element(el.process, node)
+                got = await self.capture_element(el.process, node, drawn=kind == "card")
                 if got:
                     cut, via = got[:2], got[2]
                 else:
@@ -706,14 +706,17 @@ class PhoneAgent:
             lines.append(f'clip -> kept image:{image_id} "{caption}": {what}, {w}×{h}, drawn by {via}')
         return lines
 
-    async def capture_element(self, process, node):
+    async def capture_element(self, process, node, drawn=False):
         """One element's picture drawn by the app itself (the bridge's capture by handle; Chrome's over DevTools),
-        as (jpeg, (w, h), where it came from), or None when the app cannot draw it and the screenshot must do."""
+        as (jpeg, (w, h), where it came from), or None when the app cannot draw it and the screenshot must do. A
+        picture comes as the app or page loaded it (its own bitmap or file, whole, nothing drawn over it) unless
+        `drawn`: then as it shows, words and all."""
         h = node.get("h")
         if h is None:
             return None
         try:
-            answer = await self.driver.device.call("capture", process=process, h=h, timeout=8)
+            answer = await self.driver.device.call("capture", process=process, h=h, timeout=8,
+                                                   **({"as": "drawn"} if drawn else {}))
         except (DeviceError, httpx.TransportError):
             return None
         if not answer.get("ok") or not answer.get("jpeg"):
@@ -724,7 +727,8 @@ class PhoneAgent:
             return None
         if not got:
             return None
-        source = {"cache": "the page's own image file", "bitmap": "the app's own image"}.get(answer.get("source"), "the app's drawing of it")
+        source = {"cache": "the page's own image file", "page": "the page's own image", "bitmap": "the app's own image"}.get(
+            answer.get("source"), "the app's drawing of it")
         return got[0], got[1], source
 
     async def read_page(self):

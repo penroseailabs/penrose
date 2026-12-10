@@ -32,8 +32,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote_plus
 
-import httpx
-import websockets
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -152,19 +150,15 @@ async def loaded(chrome, session, seconds, path):
 
 async def read(slot, queries):
     """What play_results.js returns for each query, from a hidden tab of the phone's Chrome."""
-    if not web.chrome_running((await core.adb(slot, "shell", web.PREPARE, timeout=10)).decode(errors="replace")):
-        raise web.WebUnavailable("Chrome is not running")
-    path = await web.browser_path(slot)
-    async with websockets.connect(f"ws://127.0.0.1:{web.ports[slot]}{path}", max_size=64 * 1024 * 1024,
-                                  open_timeout=3, ping_interval=None) as ws:
-        chrome = web.Browser(ws)
+    async with web.browser(slot) as chrome:
         target = await web.hidden_tab(slot, chrome, TAB_URL)
         try:
             session = (await chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
             if not await loaded(chrome, session, LOAD_SECONDS, "/robots.txt"):
-                raise web.WebUnavailable("play.google.com did not load")
+                raise web.WebUnavailable("play.google.com did not load", again=True)
             answers = list(await chrome.evaluate(session, f"({READER})({json.dumps(queries)}, {LISTED})",
                                                  timeout=SEARCH_SECONDS) or [])
+            answers = await web.refetched(chrome, session, READER, LISTED, queries, answers)
             bounced = [n for n, a in enumerate(answers) if isinstance(a, dict) and a.get("bounce")]
             if bounced:
                 log.info("Play sent %s through its sign-in: loading one results page", slot)
@@ -205,8 +199,9 @@ async def search(slot: str, body: SearchRequest):
     if not queries:
         raise HTTPException(422, "Give at least one query.")
     try:
-        answers = await asyncio.wait_for(apps(slot, queries), 35)
-    except (web.WebUnavailable, OSError, TimeoutError, websockets.WebSocketException, httpx.HTTPError) as exc:
+        answers = await web.searched(slot, "Google Play's search", lambda: apps(slot, queries), 60)
+    except (web.WebUnavailable, *web.DROPPED) as exc:
         detail = str(exc) if isinstance(exc, web.WebUnavailable) else f"Chrome did not answer ({type(exc).__name__})"
+        log.warning("Google Play could not be searched on %s: %s", slot, detail)
         raise HTTPException(503, f"Google Play could not be searched: {detail}.") from None
     return {"results": core.scrub(answers, core.redactions.get(slot, set()))}

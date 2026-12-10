@@ -63,7 +63,11 @@ Your brief comes first. Then:
   `[n] Role "label" id=... icon=... list=name#row/total ctx="..." {flags}` is an element you act on by its
   number. id is the developer's resource name, icon the drawable shown (ic_cart), list the row inside a
   list, ctx the words around an element that looks like others, {flags} its state. value= is what a field
-  holds; [redacted] is a password and [private] a value typed privately. Quoted lines without a number are
+  holds; [redacted] is a password and [private] a value typed privately. seen="..." is the words printed in a picture
+  (a shop's tile, a banner, a photo, a web page's image), read off its pixels, on the element or on a line
+  `Image seen="..."` of its own: enough to tell which tile is which and what a picture says, but spaces,
+  currency signs and digits can be wrong, so never report a price, an amount or a code from seen alone:
+  open the item and read its text. Quoted lines without a number are
   text. Windows marked "not reachable" are behind a dialog: deal with the dialog first. A window "not
   readable" is one the bridge cannot read (the notification shade, the keyboard).
 - A "Web page=... url=..." line is a web page inside the app; its elements follow in the same format. Role

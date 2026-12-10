@@ -27,14 +27,24 @@ export function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
-/** A photo for penrose to read, made no larger than a model needs (a phone's camera photo is many megabytes) and
- *  turned the way it is meant to be seen. A photo the browser cannot decode goes as it is. */
+/** The longest side of a photo penrose reads: what a model reads at full detail (backend/app/attachments.py
+ *  PHOTO_SIDE). A phone's screenshot is under it and goes as it is, every pixel. */
+const PHOTO_SIDE = 2576;
+/** A photo already small enough goes untouched up to this size: the computer makes the one JPEG of it. */
+const PHOTO_AS_IS = 3 * 1024 * 1024;
+
+/** A photo for penrose to read. One no larger than a model reads goes as it is, so small print stays as sharp as
+ *  it was; a larger one (a phone's camera photo is many megabytes) is made that size, turned the way it is meant to
+ *  be seen. A photo the browser cannot decode goes as it is. */
 export async function prepare(file: File): Promise<File> {
   if (!isPhoto(file) || file.type === "image/gif") return file;
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-    const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
-    if (scale === 1 && file.size < 1.5 * 1024 * 1024 && /jpe?g/.test(file.type)) return file;
+    const scale = Math.min(1, PHOTO_SIDE / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size < PHOTO_AS_IS) {
+      bitmap.close();
+      return file;
+    }
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(bitmap.width * scale);
     canvas.height = Math.round(bitmap.height * scale);
@@ -42,9 +52,10 @@ export async function prepare(file: File): Promise<File> {
     if (!context) return file;
     context.fillStyle = "#fff"; // transparency on white, as the server does
     context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingQuality = "high";
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     bitmap.close();
-    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.88));
+    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.92));
     if (!blob) return file;
     return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
   } catch {

@@ -1,7 +1,9 @@
 """The gateway's reading of the user's own browsing for look_up: what they searched for and the pages they went to
-on their other devices, as Chrome keeps it on the phone. Only what has a query's words, never penrose's own."""
+on their other devices, as Chrome keeps it on the phone. Only what has a query's words, never penrose's own. Chrome
+on the phone syncs first: left alone in the background, it has nothing newer than its last time on screen."""
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -9,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.config import settings
-from app.gateway import app_data, core, history
+from app.gateway import app_data, core, history, web
 
 LAPTOP, TEST_PHONE = "laptop-sync-id-0123456789", "testphone-sync-id-012345"
 NOON_20_NOV = datetime(2026, 11, 20, 12, tzinfo=timezone.utc).timestamp()
@@ -58,6 +60,9 @@ def chrome(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app_data, "sh", preferences)
     monkeypatch.setattr(history, "recorded", set())
+    monkeypatch.setattr(history, "syncing", {})
+    monkeypatch.setattr(history, "unsynced", {})
+    monkeypatch.setattr(history.watch, "ready", lambda slot: False)  # no phone to sync here: `syncs` below has one
     return chrome
 
 
@@ -76,8 +81,11 @@ async def test_a_query_gets_the_searches_and_the_sites_that_have_its_words(chrom
     assert lines == [
         "searched 27 Oct · x3 · noise cancelling headphones",  # as typed, when last (the phone's own time zone), how often
         # The site returned to on most days first; its pages by the days they were opened on, each with its last.
-        "amazon.com · 5 visits on 3 days: Sony WH-1000XM6 Headphones (14 Nov); Bose QuietComfort Headphones (14 Nov)",
-        "crutchfield.com · 1 visit on 1 day: Headphones - Crutchfield (11 Oct)",  # a title's own "|" is not the line's
+        # Each page with its address, to open it by.
+        "amazon.com · 5 visits on 3 days: Sony WH-1000XM6 Headphones (14 Nov) https://www.amazon.com/dp/B0SONY?ref=sr_1_3; "
+        "Bose QuietComfort Headphones (14 Nov) https://www.amazon.com/dp/B0BOSE",
+        # a title's own "|" is not the line's
+        "crutchfield.com · 1 visit on 1 day: Headphones - Crutchfield (11 Oct) https://www.crutchfield.com/c/headphones",
     ]
     assert (await found(["sony kettle"]))["sony kettle"] == []  # every word, on one page
 
@@ -93,7 +101,7 @@ async def test_penroses_own_browsing_is_left_out(chrome):
     history.own_file().parent.mkdir(parents=True)
     history.own_file().write_text(json.dumps({TEST_PHONE: {"phone": "an old test phone", "added": 1}}))
     assert (await found(["headphones"]))["headphones"] == [
-        "amazon.com · 1 visit on 1 day: Sennheiser HD 560S headphones (17 Nov)"]
+        "amazon.com · 1 visit on 1 day: Sennheiser HD 560S headphones (17 Nov) https://www.amazon.com/dp/B0A"]
     # This phone's own sync id is recorded the first time it is searched, for penrose's other phones to leave out.
     assert set(history.own_ids()) == {TEST_PHONE, "this-phone-sync-id-01234"}
     assert history.own_ids()["this-phone-sync-id-01234"]["phone"] == core.slots.get("device-1", "device-1")
@@ -111,8 +119,24 @@ async def test_pages_that_say_nothing_about_an_interest_are_left_out(chrome, mon
     chrome.visit("https://example.com/list?sort=camera", "Wish list", at(1))  # the word is only in the address
     chrome.visit("https://www.bhphotovideo.com/c/product/2?utm=a", "(3) Fujifilm X100VI Camera", at(1))
     chrome.visit("https://www.bhphotovideo.com/c/product/2?utm=b", "Fujifilm X100VI Camera", at(2))  # the same page
-    assert (await found(["camera"]))["camera"] == ["bhphotovideo.com · 2 visits on 2 days: Fujifilm X100VI Camera (19 Nov)"]
+    assert (await found(["camera"]))["camera"] == [
+        "bhphotovideo.com · 2 visits on 2 days: Fujifilm X100VI Camera (19 Nov) https://www.bhphotovideo.com/c/product/2?utm=a"]
     assert (await found(["bhphotovideo"]))["bhphotovideo"][0].startswith("bhphotovideo.com · 2 visits")  # a site by its name
+
+
+async def test_a_page_is_found_by_the_words_in_the_path_of_its_address(chrome):
+    """A page behind a site's waiting screen is titled "Just a moment...": only its address says what it is."""
+    story = "https://www.dailyharbor.example.com/news/harbor-bridge-reopens-after-two-years/"
+    chrome.visit(story + "?__cf_chl_tk=" + "x" * 90, "Just a moment...", at(0))
+    chrome.visit(story, "Just a moment...", at(0, 1))
+    chrome.visit("https://www.dailyharbor.example.com/weather?near=harbor+bridge", "Weather today", at(0))  # a query string says nothing
+    assert (await found(["harbor bridge"]))["harbor bridge"] == [
+        # One page, under its address without the tracking.
+        f"dailyharbor.example.com · 2 visits on 1 day: Just a moment... (20 Nov) {story}"]
+    assert history.path_words("https://shop.example.com/dp/B0STAGG9/fellow-stagg-kettle?ref=sr_1_3") == "stagg fellow stagg kettle"
+    # A long address is given without its query string; a short one whole (a video's id is in it).
+    assert history.address(story + "?__cf_chl_tk=" + "x" * 90) == story
+    assert history.address("https://www.youtube.com/watch?v=abc123") == "https://www.youtube.com/watch?v=abc123"
 
 
 async def test_a_look_up_gets_thirty_lines_shared_by_its_queries_and_each_thing_once(chrome):
@@ -127,9 +151,10 @@ async def test_a_look_up_gets_thirty_lines_shared_by_its_queries_and_each_thing_
     assert one[0] == "searched 20 Nov · keyboard switch 0"
     sites = [line for line in one if not line.startswith("searched")]
     # Every site's first line before any site's second: the most returned-to first, each with its three top pages.
-    assert sites[0] == "shop11.example.com · 54 visits on 15 days: Keyboard 11-3 (20 Nov); Keyboard 11-2 (20 Nov); Keyboard 11-1 (20 Nov)"
+    assert sites[0] == ("shop11.example.com · 54 visits on 15 days: Keyboard 11-3 (20 Nov) https://shop11.example.com/p/3; "
+                        "Keyboard 11-2 (20 Nov) https://shop11.example.com/p/2; Keyboard 11-1 (20 Nov) https://shop11.example.com/p/1")
     assert [line.split(" ")[0] for line in sites[:12]] == [f"shop{n}.example.com" for n in range(11, -1, -1)]
-    assert sites[12] == "shop11.example.com, more: Keyboard 11-0 (20 Nov)"
+    assert sites[12] == "shop11.example.com, more: Keyboard 11-0 (20 Nov) https://shop11.example.com/p/0"
     # Two queries share the thirty, and what the first listed is not listed again under the second.
     both = await found(["keyboard", "keyboard switch"])
     assert len(both["keyboard"]) == 15 and len(both["keyboard switch"]) == 15
@@ -143,7 +168,8 @@ async def test_the_lines_a_query_does_not_use_go_to_one_that_has_more(chrome):
         chrome.visit(f"https://shop{site}.example.com/p", f"Standing desk {site}", at(site))
     chrome.visit("https://www.ikea.com/p/1", "Desk lamp", at(1))
     both = await found(["lamp", "standing desk", "nothing of the kind"])
-    assert both["lamp"] == ["ikea.com · 1 visit on 1 day: Desk lamp (19 Nov)"] and both["nothing of the kind"] == []
+    assert both["lamp"] == ["ikea.com · 1 visit on 1 day: Desk lamp (19 Nov) https://www.ikea.com/p/1"]
+    assert both["nothing of the kind"] == []
     assert len(both["standing desk"]) == 29  # its own ten, and the nineteen the other two left
 
 
@@ -154,7 +180,8 @@ async def test_one_product_a_store_titles_several_ways_is_one_page(chrome):
     chrome.visit("https://www.amazon.com/s?k=keychron", "Amazon.com : keychron keyboard", at(2))
     assert (await found(["keychron"]))["keychron"] == [
         # The site's name is on the line already; a longer title is cut at a word and says so.
-        "amazon.com · 3 visits on 2 days: Keychron Q1 Max Wireless Custom Mechanical Keyboard, QMK/VIA (19 Nov); keychron keyboard (18 Nov)"]
+        "amazon.com · 3 visits on 2 days: Keychron Q1 Max Wireless Custom Mechanical Keyboard, QMK/VIA (19 Nov) "
+        "https://www.amazon.com/dp/B0A?th=1; keychron keyboard (18 Nov) https://www.amazon.com/s?k=keychron"]
     assert history.shown("Keychron Q1 Max Wireless Custom Mechanical Keyboard, QMK/VIA Programmable, Hot-swappable") == (
         "Keychron Q1 Max Wireless Custom Mechanical Keyboard, QMK/VIA…")
 
@@ -186,6 +213,147 @@ def test_a_database_outside_the_databases_folder_and_one_with_a_journal(tmp_path
     chrome.path("main.db-journal").write_bytes(b"\0" * 512)  # as Chrome leaves it between writes: an emptied header
     assert app_data.run_queries(chrome, "1", {"t": ["SELECT x FROM t", []]})["t"]["rows"] == [[1]]
     assert chrome.path("work.db").exists()
+
+
+# --- Chrome's history brought up to date ---------------------------------------------------------------------------
+
+
+class SyncPage:
+    """Chrome's end of a hidden tab on chrome://sync-internals: its sync state, and what it says once asked to sync
+    (`answers`: what SYNC_DONE reads at each look, the last one from then on)."""
+
+    def __init__(self, state="Active", answers=(-1, 3)):
+        self.state, self.answers = state, list(answers)
+        self.sent, self.replies = [], []
+
+    async def send(self, text):
+        m = json.loads(text)
+        self.sent.append(m)
+        method, result = m["method"], {}
+        expression = m.get("params", {}).get("expression")
+        if method == "Target.createTarget":
+            result = {"targetId": "T1"}
+        elif method == "Target.attachToTarget":
+            result = {"sessionId": "S1"}
+        elif expression == history.SYNC_STATE:
+            result = {"result": {"value": self.state}}
+        elif expression == history.SYNC_WATCH:
+            result = {"result": {"value": True}}
+        elif expression == history.SYNC_DONE:
+            result = {"result": {"value": self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]}}
+        self.replies.append(json.dumps({"id": m["id"], "result": result}))
+
+    async def recv(self):
+        return self.replies.pop(0)
+
+    def did(self, what):
+        return sum(1 for m in self.sent if what in (m["method"], m.get("params", {}).get("expression")))
+
+
+@pytest.fixture
+def syncs(chrome, monkeypatch):
+    """A phone that is up, whose Chrome syncs; `journal` is the size of its History journal at each look."""
+    state = {"page": SyncPage(), "journal": ["0"], "opened": 0, "looks": 0}
+
+    @contextlib.asynccontextmanager
+    async def browser(slot):
+        state["opened"] += 1
+        yield web.Browser(state["page"])
+
+    async def sh(slot, script, timeout=25):
+        if "History-journal" in script:
+            state["looks"] += 1
+            return state["journal"].pop(0) if len(state["journal"]) > 1 else state["journal"][0]
+        return '"cache_guid":"this-phone-sync-id-01234"\n'
+
+    monkeypatch.setattr(web, "browser", browser)
+    monkeypatch.setattr(app_data, "sh", sh)
+    monkeypatch.setattr(history.watch, "ready", lambda slot: True)
+    monkeypatch.setattr(history, "reading", {})
+    monkeypatch.setattr(history, "APPLY_SECONDS", 0.5)
+    return state
+
+
+async def test_chrome_syncs_and_is_waited_for_until_it_has_written_what_came(syncs):
+    """Google sent three updates: Chrome starts writing them (its journal fills) and has written them when it empties."""
+    syncs["journal"] = ["0", "66176", "66176", "0"]
+    assert await history.sync("device-1") == "synced"
+    page = syncs["page"]
+    made = next(m for m in page.sent if m["method"] == "Target.createTarget")["params"]
+    assert made == {"url": "chrome://sync-internals/", "background": True, "hidden": True}  # never on screen
+    assert page.did(history.SYNC_WATCH) == 1 and "trigger-refresh" in history.SYNC_WATCH
+    assert syncs["looks"] == 4 and page.sent[-1]["method"] == "Target.closeTarget"
+
+
+async def test_a_sync_that_brought_nothing_is_not_waited_for(syncs):
+    syncs["page"] = SyncPage(answers=[0])
+    assert await history.sync("device-1") == "synced" and syncs["looks"] == 1
+    # Unless Chrome still holds what an earlier sync brought: Android froze it before it wrote.
+    syncs["page"], syncs["journal"], syncs["looks"] = SyncPage(answers=[0]), ["8720", "8720", "0"], 0
+    assert await history.sync("device-1") == "synced" and syncs["looks"] == 3
+
+
+async def test_a_chrome_whose_sync_is_off_is_not_asked_again_for_a_while(syncs):
+    syncs["page"] = SyncPage(state="Disabled")
+    assert await history.sync("device-1") == "off"
+    assert not syncs["page"].did(history.SYNC_WATCH) and syncs["page"].sent[-1]["method"] == "Target.closeTarget"
+    assert history.freshen("device-1") is None and syncs["opened"] == 1
+
+
+async def test_a_look_up_reads_the_history_after_chrome_synced(chrome, syncs):
+    """What the user opened on their own phone a minute ago is on this one only once its Chrome has synced."""
+    order = []
+
+    async def sync(slot):
+        order.append("sync began")
+        await asyncio.sleep(0.05)
+        chrome.visit("https://www.rei.com/product/1", "Osprey Atmos AG 65 Backpack", at(0))  # arrives with the sync
+        order.append("synced")
+        return "synced"
+
+    read = chrome.query
+
+    async def query(slot, body):
+        order.append("read")
+        return await read(slot, body)
+
+    history.sync, kept = sync, history.sync
+    app_data.query, kept_query = query, app_data.query
+    try:
+        assert (await found(["osprey"]))["osprey"] == [
+            "rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (20 Nov) https://www.rei.com/product/1"]
+        # A second look-up seconds later takes the same sync; the user showing up starts none within the minute.
+        await found(["osprey"])
+        history.showed_up("device-1")
+        assert order[:3] == ["sync began", "synced", "read"] and order.count("sync began") == 1
+        # Later, each look-up syncs again; and the wake of a sleeping phone starts one before any look-up.
+        began, task = history.syncing["device-1"]
+        history.syncing["device-1"] = (began - history.RECENT_SECONDS - 1, task)
+        await found(["osprey"])
+        assert order.count("sync began") == 2
+        assert history.showed_up in history.sleep.woken
+    finally:
+        history.sync, app_data.query = kept, kept_query
+        await behind()
+
+
+async def test_a_sync_that_fails_never_fails_the_look_up(chrome, syncs, monkeypatch):
+    chrome.visit("https://www.rei.com/product/1", "Osprey Atmos AG 65 Backpack", at(3))
+    monkeypatch.setattr(history, "SYNC_SECONDS", 0.2)
+    syncs["page"] = SyncPage(answers=[-1])  # Google never answers Chrome
+    with pytest.raises(web.WebUnavailable, match="did not answer Chrome's sync"):
+        await history.sync("device-1")
+    history.syncing.clear()
+    assert len((await found(["osprey"]))["osprey"]) == 1  # what is there is read
+
+    @contextlib.asynccontextmanager
+    async def unreachable(slot):
+        raise web.WebUnavailable("Chrome's DevTools socket did not answer in 25 s")
+        yield
+
+    monkeypatch.setattr(web, "browser", unreachable)
+    history.syncing.clear()
+    assert len((await found(["osprey"]))["osprey"]) == 1
 
 
 # --- what a new request brings to mind (runtime/related.py) ---------------------------------------------------------
@@ -228,7 +396,8 @@ async def test_a_new_request_gets_the_searches_and_pages_that_share_its_telling_
     lines = await brought(gooseneck=1.0, kettles=0.9, order=0.2, looked=0.3)
     assert lines == [
         "searched 12 Nov · gooseneck kettle for pour over",
-        "amazon.com · 3 visits on 2 days: Fellow Stagg EKG Electric Gooseneck Kettle (14 Nov); Bonavita Gooseneck Kettle 1L (13 Nov)",
+        "amazon.com · 3 visits on 2 days: Fellow Stagg EKG Electric Gooseneck Kettle (14 Nov) https://www.amazon.com/dp/B0STAGG; "
+        "Bonavita Gooseneck Kettle 1L (13 Nov) https://www.amazon.com/dp/B0BONA",
     ]
     # One shared word is not what a page is about; and a word the user's conversations are full of weighs little.
     assert await brought(kettles=0.9, order=0.2) == [] and await brought(gooseneck=0.3, kettles=0.3) == []
@@ -248,7 +417,7 @@ async def test_a_new_request_never_waits_for_the_phone(chrome, phone_up, monkeyp
     assert chrome.reads == 1 and not history.reading
     # From then on a request is answered from what was read, and each one has the phone read again for the next.
     chrome.visit("https://www.rei.com/product/2", "Osprey Aether 55 Backpack", at(0))
-    assert await brought(**asked) == ["rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (17 Nov)"]
+    assert await brought(**asked) == ["rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (17 Nov) https://www.rei.com/product/1"]
     await behind()
     assert len(await brought(**asked)) == 1 and "Osprey Aether 55 Backpack" in (await brought(**asked))[0]
     await behind()
@@ -305,7 +474,7 @@ async def test_the_worker_asks_the_gateway_itself_not_a_phone(chrome, phone_up, 
     await devices.client.aclose()
     devices.client = httpx.AsyncClient(base_url="http://gateway", transport=httpx.ASGITransport(app=gateway.app))
     assert await devices.history_related({"osprey": 1.0, "backpack": 1.0}, 1.3, 0.4) == [
-        "rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (17 Nov)"]
+        "rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (17 Nov) https://www.rei.com/product/1"]
     assert await devices.history_related({"osprey": 1.0}, 1.3, 0.4) == [] and not woken
     await devices.close()
 

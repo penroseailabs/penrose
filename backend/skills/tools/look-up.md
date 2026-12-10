@@ -91,12 +91,18 @@ Reading the user's browsing (`history`, only when some of it has every word of t
 for the whole look-up, each listed once, under the first query that found it):
 - `searched 27 Oct · x9 · noise cancelling headphones`: what the user typed into a search box on one of their
   devices, when last, and how many times. It is the nearest thing to what they wanted, in their own words.
-- `bestbuy.com · 14 visits on 3 days: Sony WH-1000XM6 Headphones (14 Nov); Bose QuietComfort Ultra
-  (2 Sep); Your Orders (14 Nov)`: a site, how much of the user's time the pages with these words had, and
-  the three pages they went back to most, each with the day it was last opened. `bestbuy.com, more: …`
-  continues the same site with its next pages. A page's date is that page's alone: one they last opened in
-  September is not what they were looking at last week, whatever else on the line is recent. A title ending
-  in … was cut.
+- `bestbuy.com · 14 visits on 3 days: Sony WH-1000XM6 Headphones (14 Nov) https://www.bestbuy.com/site/sony-wh1000xm6/6501;
+  Bose QuietComfort Ultra (2 Sep) https://www.bestbuy.com/site/bose-qc-ultra/6447`: a site, how much of the
+  user's time the pages with these words had, and the three pages they went back to most, each with the day
+  it was last opened and its address. `bestbuy.com, more: …` continues the same site with its next pages. A
+  page's date is that page's alone: one they last opened in September is not what they were looking at last
+  week, whatever else on the line is recent. A title ending in … was cut.
+- The address is how to open the page: when the user means a page they were just looking at ("this article",
+  "that listing"), give the step that address to open in Chrome, not a search for its title. A page may be
+  listed for a word that is only in its address: some sites title every page "Just a moment..." while it
+  loads, and the address then says what the page is.
+- The history is read after the phone's Chrome synced with the user's other devices, so a page they opened
+  elsewhere a minute ago is there.
 - Read the days before the visits: a page opened on four different days is something the user keeps coming
   back to; forty visits in one afternoon are one errand. Pages such as "Your Orders", a cart or a tracking
   page say the user was there, not what they wanted.

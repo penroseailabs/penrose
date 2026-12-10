@@ -6,7 +6,7 @@
 // The expression evaluates to the API object; installing twice on one page is a no-op.
 (function () {
   'use strict';
-  var VERSION = '14';
+  var VERSION = '15';
   var top = window;
   try { if (top.__relay && top.__relay.v === VERSION) return top.__relay; } catch (e) { /* fall through */ }
 
@@ -2933,6 +2933,37 @@
     });
   }
 
+  // The part of an <img>'s file that shows on screen, as fractions of the image (box.part: left, top, right, bottom),
+  // for reading the words in it: what is drawn of it (object-fit and object-position in its content box), cut to
+  // the viewport and to every ancestor that clips. Nothing set when none of it shows.
+  function shownPart(el, r, box) {
+    var s = getComputedStyle(el), bw = function (k) { return parseFloat(s[k]) || 0; };
+    var cx = r.left + bw('borderLeftWidth') + bw('paddingLeft'), cy = r.top + bw('borderTopWidth') + bw('paddingTop');
+    var cw = r.right - bw('borderRightWidth') - bw('paddingRight') - cx, ch = r.bottom - bw('borderBottomWidth') - bw('paddingBottom') - cy;
+    var nw = el.naturalWidth, nh = el.naturalHeight;
+    if (!(nw > 0 && nh > 0 && cw > 0 && ch > 0)) return;
+    var fit = s.objectFit || 'fill', w = cw, h = ch;
+    if (fit !== 'fill') {
+      var k = fit === 'none' ? 1 : fit === 'cover' ? Math.max(cw / nw, ch / nh) : Math.min(cw / nw, ch / nh);
+      if (fit === 'scale-down') k = Math.min(1, k);
+      w = nw * k; h = nh * k;
+    }
+    var pos = String(s.objectPosition || '50% 50%').split(/\s+/);
+    function at(v, free) { return /%$/.test(v) ? free * parseFloat(v) / 100 : (parseFloat(v) || 0); }
+    var dx = cx + at(pos[0] || '50%', cw - w), dy = cy + at(pos[1] || '50%', ch - h);
+    var l = Math.max(dx, cx, 0), t = Math.max(dy, cy, 0);
+    var rt = Math.min(dx + w, cx + cw, window.innerWidth), bt = Math.min(dy + h, cy + ch, window.innerHeight);
+    for (var p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      var ps = getComputedStyle(p);
+      if (ps.overflowX === 'visible' && ps.overflowY === 'visible') continue;
+      var q = p.getBoundingClientRect();
+      if (ps.overflowX !== 'visible') { l = Math.max(l, q.left); rt = Math.min(rt, q.right); }
+      if (ps.overflowY !== 'visible') { t = Math.max(t, q.top); bt = Math.min(bt, q.bottom); }
+    }
+    if (rt - l < 1 || bt - t < 1) return;
+    box.part = [(l - dx) / w, (t - dy) / h, (rt - dx) / w, (bt - dy) / h];
+  }
+
   function act(epoch, id, action, a) {
     try {
       if (epoch !== EPOCH) return { ok: false, error: 'stale handle' };
@@ -2954,7 +2985,8 @@
                       vw: window.innerWidth, vh: window.innerHeight, dpr: window.devicePixelRatio || 1 };
           // An <img> names its source too: the browser holds the original in its cache, better than any crop.
           if (el.localName === 'img' && (el.currentSrc || el.src)) {
-            box.src = el.currentSrc || el.src; box.nw = el.naturalWidth; box.nh = el.naturalHeight;
+            box.src = el.currentSrc || el.src; box.nw = el.naturalWidth; box.nh = el.naturalHeight; box.img = true;
+            if (a && a.visible) shownPart(el, r, box);
           } else {
             var own = el.ownerDocument;
             var bg = /url\(["']?([^"')]+)["']?\)/.exec(own.defaultView.getComputedStyle(el).backgroundImage || '');

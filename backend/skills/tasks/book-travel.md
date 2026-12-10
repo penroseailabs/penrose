@@ -11,8 +11,8 @@ Travel is high-stakes: wrong date, wrong name, non-refundable. The plan keeps lo
   `context`, decline add-ons, stop at the payment screen if the user has not authorised paying, else pay
   within the limit and report the PNR.
 - Trains: the region's rail app (Amtrak, Trainline, DB Navigator, IRCTC; the flights skill) for
-  options and booking. IRCTC needs the user at the captcha: the plan says they will be asked to solve
-  it on the phone.
+  options and booking. IRCTC shows a picture code to type at login and at booking: the subagent reads
+  it and types it.
 - Stays: one step in the app the user uses (Airbnb, Booking.com, else both, one step each) with the dated
   search link from the stays skill; report three options with the total for the stay, rating, area, and
   the cancellation terms. Booking is its own step, after the choice.

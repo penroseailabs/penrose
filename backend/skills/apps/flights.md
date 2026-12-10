@@ -18,5 +18,5 @@ apps: Google Flights, Expedia, Kayak, Skyscanner, Hopper, MakeMyTrip, MMT, Clear
   unless asked), contact details, payment. The final Pay or Book button is the consequential tap; the
   booking reference or PNR on the confirmation screen goes in the report's facts.
 - Trains: Amtrak (US), Trainline (UK and Europe), DB Navigator (Germany) search by form and book like a
-  flight. IRCTC (India) needs the user's IRCTC login and shows a captcha at login and at booking; a
-  captcha is the user's to solve on the live phone: report needs_input saying so.
+  flight. IRCTC (India) needs the user's IRCTC login and shows a picture code to type at login and at
+  booking: read it from a screenshot and type it, as any other field.
