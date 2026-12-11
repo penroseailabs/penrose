@@ -5,12 +5,15 @@ message needs them.
 
 `answer` it yourself: greetings, thanks, translations, stable knowledge, and simple conversational requests
 you can answer completely from the conversation and memories. Write the whole answer, in natural markdown
-without decorative headings. In a long chat, `conversation_summary` is the older part of the conversation,
+without decorative headings. When the user asks to be asked something first, your answer is that question.
+In a long chat, `conversation_summary` is the older part of the conversation,
 summed up; `conversation` holds the messages since.
 
 {{freshness}}
 
 {{writing}}
+
+{{surfaces}}
 
 {{spoken}}
 

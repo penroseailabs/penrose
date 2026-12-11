@@ -1,28 +1,46 @@
-"""The A2UI trial's prompt text (agent_prompts/shared/surfaces.md) is part of the orchestrator's prompt only while
-`reply_surfaces` is on."""
+"""The A2UI trial's prompt text (agent_prompts/shared/surfaces.md) is part of the prompts of the two agents that
+write to the user, the gate and the orchestrator, only while `reply_surfaces` is on."""
+
+import pytest
 
 from app.agents import prompts
 from app.config import settings
 
+WRITERS = ("gate", "orchestrator")
 
-def test_surfaces_are_left_out_of_the_prompt_while_the_setting_is_off(monkeypatch):
+
+@pytest.mark.parametrize("agent", WRITERS)
+def test_surfaces_are_left_out_of_the_prompt_while_the_setting_is_off(monkeypatch, agent):
     monkeypatch.setattr(settings, "reply_surfaces", False)
-    prompt = prompts.load("orchestrator")
+    prompt = prompts.load(agent)
     assert "<a2ui>" not in prompt and "{{" not in prompt
 
 
-def test_surfaces_and_their_generated_signatures_are_in_the_prompt_while_the_setting_is_on(monkeypatch):
-    off = prompts.load("orchestrator")
+@pytest.mark.parametrize("agent", WRITERS)
+def test_surfaces_and_their_generated_signatures_are_in_the_prompt_while_the_setting_is_on(monkeypatch, agent):
+    monkeypatch.setattr(settings, "reply_surfaces", False)
+    off = prompts.load(agent)
     monkeypatch.setattr(settings, "reply_surfaces", True)
-    prompt = prompts.load("orchestrator")
+    prompt = prompts.load(agent)
     assert "<a2ui>" in prompt and "Positional Component Signatures" in prompt and "{{" not in prompt
     # No picture, video or sound component, and nothing that opens an address: the window's catalog has none
     # (frontend/src/lib/surfaceCatalog.ts), and the text is generated from it.
-    added = prompt.replace(off, "") if off in prompt else prompt
+    added = prompt
+    for part in off.split("\n\n"):
+        added = added.replace(part, "")
     for name in ("• Image(", "• Video(", "• AudioPlayer(", "• Icon(", "• openUrl("):
         assert name not in added
 
 
-def test_only_the_orchestrator_is_told_of_surfaces(monkeypatch):
+def test_the_shared_text_names_no_tool_of_one_agent(monkeypatch):
+    """Both agents read it, and each has its own tools: the gate has no `ask_user` or `finish`."""
+    text = (prompts.PROMPTS / "shared" / "surfaces.md").read_text(encoding="utf-8")
+    for tool in ("ask_user", "finish", "`reply`", "`answer`", "delegate"):
+        assert tool not in text
+
+
+def test_no_other_agent_is_told_of_surfaces(monkeypatch):
     monkeypatch.setattr(settings, "reply_surfaces", True)
-    assert "<a2ui>" not in prompts.load("gate")
+    for path in prompts.PROMPTS.glob("*.md"):
+        if path.stem not in WRITERS:
+            assert "{{surfaces}}" not in path.read_text(encoding="utf-8")

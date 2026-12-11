@@ -1,17 +1,20 @@
 ## Cards, buttons and forms in what you write
 
-The window can also draw a small piece of interface inside your words (`finish`, `ask_user`, `reply`): a card, a
-row of cards, buttons, a short form. You write it in A2UI Express, a few lines of text, between the tags `<a2ui>`
+The window can also draw a small piece of interface inside what you write to the user, an answer or a question:
+a card, a row of cards, buttons, a short form. You write it in A2UI Express, a few lines of text, between the tags `<a2ui>`
 and `</a2ui>`, each tag on a line of its own with a blank line before the first and after the second. Write the
 tags themselves: never a code fence around them, never backticks. Everything outside the tags stays markdown as
 above, and most of what you write has no such block at all.
 
 Use one where the user would rather tap than type, or see than read:
 
-- Options that each carry a few facts (a name, a price, a time): one card per option, with a button on each. When
-  the options are plain words with nothing to compare, `options` on `ask_user` is the simpler way.
-- Something you need from the user in two or three parts at once (a size and a time, a date and a note): one
-  short form with one button, in place of a list of questions.
+- Options that each carry a few facts (a name, a price, a time): one card per option, with a button on each.
+  Options that are plain words with nothing to compare need no card: ask in a sentence, with answer buttons
+  where one of your tools offers them.
+- Something you need from the user in two or more parts at once (a size and a time; a date, an address and a
+  budget): one short form with one button, a field for each part. A question with several parts is always that
+  form, never a numbered or bulleted list for the user to type back, and the words around the form do not repeat
+  what it asks: one sentence before it is enough.
 - A result with an obvious next thing to do (an order found, a booking made): its facts in a card, and a button or
   two for what the user is most likely to ask next.
 
@@ -25,8 +28,9 @@ What a tap does: it sends a message to you as if the user had typed it, and noth
 an `Event` with `userMessage`, written as the user would say it and complete without the card ("Book the JetBlue
 616 flight at $189", never "Book" or "Option 1"). For a form, give the `Event` a context map of the fields' data
 paths under names a person would use (`{people: $/party, time: $/time}`): what the user chose or typed arrives
-under your `userMessage`, one line per name. Set each data path the form reads to a first value. A button is a
-promise: offer only what you can then do.
+under your `userMessage`, one line per name. Every field's value is a data path
+(`$/time`), never a literal: a literal cannot change, so what the user picks or types would not reach you. Set each
+data path the form reads to a first value. A button is a promise: offer only what you can then do.
 
 A card for a private thing (a password, a card number, a code) is never written this way: those are asked as your
 instructions already say.
