@@ -427,7 +427,7 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
   font-size: var(--fs-2); line-height: 1.6; color: var(--ink-2); white-space: pre-wrap;
   background: var(--well); box-shadow: var(--well-in);
 }
-/* Finished turns in one fold (Conversation.tsx Reasoning): a switch between their reasoning and their notes to self. */
+/* Finished turns in one fold (Conversation.tsx Reasoning): a switch between their notes to self and their reasoning. */
 /* At most about half the screen, scrolling inside; the switch stays at the top. Reaching either end hands the scroll
    back to the conversation, so a thumb on the panel is never stuck in it. */
 .reasoning {
@@ -455,7 +455,7 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
   content: ""; position: absolute; left: 5px; top: 26px; bottom: -6px; width: 1px; background: var(--rule);
 }
 .reasoning-meta { margin: 0 0 4px; font-size: var(--fs-2); color: var(--ink-3); }
-.reasoning-steps p:not(.reasoning-meta) { margin: 0; font-size: var(--fs-4); line-height: 1.6; color: var(--ink); white-space: pre-wrap; }
+.reasoning-steps p:not(.reasoning-meta) { margin: 0; font-size: var(--fs-2); line-height: 1.6; color: var(--ink); white-space: pre-wrap; }
 .reasoning-steps p + p { margin-top: 8px; }
 /* Each step's notes beside its dot, on the same line as the reasoning's steps. */
 .reasoning-notes { padding: 6px 12px 8px 16px; }
@@ -468,7 +468,7 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
   content: ""; position: absolute; left: 5px; top: 34px; bottom: -15px; width: 1px; background: var(--rule);
 }
 .reasoning-notes ul { list-style: none; margin: 0; padding: 0; border-radius: var(--r-3); background: var(--elevated); box-shadow: 0 0 0 0.5px var(--rule); }
-.reasoning-notes li { padding: 10px 14px; font-size: var(--fs-4); line-height: 1.45; color: var(--ink); }
+.reasoning-notes li { padding: 8px 12px; font-size: var(--fs-2); line-height: 1.45; color: var(--ink); }
 .reasoning-notes li + li { border-top: 0.5px solid var(--rule); }
 .pending { display: flex; align-items: center; gap: 9px; font-size: var(--fs-3); color: var(--ink-2); }
 /* Not `.live`: that is the phone screen's class. */

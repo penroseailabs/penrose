@@ -537,21 +537,21 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /**
  * Finished turns in a row, in one quiet fold: each turn's reasoning, and the notes it kept for penrose's own later
- * turns (the orchestrator's `note`, shown while penrose is being tested). Open, a switch picks reasoning or notes:
- * the reasoning as numbered steps to read, the notes grouped by the step that wrote them.
+ * turns (the orchestrator's `note`, shown while penrose is being tested). Open, a switch picks notes or reasoning,
+ * notes first: the notes grouped by the step that wrote them, the reasoning as numbered steps to read.
  */
 function Reasoning({ turns }: { turns: Thought[] }) {
   const reasoned = turns.some((turn) => turn.thinking.trim());
   const noteCount = turns.reduce((sum, turn) => sum + turn.notes.length, 0);
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"reasoning" | "notes">(reasoned ? "reasoning" : "notes");
+  const [tab, setTab] = useState<"notes" | "reasoning">("notes");
   const many = turns.length > 1;
   const label = [
-    many ? `Reasoned through ${turns.length} steps` : reasoned ? "Reasoning" : "",
     noteCount ? `${plural(noteCount, "note", "notes")} to self` : "",
+    many ? `Reasoned through ${turns.length} steps` : reasoned ? "Reasoning" : "",
   ].filter(Boolean).join(" · ");
   const both = reasoned && noteCount > 0;
-  const shown = both ? tab : reasoned ? "reasoning" : "notes";
+  const shown = both ? tab : noteCount ? "notes" : "reasoning";
   return (
     <div className="thinking">
       <button className="thinking-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
@@ -562,11 +562,11 @@ function Reasoning({ turns }: { turns: Thought[] }) {
         <div className="reasoning appear">
           {both && (
             <div className="reasoning-switch" role="tablist">
-              <button role="tab" aria-selected={shown === "reasoning"} className={shown === "reasoning" ? "on" : ""} onClick={() => setTab("reasoning")}>
-                Reasoning
-              </button>
               <button role="tab" aria-selected={shown === "notes"} className={shown === "notes" ? "on" : ""} onClick={() => setTab("notes")}>
                 Notes <span>{noteCount}</span>
+              </button>
+              <button role="tab" aria-selected={shown === "reasoning"} className={shown === "reasoning" ? "on" : ""} onClick={() => setTab("reasoning")}>
+                Reasoning
               </button>
             </div>
           )}
