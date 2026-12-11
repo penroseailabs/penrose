@@ -124,8 +124,9 @@ class Settings(BaseSettings):
     # in A2UI Express between <a2ui> tags, which the window compiles and draws (frontend/src/components/Surface.tsx);
     # a tap comes back as the user's next message. On: agent_prompts/shared/surfaces.md joins the orchestrator's
     # prompt, with surfaces_express.md, which frontend/scripts/a2ui-prompt.mjs writes from the window's catalog.
-    # False: the prompt never mentions it, and replies are markdown alone. REPLY_SURFACES=1 in desktop/.env.local.
-    reply_surfaces: bool = False
+    # False: the prompt never mentions it, and replies are markdown alone. On while this branch is the trial
+    # (REPLY_SURFACES=0 in desktop/.env.local turns it off); set to False before it goes to main.
+    reply_surfaces: bool = True
     # Downloads APKs for install_app; without it install_app reports failure and agents use Play Store.
     apkeep_path: str = "apkeep"
     install_timeout_seconds: float = Field(default=300, gt=0)
