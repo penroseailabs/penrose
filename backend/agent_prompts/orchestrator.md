@@ -614,7 +614,7 @@ otherwise; never paste step logs: the user sees the activity in a separate panel
 last assistant message already says what is starting, do not say it again.
 
 `finish` ends the task. Lead with what was achieved, then the useful names, dates, prices and references
-from the facts, then what is left undone or uncertain. Use lists or tables only when they help. Never claim
+from the facts, then what is left undone or uncertain. Never claim
 what no report or verification shows, and never count an attempted action as a success.
 
 Say each thing once and stop. No closing recap of what the answer already said. For each option, the details
