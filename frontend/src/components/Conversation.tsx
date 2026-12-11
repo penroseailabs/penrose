@@ -16,6 +16,7 @@ import PrivateFields from "./PrivateFields";
 import Rich from "./Rich";
 import RunCard from "./RunCard";
 import SecretInput from "./SecretInput";
+import { SurfaceActions } from "./Surface";
 import { useSwipeAway } from "./swipeAway";
 import Welcome from "./Welcome";
 
@@ -58,6 +59,14 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
       ? [...timeline].reverse().find((i) => i.type === "message" && i.message.role !== "notification")?.id
       : undefined;
   const answers = askingId && latest?.options?.length ? latest.options : undefined;
+  // A tap or a form on a surface in a reply (components/Surface.tsx) goes out as the user's next message.
+  const send = useRef(ws.send);
+  send.current = ws.send;
+  const surfaceBusy = ws.busy || ws.sending;
+  const surfaceActions = useMemo(
+    () => ({ send: (message: string) => void send.current(message), disabled: surfaceBusy }),
+    [surfaceBusy],
+  );
   const memoryNotes = useMemo(
     () => events.filter((e) => e.kind === "memories_updated" || e.kind === "memory_failed"),
     [events],
@@ -192,22 +201,24 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
           />
         ) : (
           <div className="stream-inner">
-            {timeline.map((item, index) => {
-              const message = item.type === "message" && item.message.role === "user" ? item.message : null;
-              return (
-                <Entry
-                  key={item.id}
-                  item={item}
-                  asking={item.id === askingId}
-                  canEdit={!!message && ws.rewindable.includes(message.id) && !ws.running && !ws.needsGoogle}
-                  dropped={message ? timeline.length - 1 - index : 0}
-                  unread={!!message && ws.running && ws.pending.some((p) => p.mode === "steer" && p.message_id === message.id)}
-                  busy={!!message && ws.busy}
-                  onRewind={onRewind}
-                  onOpenChat={onOpenChat}
-                />
-              );
-            })}
+            <SurfaceActions.Provider value={surfaceActions}>
+              {timeline.map((item, index) => {
+                const message = item.type === "message" && item.message.role === "user" ? item.message : null;
+                return (
+                  <Entry
+                    key={item.id}
+                    item={item}
+                    asking={item.id === askingId}
+                    canEdit={!!message && ws.rewindable.includes(message.id) && !ws.running && !ws.needsGoogle}
+                    dropped={message ? timeline.length - 1 - index : 0}
+                    unread={!!message && ws.running && ws.pending.some((p) => p.mode === "steer" && p.message_id === message.id)}
+                    busy={!!message && ws.busy}
+                    onRewind={onRewind}
+                    onOpenChat={onOpenChat}
+                  />
+                );
+              })}
+            </SurfaceActions.Provider>
             {startingUp && (
               <div className="pending appear">
                 <Working label="Getting started" />

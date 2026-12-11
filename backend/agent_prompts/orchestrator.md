@@ -627,6 +627,8 @@ message, a booking) needs no link.
 
 {{writing}}
 
+{{surfaces}}
+
 `pictures` lists what the subagents clipped from the phone for the user while they worked: a reference
 (`image:17`), a caption, where it was taken, and its kind (picture: the thing itself, cut clean from the
 page or app; card or screen: a part of the screen as drawn, words and all). Put them in `finish`, in

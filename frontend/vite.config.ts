@@ -16,11 +16,12 @@ function companionEntry(): Plugin {
   };
 }
 
-/** Math and diagrams in replies (src/lib/richMath.ts, src/lib/richDiagrams.ts) load on demand, with several MB of
+/** Math, diagrams and A2UI surfaces in replies (src/lib/richMath.ts, src/lib/richDiagrams.ts,
+ * src/components/SurfaceView.tsx) load on demand, with several MB of
  * KaTeX and Mermaid behind them. The companion app leaves out of its install every chunk that only they reach, and
  * caches each the first time a reply needs it (VitePWA below). Worked out from the bundle's import graph, so it
  * holds whatever chunks Mermaid splits itself into. */
-const RICH = /\/src\/lib\/rich(Math|Diagrams)\.ts$/;
+const RICH = /\/src\/(lib\/rich(Math|Diagrams)\.ts|components\/SurfaceView\.tsx)$/;
 const onDemand = new Set<string>();
 function onDemandChunks(): Plugin {
   return {

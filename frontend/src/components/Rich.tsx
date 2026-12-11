@@ -12,9 +12,11 @@ import {
 import "streamdown/styles.css";
 import { foldLevel, rehypeMarks, splitter } from "../lib/richMarks";
 import { useRichPlugins } from "../lib/richPlugins";
+import { SURFACE_LANGUAGE, surfaceFences } from "../lib/surfaceBlocks";
 import Diagram from "./Diagram";
 import { AloneContext, ChatLink, StreamingContext } from "./LinkCard";
 import { BlockIndex, CopyRef, Fold, Lightbox, PhoneChip, Pictures, type Shot, SourceChip, Table } from "./RichParts";
+import Surface from "./Surface";
 
 /** A run's picture (its image URL), loaded with fetch rather than by the browser, so it also arrives over the
  *  companion's tunnel, which carries it as base64 JSON. Any other source is not loaded: a page the agent read must
@@ -96,9 +98,12 @@ function Shown({ shots, index, onMove, onClose }: { shots: Shot[]; index: number
 const pictureCount = (node?: { children?: { type: string; tagName?: string }[] }) =>
   (node?.children ?? []).filter((c) => c.type === "element" && c.tagName === "img").length;
 
-/** A code fence tagged mermaid, drawn as a diagram (components/Diagram.tsx). Inline code never has a language. */
-const isDiagram = (className: unknown) =>
-  (Array.isArray(className) ? className.join(" ") : String(className ?? "")).split(" ").includes("language-mermaid");
+/** A code fence tagged mermaid, drawn as a diagram (components/Diagram.tsx), or tagged a2ui, drawn as a surface
+ *  (components/Surface.tsx). Inline code never has a language. */
+const tagged = (className: unknown, language: string) =>
+  (Array.isArray(className) ? className.join(" ") : String(className ?? "")).split(" ").includes(`language-${language}`);
+const isDiagram = (className: unknown) => tagged(className, "mermaid");
+const isSurface = (className: unknown) => tagged(className, SURFACE_LANGUAGE);
 
 // The site a link goes to, shown beside its text as a quiet tag (CSS reads `data-host`); empty when the text already
 // names the site, so a bare address is not said twice.
@@ -150,7 +155,7 @@ const COMPONENTS: Components = {
   ),
   pre: ({ node, children, ...props }) => {
     const code = node?.children[0];
-    return code?.type === "element" && isDiagram(code.properties.className) ? (
+    return code?.type === "element" && (isDiagram(code.properties.className) || isSurface(code.properties.className)) ? (
       children
     ) : (
       <pre {...props}>{children}</pre>
@@ -159,6 +164,8 @@ const COMPONENTS: Components = {
   code: ({ node: _node, className, children, ...props }) =>
     isDiagram(className) ? (
       <Diagram source={String(children).replace(/\n$/, "")} />
+    ) : isSurface(className) ? (
+      <Surface source={String(children).replace(/\n$/, "")} />
     ) : (
       <code className={className} {...props}>
         {children}
@@ -242,7 +249,8 @@ const ANIMATED: AnimateOptions = { animation: "fadeIn", duration: 160, sep: "wor
 /** Relay's words as rich text: GitHub-flavoured markdown (tables, task lists, strikethrough, bare links), math
  *  between `$$`, mermaid diagrams, and the pictures it kept from the phone. Raw HTML is not rendered; links open
  *  outside the app. What the words already hold is drawn as more than words (lib/richMarks.ts, RichParts.tsx): a
- *  phone number and a reference as chips, sources as a row, a wide table as cards on a narrow screen.
+ *  phone number and a reference as chips, sources as a row, a wide table as cards on a narrow screen. An `<a2ui>`
+ *  block is drawn as the surface it describes (lib/surfaceBlocks.ts, components/Surface.tsx).
  *
  *  While `streaming`, the text is the reply so far: it is split into blocks and only the block still being written
  *  is parsed again on each update, markdown cut off mid-way (an open `**`, a half-written link) is closed for
@@ -250,7 +258,8 @@ const ANIMATED: AnimateOptions = { animation: "fadeIn", duration: 160, sep: "wor
  *
  *  A long reply with sections is shown folded to its headings when it is come back to; one the user watched being
  *  written stays open as it was, so nothing closes under their eyes. */
-function Rich({ children, streaming = false }: { children: string; streaming?: boolean }) {
+function Rich({ children: written, streaming = false }: { children: string; streaming?: boolean }) {
+  const children = useMemo(() => surfaceFences(written, streaming), [written, streaming]);
   const plugins = useRichPlugins(children);
   const watched = useRef(streaming).current;
   const fold = useMemo(() => (watched ? 0 : foldLevel(children)), [watched, children]);

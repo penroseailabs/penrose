@@ -259,6 +259,68 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 .relay .diagram svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 /* A sankey's flows are multiplied over the page by Mermaid, which turns them black on the dark theme. */
 .relay .diagram .links > .link { mix-blend-mode: normal !important; }
+
+/* An A2UI surface in a reply (components/Surface.tsx, a trial on branch a2ui): a card, buttons or a small form penrose
+   wrote. A2UI's basic components are web components that take their look from --a2ui-* variables, set here from this
+   app's own tokens: raised clay for cards and buttons, pressed wells for fields, the accent only on the main button. */
+.relay .surface-card {
+  margin: 6px 0 10px;
+  font-size: var(--fs-3);
+  --a2ui-color-background: var(--content);
+  --a2ui-color-on-background: var(--ink);
+  --a2ui-color-surface: var(--elevated);
+  --a2ui-color-on-surface: var(--ink);
+  --a2ui-color-primary: var(--accent);
+  --a2ui-color-primary-light: var(--accent-top);
+  --a2ui-color-primary-dark: var(--accent-ink);
+  --a2ui-color-primary-hover: var(--accent-ink);
+  --a2ui-color-on-primary: var(--on-accent);
+  --a2ui-color-secondary: var(--fill);
+  --a2ui-color-secondary-hover: var(--fill-2);
+  --a2ui-color-on-secondary: var(--ink);
+  --a2ui-color-border: var(--rule);
+  --a2ui-border-width: 0.5px;
+  --a2ui-border: 0.5px solid var(--rule);
+  --a2ui-border-radius: var(--r-3);
+  --a2ui-color-input: var(--well);
+  --a2ui-color-on-input: var(--ink);
+  --a2ui-text-caption-color: var(--ink-2);
+  --a2ui-font-family-title: var(--font);
+  --a2ui-font-family-monospace: var(--mono);
+  --a2ui-grid-base: 8px;
+  --a2ui-font-size: var(--fs-3);
+  --a2ui-font-scale: 1.1;
+  --a2ui-label-font-weight: 500;
+  --a2ui-card-padding: 12px 14px;
+  --a2ui-card-margin: 0;
+  --a2ui-card-border: 0;
+  --a2ui-card-border-radius: var(--r-4);
+  --a2ui-card-background: var(--clay);
+  --a2ui-card-box-shadow: var(--e1);
+  --a2ui-button-margin: 0;
+  --a2ui-button-padding: 7px 13px;
+  --a2ui-button-border: 0;
+  --a2ui-button-border-radius: var(--r-2);
+  --a2ui-button-background: var(--clay);
+  --a2ui-button-box-shadow: var(--e1);
+  --a2ui-button-font-weight: 500;
+  --a2ui-textfield-border: 0.5px solid var(--rule);
+  --a2ui-textfield-border-radius: var(--r-2);
+  --a2ui-textfield-padding: 7px 10px;
+  --a2ui-textfield-color-border-focus: var(--focus-ring);
+  --a2ui-textfield-color-error: var(--red);
+  --a2ui-checkbox-color-error: var(--red);
+  --a2ui-checkbox-margin: 0;
+  --a2ui-choicepicker-gap: 6px;
+  --a2ui-divider-spacing: 4px;
+}
+/* A surface's own text is drawn as rich text inside it: no second set of margins. */
+.relay .surface-card p, .relay .surface-card h1, .relay .surface-card h2, .relay .surface-card h3, .relay .surface-card h4 { margin: 0; }
+.relay .surface-card[inert] { opacity: 0.72; }
+/* A surface still being written, before its first component is known. */
+.relay .surface-wait { height: 54px; margin: 6px 0 10px; border-radius: var(--r-4); background: var(--fill); animation: surface-wait 1.2s ease-in-out infinite alternate; }
+@keyframes surface-wait { from { opacity: 0.45; } to { opacity: 1; } }
+.relay .surface-note { font-size: var(--fs-2); color: var(--ink-2); margin: 0 0 4px; }
 .relay blockquote { margin: 0 0 8px; padding-left: 12px; border-left: 2px solid var(--fill-2); color: var(--ink-2); }
 .relay .table-wrap { margin: 0 0 8px; overflow-x: auto; }
 .relay table { border-collapse: collapse; font-size: var(--fs-3); }

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "@fontsource-variable/inter";
 import Rich from "../components/Rich";
+import { SurfaceActions } from "../components/Surface";
 import { applyTheme } from "../lib/theme";
 import "../styles/tokens.css";
 import "../styles/base.css";
@@ -57,6 +58,51 @@ const shot = (n: number, caption: string, w = 486, h = 1080) =>
   `![${caption}](/api/runs/demo/images/${n}?w=${w}&h=${h}#${w}x${h})`;
 
 const SAMPLES: { id: string; title: string; text: string }[] = [
+  {
+    id: "surface",
+    title: "A surface (A2UI Express): options and buttons",
+    text: `Three nonstop flights on Friday morning. I'd take JetBlue: it lands first and is the cheapest.
+
+<a2ui>
+root = Column([jetblue, delta, united])
+jetblue = Card(Column([Row([Text("**JetBlue 616**"), Text("**$189**")], "spaceBetween"), Text("SFO 7:05 AM to JFK 3:40 PM, 5 h 35 m", "caption"), bookJetblue]))
+bookJetblue = Button(Text("Book JetBlue"), "primary", Event("book", userMessage="Book the JetBlue 616 flight at $189"))
+delta = Card(Column([Row([Text("**Delta 412**"), Text("**$214**")], "spaceBetween"), Text("SFO 8:30 AM to JFK 5:02 PM, 5 h 32 m", "caption"), bookDelta]))
+bookDelta = Button(Text("Book Delta"), _, Event("book", userMessage="Book the Delta 412 flight at $214"))
+united = Card(Column([Row([Text("**United 1580**"), Text("**$236**")], "spaceBetween"), Text("SFO 9:15 AM to EWR 5:50 PM, 5 h 35 m", "caption"), bookUnited]))
+bookUnited = Button(Text("Book United"), _, Event("book", userMessage="Book the United 1580 flight at $236"))
+</a2ui>
+
+Prices are from the airline apps a minute ago and can change.`,
+  },
+  {
+    id: "surface-form",
+    title: "A surface: a small form",
+    text: `I can book the table. Tell me when and for how many.
+
+<a2ui>
+root = Card(Column([Text("### Table at Luca's"), size, time, notes, go]))
+size = ChoicePicker("Party size", "mutuallyExclusive", [{label: "2 people", value: "2"}, {label: "4 people", value: "4"}, {label: "6 people", value: "6"}], $/party, "chips")
+time = ChoicePicker("Time", "mutuallyExclusive", [{label: "6:30 PM", value: "6:30 PM"}, {label: "7:15 PM", value: "7:15 PM"}, {label: "8:00 PM", value: "8:00 PM"}], $/time, "chips")
+notes = TextField("Anything they should know?", $/notes)
+go = Button(Text("Book it"), "primary", Event("reserve", {people: $/party, time: $/time, note: $/notes}, userMessage="Book the table at Luca's"))
+$/party = ["2"]
+$/time = ["7:15 PM"]
+$/notes = ""
+</a2ui>`,
+  },
+  {
+    id: "surface-broken",
+    title: "A surface the window cannot draw",
+    text: `Here is your order.
+
+<a2ui>
+root = Carousel([a, b])
+a = Text("One")
+</a2ui>
+
+The rest of the reply is still read.`,
+  },
   {
     id: "numbers",
     title: "Phone numbers and references",
@@ -199,11 +245,21 @@ function Sample({ title, text }: { title: string; text: string }) {
 
 function Preview() {
   const only = params.get("only");
+  // What a tap on a surface would send as the user's message, shown instead of sent.
+  const [sent, setSent] = useState("");
+  const actions = useMemo(() => ({ send: setSent, disabled: false }), []);
   return (
     <main style={{ maxWidth: params.has("narrow") ? 360 : 720, margin: "0 auto", padding: "28px 16px 80px" }}>
-      {SAMPLES.filter((sample) => !only || sample.id === only).map((sample) => (
-        <Sample key={sample.id} title={sample.title} text={sample.text} />
-      ))}
+      <SurfaceActions.Provider value={actions}>
+        {SAMPLES.filter((sample) => !only || sample.id === only).map((sample) => (
+          <Sample key={sample.id} title={sample.title} text={sample.text} />
+        ))}
+      </SurfaceActions.Provider>
+      {sent && (
+        <pre id="sent" style={{ position: "fixed", right: 12, bottom: 12, maxWidth: 320, margin: 0, padding: "8px 10px", borderRadius: 9, font: "12px/1.5 var(--mono)", whiteSpace: "pre-wrap", color: "var(--ink)", background: "var(--bubble)" }}>
+          {sent}
+        </pre>
+      )}
     </main>
   );
 }

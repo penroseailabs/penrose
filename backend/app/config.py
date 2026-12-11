@@ -120,6 +120,12 @@ class Settings(BaseSettings):
     # Words printed inside pictures (a shop's tiles, banners) are read for elements the app gives no words for and
     # shown as seen="..." (bridge/seen.py). False: no picture is read.
     picture_words: bool = True
+    # A trial (branch a2ui): the orchestrator may put an A2UI surface (a card, buttons, a short form) in what it writes,
+    # in A2UI Express between <a2ui> tags, which the window compiles and draws (frontend/src/components/Surface.tsx);
+    # a tap comes back as the user's next message. On: agent_prompts/shared/surfaces.md joins the orchestrator's
+    # prompt, with surfaces_express.md, which frontend/scripts/a2ui-prompt.mjs writes from the window's catalog.
+    # False: the prompt never mentions it, and replies are markdown alone. REPLY_SURFACES=1 in desktop/.env.local.
+    reply_surfaces: bool = False
     # Downloads APKs for install_app; without it install_app reports failure and agents use Play Store.
     apkeep_path: str = "apkeep"
     install_timeout_seconds: float = Field(default=300, gt=0)
