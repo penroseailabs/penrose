@@ -50,6 +50,11 @@ from .phone import PhoneAgent
 # What a turn has when it does more than prepare (keep a note or findings, write a file, put one on the phone,
 # write a plan that waits for one): a step, a search, or the conversation handed back to the user.
 MOVES = (*STEPS, *GATHER, *ENDINGS)
+# Every turn distils its thinking in a note: it is all of that thinking a later turn, or the next task, reads.
+# A turn that kept none is not refused (that would cost the whole turn again): the next one is told to
+# cover it.
+NOTE_MISSING = ("Your last turn kept no note. Every turn that calls a tool calls `note` too: go on with the task, and "
+                "in the note beside this turn's other calls write what that turn settled as well. Not a turn of its own.")
 NOTES_KEPT = 40  # the orchestrator's notes to itself that a task keeps; a later one drops the oldest
 MEMORIES_READ = 16  # memories read in full that a task keeps before it; a later reading drops the oldest
 # Of what every agent that talks to the user knows (runner.base_context), what changes while a task runs: the
@@ -327,8 +332,11 @@ class Orchestrator:
                 f"reply, and the task goes on. Not done: {', '.join(self.undone())}. Run the next step, change the "
                 "plan or ask the user. If the task does end here, call finish with one closing line, not the message "
                 "again.")
-        elif any(isinstance(a, (*STEPS, *ENDINGS)) for a in turn.actions):
-            self.reminded = False
+        else:
+            if any(isinstance(a, (*STEPS, *ENDINGS)) for a in turn.actions):
+                self.reminded = False
+            if not any(isinstance(a, NoteToSelf) for a in turn.actions):
+                self.reminder = NOTE_MISSING
         moved = any(isinstance(a, MOVES) for a in turn.actions)
         self.prepared = set() if moved else self.prepared | {type(a) for a in turn.actions}
         if not moved:

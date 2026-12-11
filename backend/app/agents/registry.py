@@ -187,7 +187,9 @@ ORCHESTRATOR_CALLING = (
     "A turn with no tool call at all is your final message and ends the task, exactly as `finish` with that "
     "`answer`: so what you are about to do is never written alone, it is done, by calling its tool in the same "
     "turn. Call `finish` itself when the ending carries `watch`, `stop_watching` or `spoken`, and always when "
-    "steps of the plan are not done. Beside `ask_user` or `finish`, write nothing: their message is in the call."
+    "steps of the plan are not done. Beside `ask_user` or `finish`, write nothing: their message is in the call. "
+    "Every turn that calls a tool also calls `note`: the turn's thinking distilled, for your own later turns and "
+    "for the task that follows this one."
 )
 
 

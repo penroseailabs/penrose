@@ -331,11 +331,10 @@ class RememberFindings(Tool):
 
 
 class NoteToSelf(Tool):
-    """Keep something for your own later turns (see `note` under Running). You are called afresh every turn and
-    read only what your instructions list: none of a turn's thinking reaches the next one. Call it when a turn
-    settled something that nothing else you read will show: a choice not yet acted on, what you found yourself,
-    what you ruled out, what is left unexplored. A turn that only carries out a settled plan needs none. It does
-    nothing on the phone and the user does not read it."""
+    """Distil this turn's thinking for your own later turns and for the task that follows: call it on every
+    turn, beside the turn's other calls (see `note` under Running). You are called afresh every turn and read
+    only what your instructions list: none of this turn's thinking reaches the next one, which starts from these
+    lines or works it all out again. It does nothing on the phone and the user does not read it."""
 
     tool: Literal["note"] = "note"
     # Plain text, not a list: a model writes one note as a sentence, and a sentence where a list belongs reaches

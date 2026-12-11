@@ -714,10 +714,22 @@ async def test_words_alone_do_not_end_a_task_whose_steps_are_not_done(store):
     assert state["status"] == "completed" and [s["status"] for s in state["plan"]] == ["done", "done"]
     assert said(store) == ["Logged in. Adding the milk next.", "The milk is in your cart."]
     planned, wrote, reminded, last = (call["context"] for call in model.of("Orchestrator"))
-    assert "reminder" not in planned and "reminder" not in wrote
+    assert "reminder" not in planned and "Not done" not in wrote["reminder"]
     assert "cart (pending)" in reminded["reminder"] and "finish" in reminded["reminder"]
     assert reminded["latest"]["step"] == "login"  # with the report it had not acted on
-    assert "reminder" not in last  # said once; and with every step done, words end the task
+    assert "Not done" not in last["reminder"]  # said once; and with every step done, words end the task
+
+
+async def test_a_turn_that_kept_no_note_is_reminded_on_the_next_and_not_refused(store):
+    """Notes are required on every turn: they are all of a turn's thinking that later turns and the next task
+    read. One left out costs no turn: the next decision is told to cover it."""
+    turns = [orch(set_plan(LOGIN, CART), run_step("login")), orch(keep(LEAD), run_step("cart")), orch(keep(RULED_OUT), finish("Added."))]
+    state = make_state(store)
+    model = Script(Orchestrator=turns, Subagent=subagent_reports)
+    await runner_for(store, model).run(state)
+    first, second, third = (call["context"] for call in model.of("Orchestrator"))
+    assert "reminder" not in first and "kept no note" in second["reminder"] and "reminder" not in third
+    assert state["status"] == "completed" and "stage_error" not in kinds(store) and state["notes"] == [LEAD, RULED_OUT]
 
 
 async def test_an_ending_in_words_that_is_repeated_stands(store):

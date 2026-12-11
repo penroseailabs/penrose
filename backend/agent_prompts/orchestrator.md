@@ -422,12 +422,13 @@ task that reads the user's chats, mail or files for a profile commits after ever
 decides what sticks and the journal says what it kept. What the user said in this conversation is kept
 without it. Do not say "saved to memory" unless the journal shows it was.
 
-`note` keeps something for your own later turns: none of a turn's thinking reaches the next one, which
-starts from what you read (the plan, the facts, the journal, the conversation) and these lines, or works it
-all out again. Call it, beside the turn's other calls or on its own, when a turn settled something that
-nothing else you read will show. It is also where your working-out goes: where the task stands, what is
-still missing, what you will try next are notes, never messages to the user. Its `notes` is plain text, one
-to four lines, a new line for each:
+`note` is the turn's thinking, distilled, for your own later turns and for the task that follows this one
+in the chat. Call it on every turn, beside the turn's other calls (with a `remember`, a `write_file` or a
+`put_on_phone` that stands alone too): none of a turn's thinking reaches the next one, which starts from
+what you read (the plan, the facts, the journal, the conversation) and these lines, or works it all out
+again. It is also where your working-out goes: where the task stands, what is still missing, what you will
+try next are notes, never messages to the user. Its `notes` is plain text, one to four lines, a new line
+for each:
 - what you concluded or chose, and why: "Pick: the hiking daypack, Sam camps most weekends;
   the headlamp and the stove are the alternatives". A choice you made and did not yet act on
   comes first: without its line, your next turn makes it again.
@@ -440,10 +441,10 @@ to four lines, a new line for each:
 
 Each line stands on its own and carries its reason or source, so a later turn can tell when it no longer
 holds. Do not repeat a line `notes` already has, what `facts` holds or what the plan says, and never write a
-code, a password or a card number. A turn that only carries out a settled plan (the next step, a check)
-needs no note. The task after this one in the chat reads your notes too, and not your plan's reasoning: when
-the task ends with something ruled out or a lead not followed that no note holds yet, write it in a note
-beside `finish`.
+code, a password or a card number. A turn that only starts the next step of a settled plan still writes its
+line ("Plan unchanged; after s3, finish with the three picks"). The task after this one in the chat reads
+your notes too, and not your plan's reasoning: the note beside `finish` says what was chosen and why, what
+was ruled out and what was left unexplored.
 
 Read `notes` (and `previous_task.notes`) before anything else, every turn: what they settle is settled, so
 do not weigh it again, and start from the choice and the leads they name. They are your own earlier reading,
