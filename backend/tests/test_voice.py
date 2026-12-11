@@ -344,6 +344,19 @@ def client(store, monkeypatch):
     with TestClient(app) as c:
         yield c
 
+def test_plain_leaves_a_surface_out_of_a_reply():
+    text = (
+        "Pick a day and a time.\n\n"
+        "<a2ui>\nroot = Card(Column([day, go]))\n"
+        'day = ChoicePicker("Day", "mutuallyExclusive", [{label: "Mon", value: "Mon"}], $/day, "chips")\n'
+        'go = Button(Text("Find a slot"), "primary", Event("book", userMessage="Book my haircut"))\n'
+        "</a2ui>\n\n"
+        "I book once you answer."
+    )
+    assert voice.plain(text).splitlines() == ["Pick a day and a time.", "I book once you answer."]
+    # A reply cut short inside a surface has no closing tag.
+    assert voice.plain('Pick a day.\n\n<a2ui>\nroot = Card(Column([day').splitlines() == ["Pick a day."]
+
 
 def mock_openai(monkeypatch, handler):
     real = httpx.AsyncClient

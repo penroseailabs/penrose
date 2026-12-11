@@ -192,6 +192,9 @@ class Speech(BaseModel):
 
 # Markdown as speech: what the agents wrote for the eye, read aloud when they wrote nothing for the ear.
 FENCE = re.compile(r"```.*?```", re.DOTALL)
+# A surface in a reply (agent_prompts/shared/surfaces.md): interface for the window, never words. One cut short
+# (a reply shortened before this) has no closing tag.
+SURFACE = re.compile(r"<a2ui>.*?(?:</a2ui>|\Z)", re.DOTALL)
 IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$", re.MULTILINE)
@@ -204,7 +207,8 @@ IMAGE_REF = re.compile(r"\bimage:\d+\b")
 
 
 def plain(text):
-    """`text` without its markdown, as sentences to be read aloud."""
+    """`text` without its markdown or its surfaces, as sentences to be read aloud (and a notification's words)."""
+    text = SURFACE.sub(" ", text)
     text = FENCE.sub(" ", text)
     text = MATH.sub(" ", text)
     text = IMAGE.sub(r"\1", text)
