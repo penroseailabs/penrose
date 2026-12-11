@@ -51,10 +51,18 @@ def test_the_orchestrators_text_is_a_reply_beside_calls_and_the_final_message_wi
     assert orchestrator_turn("Looking now.", [run]) == {"summary": "Looking now.", "reply": "Looking now.", "actions": [run]}
     assert orchestrator_turn("", [run]) == {"summary": "run step: s1", "actions": [run]}
     assert orchestrator_turn("", [{"tool": "look_up", "queries": ["gloves", "wraps"]}])["summary"] == "look up: gloves; wraps"
-    # No call at all, or only ones that prepare: what it wrote ends the task.
-    assert orchestrator_turn("Here they are.", [])["actions"] == [{"tool": "finish", "answer": "Here they are."}]
+    # No call at all: what it wrote ends the task, and the turn says it called nothing.
+    assert orchestrator_turn("Here they are.", []) == {
+        "summary": "Answering the user", "wrote_only": True, "actions": [{"tool": "finish", "answer": "Here they are."}]}
+    assert "wrote_only" not in orchestrator_turn("", [{"tool": "finish", "answer": "Here they are."}])
+    # Any call means the work goes on, whichever it is: the words are a reply, never the final message. Findings
+    # kept, or a note, beside a sentence on what comes next ended a task mid-way until 2026-12-10.
     kept = {"tool": "remember", "findings": ["Trains at Title Boxing"]}
-    assert [a["tool"] for a in orchestrator_turn("Done.", [kept])["actions"]] == ["remember", "finish"]
+    said = "I have what I need: comparing the three pairs now."
+    assert orchestrator_turn(said, [kept]) == {"summary": said, "reply": said, "actions": [kept]}
+    note = {"tool": "note", "notes": "Pick: the 16 oz pair; the 12 oz is the alternative"}
+    assert orchestrator_turn(said, [note]) == {"summary": said, "reply": said, "actions": [note]}
+    assert orchestrator_turn(said, [kept, note])["actions"] == [note, kept]
     # A file goes on the phone for a step that uses it: the words are a reply and the next turn moves.
     put = {"tool": "put_on_phone", "files": ["file:2"]}
     said = "I'll put your photo on the phone and set it as your WhatsApp profile picture."
@@ -89,7 +97,8 @@ def test_notes_to_itself_go_first_and_change_nothing_else_about_the_turn():
     assert orchestrator_turn("", [run, kept]) == {"summary": "run step: s1", "actions": [kept, run]}
     planned = orchestrator_turn("Starting.", [kept, {"tool": "set_plan", **PLAN}])
     assert [a["tool"] for a in planned["actions"]] == ["note", "set_plan"] and planned["reply"] == "Starting."
-    assert [a["tool"] for a in orchestrator_turn("Here they are.", [kept])["actions"]] == ["note", "finish"]
+    ended = orchestrator_turn("", [{"tool": "finish", "answer": "Here they are."}, kept])
+    assert [a["tool"] for a in ended["actions"]] == ["note", "finish"]  # so an ending stays the turn's last call
     assert orchestrator_turn("", [kept]) == {"summary": "note", "actions": [kept]}
     assert orchestrator_notes({"actions": [kept, run]}) == [kept["notes"]] and orchestrator_notes({"actions": [run]}) == []
 

@@ -25,7 +25,6 @@ from ..tools.frontdesk import Route
 from ..tools.gate import Answer, Delegate
 from ..tools.memory import ReadMemory, Remember, UpdateMemory
 from ..tools.orchestrator import (
-    NEXT,
     AskUser,
     Finish,
     LookUp,
@@ -81,6 +80,9 @@ class Turn(BaseModel):
 class OrchestratorTurn(BaseModel):
     summary: str  # the turn in a line, for the activity trace: what it said, or what it called (orchestrator_turn)
     reply: str = ""  # what it wrote to the user beside its calls
+    # The model called no tool, so its words are the final message (orchestrator_turn made the finish). A task
+    # whose steps are not all done is not ended that way before the runtime has asked once (Orchestrator.decide).
+    wrote_only: bool = False
 
 
 # --- what each agent says to the user (only the gate and the orchestrator speak in the chat) ---------
@@ -144,29 +146,22 @@ GATE_CALLING = (
     "over, call `delegate`."
 )
 
-ENDS = frozenset(cls.tool_name() for cls in NEXT)  # the calls that say what happens next
-
-
 def orchestrator_turn(text, calls):
-    """Text beside calls is the turn's `reply`. With no call that says what happens next (only remember, or
-    none at all) the text is the final message: a finish. A turn that writes a plan is never that, whatever it
-    kept beside the plan: a plan is work still to do, so the words are the reply and the runtime starts its
-    first step. A file put on the phone is only ever for a step that uses it, so words beside put_on_phone are
-    the reply of a turn that prepares, and the next turn makes the move; so are words beside write_file, whose
-    file may be for a step that sends it (a turn that ends the task with a file calls finish). Notes to itself
-    (`note`) change none
-    of this: they go first, wherever among the calls the model wrote them. The trace's `summary` is the reply,
-    or what was called."""
+    """One rule, the one a model that calls tools already works by: a turn that calls a tool goes on, and a
+    turn that calls none is over. So text beside calls, whichever they are, is the turn's `reply`: the runtime
+    runs the calls and asks again. Only text with no call at all is the final message: a finish, marked
+    `wrote_only`. (Until 2026-12-10 text beside calls that named no next move, a note or findings kept, was
+    taken for the final message too: a model that said what it would do next and kept a note ended the task
+    mid-way.) Notes to itself (`note`) go first, wherever among the calls the model wrote them. The trace's
+    `summary` is the reply, or what was called."""
     notes = [call for call in calls if call.get("tool") == "note"]
-    if notes:
-        turn = orchestrator_turn(text, [call for call in calls if call.get("tool") != "note"])
-        return {**turn, "summary": turn["summary"] or "note", "actions": [*notes, *turn["actions"]]}
-    names = [call.get("tool") for call in calls]
-    last = calls[-1] if calls else {}
+    calls = [*notes, *(call for call in calls if call.get("tool") != "note")]
     said = " ".join(text.split())
-    prepares = "put_on_phone" in names or "set_plan" in names or "write_file" in names
-    if said and not prepares and not ENDS.intersection(names):
-        return {"summary": "Answering the user", "actions": [*calls, {"tool": "finish", "answer": text}]}
+    if not calls:
+        if not said:
+            return {"summary": "", "actions": []}
+        return {"summary": "Answering the user", "wrote_only": True, "actions": [{"tool": "finish", "answer": text}]}
+    last = calls[-1]
     if last.get("tool") in ("finish", "ask_user"):
         # Their message is in the call: the same words written beside it are not said twice.
         message = last.get("answer") or last.get("question") or ""
@@ -183,13 +178,16 @@ def orchestrator_turn(text, calls):
 
 
 ORCHESTRATOR_CALLING = (
-    "You act by calling your tools; the calls of one turn run in order, under the same rules as your instructions "
-    "give for a turn's actions. Plain text you write is shown to the user: beside "
-    "tool calls it is the turn's `reply` (leave it out when there is nothing new to say); with no tool call at all "
-    "it is your final message and ends the task, exactly as `finish` with that `answer` (call `finish` itself only "
-    "when the ending carries `watch`, `stop_watching` or `spoken`). Beside `ask_user` or `finish`, write nothing: "
-    "their message is in the call. Every turn that calls a tool also calls `note`, with the turn condensed for "
-    "your own later turns."
+    "You act by calling your tools; the calls of one turn run in order. A turn that calls any tool goes on: the "
+    "calls are run and you are called again with what they brought (a step's report, what a look-up found, the "
+    "journal's new lines), as many times as the task needs. Plain text you write is a message to the user, shown "
+    "in the chat as it stands: beside tool calls it is the turn's `reply`, one sentence they should hear while the "
+    "work goes on, and most turns have none. What you are working out (what you have so far, what is missing, what "
+    "you will try next) is for you, not for the user: it goes in `note`, never in plain text. "
+    "A turn with no tool call at all is your final message and ends the task, exactly as `finish` with that "
+    "`answer`: so what you are about to do is never written alone, it is done, by calling its tool in the same "
+    "turn. Call `finish` itself when the ending carries `watch`, `stop_watching` or `spoken`, and always when "
+    "steps of the plan are not done. Beside `ask_user` or `finish`, write nothing: their message is in the call."
 )
 
 

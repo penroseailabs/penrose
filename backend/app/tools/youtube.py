@@ -22,8 +22,8 @@ PHONE_WORDS = 3000  # a phone agent keeps what it reads in its log: less than th
 class Youtube(Tool):
     """Find YouTube videos and read their captions, in seconds, without the phone (when: Where to look). One use
     per call: `search` lists the best videos for a query (title, channel, length, views, id); `videos` reads the
-    ones you pick (two or three, different channels) as a header, chapters and timed lines. Ends the turn; you
-    are called again with `youtube`. The youtube skill says how to pick and read them; the learn-from-videos
+    ones you pick (two or three, different channels) as a header, chapters and timed lines. What it
+    found is in `youtube` when you are called again. The youtube skill says how to pick and read them; the learn-from-videos
     recipe is the usual plan."""
 
     tool: Literal["youtube"] = "youtube"

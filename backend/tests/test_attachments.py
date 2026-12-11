@@ -553,7 +553,7 @@ async def test_a_file_written_again_with_no_move_between_is_told_to_move(store):
         if n < 2:
             assert "rejected_decision" not in context
             return orch(write)
-        assert "End the turn with exactly one of" in context["rejected_decision"]
+        assert "only repeats" in context["rejected_decision"]
         return orch(finish("Here is the page."))
 
     state = make_state(store)

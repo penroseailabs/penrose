@@ -798,7 +798,7 @@ async def test_remember_alone_is_a_turn_once_and_a_memory_failure_is_a_journal_l
             assert context["new_user_messages"] and context["trigger"] == "user_message"
             assert (n == 1) == ("memory:" in json.dumps(context["journal"]))
             return orch({"tool": "remember", "findings": ["Something"]})  # no run_step, ask_user or finish after it
-        assert "End the turn with exactly one of" in context["rejected_decision"]
+        assert "only repeats" in context["rejected_decision"]
         return orch(finish("Done."))
 
     def memory_agent(context, n):

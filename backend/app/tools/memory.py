@@ -87,8 +87,8 @@ class Remember(Tool):
 class ReadMemory(Tool):
     """Read memories in full, by name. `memory_index` has one line per memory, and that line is often all you
     need. Read a memory when you need what it says beyond its line: an exact value to give or enter, the why
-    and how of a rule, what is known of a person or a place. All the names you need in one call. Ends the turn:
-    you are called again with `memories_read`. Never to browse: only the memories this message or task turns on."""
+    and how of a rule, what is known of a person or a place. All the names you need in one call: you are
+    called again with `memories_read`. Never to browse: only the memories this message or task turns on."""
 
     tool: Literal["read_memory"] = "read_memory"
     names: list[str] = Field(

@@ -1,4 +1,5 @@
-"""The orchestrator's tools. A turn is at most one set_plan followed by exactly one of the others.
+"""The orchestrator's tools. A turn calls as many as it needs; what may go together in one turn is the
+runtime's to say (runtime/orchestrator.py, `check`).
 
 Each tool checks itself against the plan (`check`, which raises Rejected: the orchestrator is told why
 and decides again) and then does its part through the orchestrator runtime (`run`).
@@ -273,8 +274,8 @@ class LookUp(Tool):
     conversations and the phone's notifications; with `apps`, Google Play too (the apps that do this, marked
     with the ones the user has). When: What the user means and Where to look; how to write the queries: the
     look-up skill. What the user searched for and the pages they went to on their other devices come with
-    it, when some have a query's words. Ends the turn (a `youtube` and a `read_memory` may go with it); you
-    are called again with `looked_up`. Up to twelve per user message."""
+    it, when some have a query's words. What it found is in `looked_up` when you are called again (a
+    `youtube` and a `read_memory` may go with it in the same turn). Up to twelve per user message."""
 
     tool: Literal["look_up"] = "look_up"
     queries: list[str] = Field(
@@ -330,9 +331,10 @@ class RememberFindings(Tool):
 
 
 class NoteToSelf(Tool):
-    """Condense this turn for your own later turns: call it on every turn, beside the turn's other calls (see
-    `note` under Running). You are called afresh every turn and read only what your instructions list: none of
-    this turn's thinking reaches the next one, which starts from these lines or works it all out again. It does
+    """Keep something for your own later turns (see `note` under Running). You are called afresh every turn and
+    read only what your instructions list: none of a turn's thinking reaches the next one. Call it when a turn
+    settled something that nothing else you read will show: a choice not yet acted on, what you found yourself,
+    what you ruled out, what is left unexplored. A turn that only carries out a settled plan needs none. It does
     nothing on the phone and the user does not read it."""
 
     tool: Literal["note"] = "note"
@@ -438,6 +440,9 @@ class WriteFile(Tool):
 
 SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
 
-NEXT = (RunStep, VerifyStep, AskUser, Finish, LookUp, Youtube, ReadMemory)
-# The tools that only gather: they may end a turn together, each once.
+# The tools that only gather: one turn may call each once, and the next decision reads what all of them found.
 GATHER = (LookUp, Youtube, ReadMemory)
+# A step on the phone: one in a turn, since what comes after it is decided from its report.
+STEPS = (RunStep, VerifyStep)
+# What hands the conversation back to the user: the last call of its turn.
+ENDINGS = (AskUser, Finish)

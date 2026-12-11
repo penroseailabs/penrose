@@ -534,6 +534,11 @@ class Runner:
                     "ended": datetime.fromtimestamp(row["updated"], zone or timezone.utc).strftime("%A %d %B %Y, %H:%M")
                     + ("" if zone and self.store.user_locale().get("timezone") else " UTC"),
                     "facts": prior.get("facts", {}), "journal": [j["line"] for j in prior.get("journal", [])][-15:],
+                    # Its plan in short: what each step was for and how it ended. The notes are no longer written
+                    # on every turn, so they do not retell it.
+                    "steps": [{"id": s["id"], "goal": s.get("goal", ""), "status": s["status"],
+                               **({"result": str(summary)[:300]} if (summary := (s.get("report") or {}).get("summary")) else {})}
+                              for s in prior["plan"]],
                     # What its orchestrator kept for itself: what it ruled out and why, the leads it did not follow.
                     **({"notes": prior["notes"]} if prior.get("notes") else {}),
                 }

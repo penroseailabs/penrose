@@ -8,6 +8,10 @@ The orchestrator starts fresh on every turn too: none of a turn's reasoning reac
 worked out that the plan, the facts and the journal do not show (what it found itself, what it ruled out and
 why, a lead it did not follow) it keeps with `note`; its notes are read back on every later turn, and by the
 task that follows this one in the chat.
+
+A turn that calls any tool goes on: its calls are run and the orchestrator decides again. The task is handed
+back to the user by `ask_user` or `finish`, or by a turn that calls nothing (its words are the final
+message). What may not share a turn follows from what each call needs to have read first (`check` in decide).
 """
 
 import asyncio
@@ -26,16 +30,13 @@ from ..errors import DeviceError, NeedUser, NewMessage, Rejected, safe_error
 from ..plan import find, journal_view, log, next_step, plan_view, step_view
 from ..skills import for_app, index, recipes
 from ..tools.orchestrator import (
+    ENDINGS,
     GATHER,
-    NEXT,
-    AskUser,
-    Finish,
+    STEPS,
     NoteToSelf,
-    PutOnPhone,
     RememberFindings,
     RunStep,
     SetPlan,
-    WriteFile,
     gmail_search,
 )
 from ..tools.recall import searched
@@ -46,8 +47,9 @@ from .clock import CLOCK_KEYS
 from .memory import for_step, read, remember_findings, unknown
 from .phone import PhoneAgent
 
-# What may come before a turn's last tool.
-PREP = (SetPlan, RememberFindings, WriteFile, PutOnPhone, NoteToSelf)
+# What a turn has when it does more than prepare (keep a note or findings, write a file, put one on the phone,
+# write a plan that waits for one): a step, a search, or the conversation handed back to the user.
+MOVES = (*STEPS, *GATHER, *ENDINGS)
 NOTES_KEPT = 40  # the orchestrator's notes to itself that a task keeps; a later one drops the oldest
 MEMORIES_READ = 16  # memories read in full that a task keeps before it; a later reading drops the oldest
 # Of what every agent that talks to the user knows (runner.base_context), what changes while a task runs: the
@@ -124,9 +126,14 @@ class Orchestrator:
         self.runner, self.state = runner, state
         self.latest = None  # what the last step, verification or user message brought
         self.done = False
-        # The kinds of preparing (note, remember, write_file, put_on_phone) the turns since the last move did
-        # with no move after them: a turn that only prepares must bring one of them these have not had.
+        # The kinds of preparing (a note, findings kept, a file written or put on the phone, a plan) the turns
+        # since the last move did: a turn that only prepares must bring one of them these have not had, so such
+        # turns end in a move and nothing the user sees (a file's card) is made twice over.
         self.prepared = set()
+        # A turn that called nothing ends the task. While steps are not done the runtime asks once more instead
+        # (`reminder` in the next decision's context), as a list of open tasks makes any agent loop do; once
+        # for each stretch of work, so an ending it repeats stands.
+        self.reminder, self.reminded = "", False
         # Started beside the gate (Runner.advance): its first decision stays unseen and undone until this is set.
         self.hold = hold
 
@@ -234,6 +241,7 @@ class Orchestrator:
             "latest": self.latest,
             "phone_location": await self.runner.phone_location(state),
             "must_conclude": must_conclude,
+            **({"reminder": self.reminder} if self.reminder else {}),
             **clock,
         })
 
@@ -249,51 +257,42 @@ class Orchestrator:
                     plan = action.merged(plan)
                 if first := next_step(plan):
                     turn.actions.append(RunStep(step=first["id"]))
-            *prep, last = turn.actions
-            # The tools that only gather (look_up, youtube, read_memory) may end a turn together, each once: a
-            # model that calls tools asks for a search and a video at once, and refusing that costs a whole call.
-            # Each runs, and the next decision reads what all of them found.
-            gather = []
-            if isinstance(last, GATHER):
-                while prep and isinstance(prep[-1], GATHER):
-                    gather.insert(0, prep.pop())
-                if len({type(a) for a in (*gather, last)}) <= len(gather):
-                    raise Rejected("One look_up, one youtube and one read_memory at most in a turn: put every "
-                                   "query in the one look_up and every video in the one youtube.")
-            # A turn that only prepares (keeps findings or notes, writes a file, puts files on the phone) is a turn:
-            # it is done and the next decision reads what came of it, as a model that calls tools expects. Such
-            # turns may follow each other while each brings a kind of preparing the ones before it did not: a
-            # note, then the file written, then the file put on the phone are three turns of work. One that only
-            # repeats (the file written again, more notes) is told to move, so they still end in a move.
-            only_prepares = (isinstance(last, PREP) and not {type(a) for a in turn.actions} <= self.prepared
-                             and not must_conclude)
-            if only_prepares:
-                prep = turn.actions
-            if (not only_prepares and not isinstance(last, NEXT)) or any(not isinstance(a, PREP) for a in prep):
-                raise Rejected("End the turn with exactly one of run_step, verify_step, ask_user or finish, or with "
-                               "look_up, youtube and read_memory (one of them, or several together); only set_plan, "
-                               "remember, write_file, put_on_phone and note may come before.")
-            if sum(isinstance(a, SetPlan) for a in prep) > 1:
+            actions = turn.actions
+            # What may not share a turn is what would be decided before it could be read: a second step before
+            # the first one's report, an answer or a question before the step or the search of the same turn came
+            # back. Everything else goes together, in the order written, and a turn with no step, search or
+            # ending is a turn like any other: it is done, and the next decision reads what came of it.
+            if len(plans) > 1:
                 raise Rejected("At most one set_plan in a turn.")
+            if any(sum(isinstance(a, kind) for a in actions) > 1 for kind in GATHER):
+                raise Rejected("One look_up, one youtube and one read_memory at most in a turn: put every "
+                               "query in the one look_up and every video in the one youtube.")
+            if sum(isinstance(a, STEPS) for a in actions) > 1:
+                raise Rejected("One run_step or verify_step in a turn: what comes after it is decided from its report.")
+            endings = [a for a in actions if isinstance(a, ENDINGS)]
+            if endings and (len(endings) > 1 or endings[0] is not actions[-1]
+                            or any(isinstance(a, (*STEPS, *GATHER)) for a in actions)):
+                raise Rejected("ask_user and finish are the last call of their turn, one of them, and never in a turn "
+                               "that runs a step or looks something up: read what that brings first.")
+            if must_conclude and not endings:
+                raise Rejected("This is your last turn for now: ask_user or finish.")
+            if not any(isinstance(a, MOVES) for a in actions) and {type(a) for a in actions} <= self.prepared:
+                raise Rejected(f"This turn only repeats what your last turns did ({', '.join(a.tool for a in actions)}), "
+                               "with nothing done between. Now run a step, look something up, ask the user or finish.")
             plan = state["plan"]
-            for action in prep:
+            for action in actions:
+                action.check(plan, state)
                 if isinstance(action, SetPlan):
-                    action.check(plan, state)
                     named = [name for step in action.steps for name in step.memories]
                     if missing := unknown(self.runner.store, named):
                         raise Rejected(f"No memory is named {', '.join(missing)}. A step's `memories` are names from "
                                        "`memory_index` (the first word of a line, such as 'home-address'): name ones "
                                        "that are listed, or leave it empty.")
                     plan = action.merged(plan)
-                else:
-                    action.check(plan, state)
-            if only_prepares:
-                return
-            for action in gather:
-                action.check(plan, state)
-            last.check(plan, state)
-            if must_conclude and not isinstance(last, (AskUser, Finish)):
-                raise Rejected("This is your last turn for now: ask_user or finish.")
+            if turn.wrote_only and not self.reminded and not must_conclude and self.undone():
+                # It wrote and called nothing while steps are not done: its words go out as a reply, and the next
+                # decision is reminded of the steps (below). An ending it means is a finish, or these words again.
+                turn.reply, turn.actions = actions[-1].answer, []
 
         for attempt in range(3):
             try:
@@ -320,13 +319,24 @@ class Orchestrator:
                     # ask the user) rather than the run failing and a resend landing on the same wall.
                     must_conclude = context["must_conclude"] = True
                     context["rejected_decision"] += " Twice now: ask_user or finish, with what the task has done so far."
-        only_prepared = isinstance(turn.actions[-1], PREP)
-        self.prepared = self.prepared | {type(a) for a in turn.actions} if only_prepared else set()
-        if only_prepared:
+        self.reminder = ""  # read by the decision just made
+        if not turn.actions:  # an ending in words alone, with steps not done (check)
+            self.reminded = True
+            self.reminder = (
+                "Your last turn was a message and no tool call, which ends the task. It was shown to the user as a "
+                f"reply, and the task goes on. Not done: {', '.join(self.undone())}. Run the next step, change the "
+                "plan or ask the user. If the task does end here, call finish with one closing line, not the message "
+                "again.")
+        elif any(isinstance(a, (*STEPS, *ENDINGS)) for a in turn.actions):
+            self.reminded = False
+        moved = any(isinstance(a, MOVES) for a in turn.actions)
+        self.prepared = set() if moved else self.prepared | {type(a) for a in turn.actions}
+        if not moved:
             # Nothing it was told is used up yet: the next decision reads the same messages and the same report,
             # with what the preparing left in the journal.
             state["trigger"] = trigger
-            self.runner.emit(state, "orchestrated", {"next": turn.actions[-1].tool, "summary": turn.summary})
+            self.runner.emit(state, "orchestrated", {"next": turn.actions[-1].tool if turn.actions else "reply",
+                                                     "summary": turn.summary})
             return turn
         for message in state.get("inbox", []):
             log(state, f"user: {message}")
@@ -336,6 +346,10 @@ class Orchestrator:
         self.latest = None
         self.runner.emit(state, "orchestrated", {"next": turn.actions[-1].tool, "summary": turn.summary})
         return turn
+
+    def undone(self):
+        """The steps still to do, each with how it stands: 's3 (failed)'. A step the user stopped is not one."""
+        return [f"{s['id']} ({s['status']})" for s in self.state.get("plan", []) if s["status"] not in ("done", "stopped")]
 
     # --- what the tools do --------------------------------------------------------------------------
 

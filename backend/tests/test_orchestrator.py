@@ -677,6 +677,104 @@ async def test_the_chat_keeps_each_turns_notes_and_the_reasoning_of_a_turn_that_
     assert message["thinking"] == "Weighing the options."
 
 
+# --- a turn that calls a tool goes on; only an ending ends (2026-12-10) -----------------------------------------
+
+def words(text):
+    """A turn of words and no call, as orchestrator_turn makes it: a finish the model did not call."""
+    return {"summary": "Answering the user", "wrote_only": True, "actions": [finish(text)]}
+
+
+def said(store):
+    return [m["content"] for m in store.rows("SELECT content FROM messages WHERE role='assistant' ORDER BY rowid")]
+
+
+async def test_words_beside_kept_findings_are_a_reply_and_the_task_goes_on(store):
+    """The run that ended mid-way: the steps were done, and the model said what it would do next and kept its
+    findings. Any call means the work goes on, so that turn is done and the next one answers."""
+    kept = {"tool": "remember", "findings": ["Milk comes from Instacart"]}
+    turns = [orch(set_plan(CART), run_step("cart")), orch(kept, reply="I have what I need: comparing the two now."),
+             words("The half gallon is the better price.")]
+    state = make_state(store)
+    model = Script(Orchestrator=turns, Subagent=subagent_reports,
+                   Memory=lambda c, n: {"actions": [{"tool": "remember", "save": [], "forget": []}]})
+    await runner_for(store, model).run(state)
+    assert state["status"] == "completed" and len(model.of("Orchestrator")) == 3
+    assert said(store) == ["I have what I need: comparing the two now.", "The half gallon is the better price."]
+    # Nothing the turn was told is used up: the next decision reads the same report.
+    answering = model.of("Orchestrator")[2]["context"]
+    assert answering["trigger"] == "step_reported" and answering["latest"]["report"]["summary"].endswith("done")
+
+
+async def test_words_alone_do_not_end_a_task_whose_steps_are_not_done(store):
+    turns = [orch(set_plan(LOGIN, CART), run_step("login")), words("Logged in. Adding the milk next."),
+             orch(run_step("cart")), words("The milk is in your cart.")]
+    state = make_state(store)
+    model = Script(Orchestrator=turns, Subagent=subagent_reports)
+    await runner_for(store, model).run(state)
+    assert state["status"] == "completed" and [s["status"] for s in state["plan"]] == ["done", "done"]
+    assert said(store) == ["Logged in. Adding the milk next.", "The milk is in your cart."]
+    planned, wrote, reminded, last = (call["context"] for call in model.of("Orchestrator"))
+    assert "reminder" not in planned and "reminder" not in wrote
+    assert "cart (pending)" in reminded["reminder"] and "finish" in reminded["reminder"]
+    assert reminded["latest"]["step"] == "login"  # with the report it had not acted on
+    assert "reminder" not in last  # said once; and with every step done, words end the task
+
+
+async def test_an_ending_in_words_that_is_repeated_stands(store):
+    turns = [orch(set_plan(LOGIN, CART), run_step("login")), words("Logged in, and that is all I can do here."),
+             words("The cart needs your card, which I do not have.")]
+    state = make_state(store)
+    model = Script(Orchestrator=turns, Subagent=subagent_reports)
+    await runner_for(store, model).run(state)
+    assert state["status"] == "completed" and [s["status"] for s in state["plan"]] == ["done", "pending"]
+    assert len(model.of("Orchestrator")) == 3
+
+
+async def test_an_ending_called_while_steps_are_not_done_is_not_questioned(store):
+    turns = [orch(set_plan(LOGIN, CART), run_step("login")), orch(finish("Logged in; the cart needs your card."))]
+    state = make_state(store)
+    model = Script(Orchestrator=turns, Subagent=subagent_reports)
+    await runner_for(store, model).run(state)
+    assert state["status"] == "completed" and len(model.of("Orchestrator")) == 2
+
+
+async def test_an_answer_never_shares_a_turn_with_the_step_or_the_search_it_has_not_read(store):
+    state = make_state(store)
+    turns = [orch(set_plan(CART), run_step("cart"), finish("Added.")), orch(finish("Added."), run_step("cart")),
+             orch(finish("Here is where it stands."))]
+    model = Script(Orchestrator=turns)
+    await runner_for(store, model).run(state)
+    seen = [call["context"] for call in model.of("Orchestrator")]
+    assert all("never in a turn that runs a step" in context["rejected_decision"] for context in seen[1:])
+    assert state["status"] == "completed" and not state["plan"]
+
+
+async def test_turns_that_only_prepare_follow_each_other_until_one_only_repeats(store):
+    kept = {"tool": "remember", "findings": ["Milk comes from Instacart"]}
+    turns = [orch(keep("Thought 0")), orch(kept), orch(keep("Thought 2"), kept), orch(finish("Here is where it stands."))]
+    state = make_state(store)
+    model = Script(Orchestrator=turns, Memory=lambda c, n: {"actions": [{"tool": "remember", "save": [], "forget": []}]})
+    await runner_for(store, model).run(state)
+    first, second, third, last = (call["context"] for call in model.of("Orchestrator"))
+    assert all("rejected_decision" not in context for context in (first, second, third))
+    assert "only repeats" in last["rejected_decision"] and "note, remember" in last["rejected_decision"]
+    assert state["status"] == "completed" and state["notes"] == ["Thought 0"]  # the refused turn kept nothing
+
+
+async def test_a_follow_up_task_reads_how_each_step_of_the_last_one_ended(store):
+    """Notes are written when a turn settled something, not on every turn: the plan's outcome is passed itself."""
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=two_step_orchestrator, Subagent=subagent_reports)).run(state)
+    follow = {**state, "id": "run2", "plan": [], "facts": {}, "journal": [], "status": "running"}
+    store.execute("INSERT INTO runs VALUES (?,?,?,?,?)", ("run2", "chat", "running", json.dumps(follow), 0))
+    model = Script(Orchestrator=lambda c, n: orch(finish("ok")))
+    await runner_for(store, model).run(follow)
+    assert model.of("Orchestrator")[0]["context"]["previous_task"]["steps"] == [
+        {"id": "login", "goal": "Log in to Instacart", "status": "done", "result": "Log in to Instacart: done"},
+        {"id": "cart", "goal": "Add milk to the cart", "status": "done", "result": "Add milk to the cart: done"},
+    ]
+
+
 # --- the phone's apps and the step's app's shortcuts in the brief (2026-11-22) -----------------------------------
 
 PHONE_APPS = [
