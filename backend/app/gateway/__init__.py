@@ -8,6 +8,7 @@ the worker reach it over HTTP with the per-launch GATEWAY_TOKEN; a durable exclu
     screen.py    screenshots and the live view
     home.py      the Relay home app's search (apps, contacts, settings, Gmail), read-only
     web.py       Google's results, read in a hidden tab of the phone's Chrome
+    pages.py     web pages read without being opened, several at once, each in a hidden tab
     play.py      Google Play's apps for a search, marked with the ones the user has (a hidden tab too)
     watch.py     each phone's state (offline, starting, ready...), kept from what adb and the phone report; a
                  phone that freezes is noticed and the desktop app is asked to restart it
@@ -44,6 +45,7 @@ from . import (
     history,
     home,
     notices,
+    pages,
     play,
     saved_signins,
     screen,
@@ -82,7 +84,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="penrose device gateway", lifespan=lifespan)
-for module in (devices, actions, files, home, web, play, history, screen, saved_signins, app_data, signin, simple_signins, call_audio):
+for module in (devices, actions, files, home, web, pages, play, history, screen, saved_signins, app_data, signin, simple_signins, call_audio):
     app.include_router(module.router)
 
 
@@ -95,7 +97,7 @@ QUIET = {"actions", "location", "screenshot", "stream", "accounts", "packages", 
 UNCOUNTED = {"notifications/events"}
 # What uses the phone without a lease (the look-up's searches) waits this long for a phone that is starting or
 # being restarted, as a lease does (devices.acquire), rather than run into a phone that cannot answer yet.
-UNLEASED = {"home/search", "web/search", "play/search"}
+UNLEASED = {"home/search", "web/search", "web/pages", "play/search"}
 READY_WAIT_SECONDS = 45
 # Not requests on the phone that the emulator could be stopped under (gateway/budget.py): the two that stay open
 # for as long as the phone is up, and the desktop app saying it is (or is no longer) updating the phone.

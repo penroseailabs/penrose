@@ -29,9 +29,9 @@ From the backend:
 - the log of an agent that keeps one: the way it came, screen by screen, with what it did on each and what it
   wrote there, and how many times it has been on each screen (log_line);
 - checkpoints, the agent's own compaction: every few turns, and as soon as it starts repeating itself, it sums
-  up the session (what it found, what did not work, where it is, its plan) in one extra call; that replaces
-  its notes, progress and older actions, so a long session reads as short as a new one, and whatever ends
-  the session, the orchestrator gets the latest summary;
+  up the session (what it found, what did not work, where it is, its plan) beside that turn's action, so it
+  costs no model call of its own; that replaces its notes, progress and older actions, so a long session
+  reads as short as a new one, and whatever ends the session, the orchestrator gets the latest summary;
 - the handover: when the runtime ends a session (circling, out of turns, refused calls), an agent given a
   handover agent gets one more turn to say what it found, where it is and why it did not finish, so the
   orchestrator decides from that and not from a bare "failed".
@@ -45,7 +45,7 @@ import re
 import time
 from collections import Counter, defaultdict
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 from PIL import Image, ImageDraw
@@ -60,6 +60,7 @@ from ..device.driver import Driver, fingerprint
 from ..errors import DeviceError, NeedUser, PhoneSetupError, ProviderError, safe_error
 from ..models import PRIVATE_MARK, PRIVATE_REF
 from ..tools.base import FinalTool, TurnTool
+from ..tools.screen import MAX_PAGES
 from . import pictures
 from .reading import page_on_screen, reading
 
@@ -90,12 +91,13 @@ HANDOVER_NOTICE = (
     "so far and the screen below."
 )
 CHECKPOINT_NOTICE = (
-    "Checkpoint: call `checkpoint` alone; nothing else runs and it costs no turn. Sum up this session so far "
-    "from your checkpoint (if any), log or notes, progress, recent actions and the screen: it replaces all of "
-    "them, so carry over every value you found and every route that did "
-    "not work. Short lines, exact values, no narration. Then look at what is left of the step before you "
+    "Checkpoint due: call `checkpoint` in this turn, beside your action; it costs no turn. Sum up this session "
+    "so far from your checkpoint (if any), log or notes, progress, recent actions and the screen: it replaces "
+    "all of them, so carry over every value you found and every route that did "
+    "not work. Short lines, exact values, no narration. Look at what is left of the step before you "
     "write the plan: if a shorter way to finish it is on offer (a sort, a filter, a search, a link, another "
-    "screen) than going on as you are, the plan takes it, even after much work the old way."
+    "screen) than going on as you are, the plan takes it, even after much work the old way, and this turn's "
+    "action is its first move."
 )
 NO_SCREEN = SimpleNamespace(elements={}, header={})
 # A web page that is a wall, not the site: a bot check, a block, a captcha. Its host is reported once and
@@ -292,6 +294,9 @@ def describe_call(call, menu=None):
         return f"Typing {quoted(args.get('text'))} and submitting it"
     if name == "clip":
         return f"Keeping a picture: {quoted(args.get('caption') or 'the screen')}"
+    if name == "read_pages":
+        count = len(args["links"]) if isinstance(args.get("links"), (list, tuple)) else 1
+        return f"Reading {count} pages at once" if count > 1 else "Reading a page"
     if name == "press_key":
         return KEY_WORDS.get(args.get("key"), "Pressing a key")
     if name == "swipe":
@@ -355,6 +360,36 @@ def describe_call(call, menu=None):
 BOOKKEEPING = ("log", "note", "progress", "checkpoint", "clip")
 CLIPS_PER_SESSION = 6  # pictures one step may keep for the user
 CLIPS_PER_TURN = 2
+# read_pages: the characters of the pages one turn reads, in all. They are shared out (shares): a short page takes
+# what it needs and the longer ones split the rest, so fewer pages are each read further.
+PAGES_CHARS = 48_000
+LINK_NUMBER = re.compile(r"\[?(\d{1,4})\]?")  # a link named by its number on Screen: 21 or [21]
+WRONG_ADDRESS = "Check the address: name a link by its number on Screen instead of writing its address from memory"
+PAGES_HEAD = "Pages read by read_pages (shown this once: log what the step needs from each of them in this reply):"
+# Said under Interactions on a web page that has links. The tool's own text and the prompt were not enough: an agent
+# on a list of results went on tapping them one by one (2026-12-11, three runs), and acts on what its state offers.
+PAGES_OFFER = ("read_pages: the pages behind this page's links can be read together, without leaving it: "
+               "read_pages(links=[the numbers of the links you need, up to eight]). Tap a link only to act on its page.")
+
+
+def shares(sizes, total):
+    """How much of each text is shown when `total` characters are shared among them: the shortest first, each
+    taking what it needs of an equal part of what is left."""
+    kept, left = [0] * len(sizes), total
+    order = sorted(range(len(sizes)), key=sizes.__getitem__)
+    for done, i in enumerate(order):
+        kept[i] = min(sizes[i], left // (len(order) - done))
+        left -= kept[i]
+    return kept
+
+
+def cut_at_line(text, limit):
+    """`text` up to `limit` characters, ended at a line's end when one is near, and how many characters were left out."""
+    if len(text) <= limit:
+        return text, 0
+    end = text.rfind("\n", 0, limit)
+    end = end if end > limit // 2 else limit
+    return text[:end], len(text) - end
 
 
 def block(value):
@@ -404,7 +439,7 @@ class PhoneAgent:
     state; `give_up(text)` is the final tool the runtime ends with when the agent cannot (out of turns,
     going in circles), from the reason and what the session kept. With `handover` (an agent whose one tool
     has `as_report(reason)`), the agent first gets a last turn to hand over in its own words. An agent with
-    `checkpoint` among its tools sums up its session now and then (compact). An agent with `log` keeps a log
+    `checkpoint` among its tools sums up its session now and then (wants_checkpoint). An agent with `log` keeps a log
     instead of notes. A session parked for the user (NeedUser) stays open on the step and continues where it was."""
 
     def __init__(self, runner, state, step, agent, brief, give_up, max_turns, fresh=True, handover=None,
@@ -731,6 +766,118 @@ class PhoneAgent:
             answer.get("source"), "the app's drawing of it")
         return got[0], got[1], source
 
+    def pages_offer(self):
+        """PAGES_OFFER when this agent has read_pages and the Screen is a web page with links to choose from."""
+        screen = self.driver.screen
+        if "read_pages" not in self.agent.classes or not screen:
+            return ""
+        links = sum(1 for e in screen.elements.values() if str(e.node.get("href") or "").strip("…") not in ("", "javascript:"))
+        return PAGES_OFFER if links >= 2 else ""
+
+    async def link_address(self, ref):
+        """The web address a read_pages link names: (address, None), or (None, why it has none). A whole address
+        is taken as given. A number is a link on this Screen: its node carries the address cut short (Screen
+        shows less still), so the page is asked for the whole of it (the bridge's `link`); when it cannot say,
+        an address that was not cut is completed from the page's own."""
+        ref = str(ref).strip()
+        if ref.lower().startswith(("http://", "https://")):
+            return ref, None
+        if not (number := LINK_NUMBER.fullmatch(ref)):
+            return None, f"{clip_words(ref, 60)!r} is neither a link's number on Screen nor a whole https:// address"
+        n = int(number[1])
+        screen = self.driver.screen
+        element = screen.elements.get(n) if screen else None
+        if element is None:
+            return None, f"there is no [{n}] on this Screen"
+        cut = str(element.node.get("href") or "")
+        if not cut or cut.startswith("javascript:"):
+            return None, f"[{n}] is not a link to a page"
+        if element.node.get("h") is not None:
+            try:
+                answer = await self.driver.device.call("link", process=element.process, h=element.node["h"],
+                                                       cut=cut, timeout=5)
+            except (ValueError, DeviceError, httpx.TransportError):
+                answer = {}
+            whole = str(answer.get("href") or "") if answer.get("ok") else ""
+            if whole and not whole.startswith(("http://", "https://")):  # mailto:, tel:, an app's own link
+                return None, f"[{n}] is not a link to a page"
+            # The page's own answer is taken only when it begins as the address the element showed.
+            if whole and cut.removesuffix("…") in whole:
+                return whole, None
+        page = page_on_screen(screen)
+        if not cut.endswith("…") and (whole := urljoin(page.url if page else "", cut)).startswith(("http://", "https://")):
+            return whole, None
+        return None, f"the address of [{n}] could not be read: tap it to open it instead"
+
+    async def read_links(self, calls):
+        """read_pages: the pages the turn's calls name, read together in hidden tabs of the phone's Chrome
+        (gateway/pages.py) while the screen stays as it is. Returns the result line, which stays in Recent
+        actions and the log, and the pages' text, which Last result shows once: each page under the name the
+        agent gave it, cut to its share of PAGES_CHARS. A page that could not be read says why in the line.
+        An address that loaded and had nothing at it is not loaded again this session: an agent that wrote a
+        thread's address from memory asked for the same empty page twelve times (2026-12-11)."""
+        refs = []
+        for call in calls:
+            links = (call.get("arguments") or {}).get("links")
+            refs += [str(x).strip() for x in links] if isinstance(links, (list, tuple)) else [str(links).strip()] if links else []
+        refs = list(dict.fromkeys(r for r in refs if r))
+        problems = []
+        if len(refs) > MAX_PAGES:
+            problems.append(f"a turn reads {MAX_PAGES} pages at most; NOT READ, name these next turn: {', '.join(refs[MAX_PAGES:])}")
+            refs = refs[:MAX_PAGES]
+        named = {}  # address -> how the agent named it
+        nothing = self.mem.setdefault("no_pages", {})  # address -> what reading it showed: nothing is there
+        for ref in refs:
+            url, why = await self.link_address(ref)
+            if url and url in nothing:
+                problems.append(f"NOT READ again: {short_link(url, 80)}: {nothing[url]} when it was read before. {WRONG_ADDRESS}")
+            elif url:
+                named.setdefault(url, f"[{LINK_NUMBER.fullmatch(ref)[1]}]" if LINK_NUMBER.fullmatch(ref) else "")
+            else:
+                problems.append(why)
+        if not named:
+            return "read_pages -> FAILED: " + ("; ".join(problems) or "name the links to read") + ". Nothing was read.", ""
+        urls, text = list(named), ""
+
+        async def work():
+            nonlocal text
+            pages = await self.devices.read_pages(self.slot, urls)
+            got = [p for p in pages if not p.get("error")]
+            room = shares([len(p["text"]) for p in got], PAGES_CHARS)
+            blocks, read, unread = [], [], []
+            for page in pages:
+                name = " ".join(x for x in (named.get(page["url"], ""), short_link(page["url"], 80)) if x)
+                if page.get("error"):
+                    if page.get("empty"):
+                        nothing[page["url"]] = page["error"]
+                    # An address the agent wrote out itself, with nothing at it, is most often one it made up.
+                    unread.append(f"{name}: {page['error']}" + (f". {WRONG_ADDRESS}" if page.get("empty") and not named.get(page["url"]) else ""))
+                    continue
+                shown, more = cut_at_line(page["text"], room[len(read)])
+                title = clip_words(" ".join(str(page.get("title") or "").split()), 80)
+                read.append(f"{named.get(page['url']) or short_link(page['url'], 50)} \"{title}\"")
+                blocks.append("\n".join([
+                    f"=== {named.get(page['url'], '')} {title} | {page.get('at') or page['url']} ===".replace("===  ", "=== "),
+                    shown,
+                    *([f"(cut here: {more:,} more characters. Read this page alone or with fewer others for more of it, "
+                       "or open it.)"] if more else []),
+                    *([f"(the site answered {page['status']} for this address: this may be its error page)"] if page.get("status") else []),
+                    *(["(the page was still loading: there may be more of it)"] if page.get("loading") else []),
+                    *(["(the page goes on beyond what was read: open it to read the rest)"] if page.get("truncated") else []),
+                ]))
+            if blocks:
+                text = PAGES_HEAD + "\n\n" + "\n\n".join(blocks)
+            said = [f"read {len(read)} page{'s' if len(read) != 1 else ''} (below): {'; '.join(read)}"] if read else []
+            if unread:
+                said.append("NOT READ: " + "; ".join(unread))
+            return bool(read), "; ".join([*said, *problems]), {}
+
+        label = f"read_pages({len(urls)} page{'s' if len(urls) != 1 else ''})"
+        ok, line = await self.device_action("read_pages", f"read_pages({', '.join(short_link(u, 60) for u in urls)})"[:400], work)
+        if not ok and not line.startswith("FAILED"):
+            line = f"FAILED: {line}"
+        return f"{label} -> {line}", text
+
     async def read_page(self):
         """The whole web page on screen as reading text (runtime/reading.py), for this turn's state. It is read
         each time the screen was, so the text is the page as it is now: a page that opened, one that finished
@@ -911,8 +1058,7 @@ class PhoneAgent:
         the checkpoint (the same all session, or since the checkpoint), the page being read (the same while the
         agent stays on it, and the largest part of the turn), then what changed, the screen last. Claude reuses
         the start only up to a marked point, so the text is in pieces (Pieces) that say where those are.
-        A closing turn ("handover", "checkpoint") offers nothing to act on, so it has no Interactions; a
-        checkpoint leaves the notices and events for the turn after it."""
+        A closing turn ("handover") offers nothing to act on, so it has no Interactions."""
         mem = self.mem
         if self.logs:
             self.arrive(self.place())  # the log ends where the agent is
@@ -956,29 +1102,25 @@ class PhoneAgent:
         if incident := mem["incident"]:
             times = incident["consecutive_failures"]
             parts.append(f"Incident ({times} in a row): {incident['action']}: {incident['reason']}")
-        keep = closing == "checkpoint"
-        notices = [*(self.step.get("notices", []) if keep else self.step.pop("notices", [])), *self.notices]
+        notices = [*self.step.pop("notices", []), *self.notices]
         if final:
             notices.append("This is your final turn: only your final tool is accepted.")
-        if keep:
-            notices.append(CHECKPOINT_NOTICE)
         if notices:
             parts.append("Notices:\n" + "\n".join(f"- {notice}" for notice in notices))
-        if not keep:
-            self.notices = []
+        self.notices = []
         # No budget is shown: the session has none of time, and its turn limit is only where the orchestrator
         # looks in. A subagent shown a budget reported "out of time" a third of the way through it (2026-12-03).
         parts.append(f"Turn: {closing or n}. Clock: {self.elapsed()}.")
-        if not keep:  # a checkpoint leaves the events to the turn that acts on them
-            events = self.driver.take_events()
-            parts.append("Events:\n" + ("\n".join(f"- {e}" for e in events) or "(none)"))
+        events = self.driver.take_events()
+        parts.append("Events:\n" + ("\n".join(f"- {e}" for e in events) or "(none)"))
         if not closing and (signins := await self.saved_signins()):
             parts.append(f"Saved sign-ins: {signins}")
         if not closing and (data := await highways.block(self)):
             parts.append(data)
         parts.append(f"Screen:\n{self.screen_text}")
         if not closing:
-            parts.append("Interactions:\n" + (interactions_text(menu) or "(no numbered element accepts anything)"))
+            parts.append("Interactions:\n" + (interactions_text(menu) or "(no numbered element accepts anything)")
+                         + (f"\n{offer}" if (offer := self.pages_offer()) else ""))
         if self.image:
             parts.append("Screenshot: attached, the screen now (you asked for it). It shows what the text cannot; "
                          "act through the numbered elements, keys and swipes as always. Asking again before you act "
@@ -1277,15 +1419,15 @@ class PhoneAgent:
         self.take_private()
         while True:
             runner.cancelled(state)
+            if self.stalled:
+                return await self.end(self.stalled)
             if mem["turns"] >= self.max_turns:
                 return await self.end(self.out_of_turns())
-            if self.wants_checkpoint():
-                await self.compact()
-                if self.stalled:
-                    return await self.end(self.stalled)
             mem["turns"] += 1
             n = mem["turns"]
             self.listen()
+            if self.wants_checkpoint() and not self.last_turn(n):
+                self.notices.append(CHECKPOINT_NOTICE)  # the summary rides with this turn's action
             await self.snap()
             menu = options(self.driver.screen or NO_SCREEN, [])
             await self.read_page()
@@ -1344,9 +1486,10 @@ class PhoneAgent:
         results, notes = [], []
         place = self.place()  # the screen this turn was decided on, which its log lines are under
         # Log lines, notes, progress, a checkpoint and a screenshot request may join any turn and cost no phone
-        # action; the picture is taken after the turn's actions.
-        rest, clips = [], []
-        for call in calls:
+        # action; the picture is taken after the turn's actions. A checkpoint is taken first, wherever it stands in
+        # the reply: it sums up the turns before this one, so this turn's log line and action come after it.
+        rest, clips, reads = [], [], []
+        for call in sorted(calls, key=lambda c: c.get("name") != "checkpoint"):
             name = call.get("name")
             if name == "log" and self.logs:
                 text = str((call.get("arguments") or {}).get("text", "")).strip()[:NOTE_LENGTH]
@@ -1379,6 +1522,8 @@ class PhoneAgent:
                 self.picture_wanted = True
             elif name == "clip" and "clip" in self.agent.classes:
                 clips.append(call)
+            elif name == "read_pages" and "read_pages" in self.agent.classes:
+                reads.append(call)
             else:
                 rest.append(call)
         final = self.last_turn(n)
@@ -1397,9 +1542,30 @@ class PhoneAgent:
             return await self.refuse(n, rest or calls, str(refused), record)
         if final and kind != "final":
             return await self.end(self.out_of_turns())
+        if reads and kind == "final":
+            return await self.refuse(n, calls, f"{items.tool} must be the only call of its turn: read the pages in one "
+                                     f"reply, then {items.tool} from what they say in the next", record)
         mem["refused"] = 0
         end = None
         ran = len(results)  # what comes after is what the turn did on the phone
+        pages = ""  # what read_pages read, for Last result
+        if reads:  # links named on this turn's Screen, before its actions change it
+            line, pages = await self.read_links(reads)
+            results.append(line)
+            self.done(line)
+            if kind is None:  # a turn that only reads: its outcome, and the same pages read again and again
+                if pages:
+                    mem["incident"] = None
+                else:
+                    self.incident(n, "exec_error", line, "read_pages")
+                signature = (json.dumps([c.get("arguments") for c in reads], sort_keys=True, default=str), line)
+                self.solo_run = self.solo_run + [line] if signature == self.solo_last else [line]
+                self.solo_last = signature
+                self.repeated = [clip_words(x, 160) for x in self.solo_run]
+                if reason := self.circling(len(self.solo_run), where="in a row and got the same answer"):
+                    record.update(goal="read_pages", result={"status": "failed", "reason": reason})
+                    mem["last"] = line
+                    return await self.end(reason)
         if kind == "final":
             if refusal := await items.accept(self):
                 results.append(f"NOT ACCEPTED: {refusal}")
@@ -1445,14 +1611,14 @@ class PhoneAgent:
         acted = results[ran:]
         if self.picture_wanted and not end:
             results.append("request_screenshot -> see Screenshot (taken after this turn's actions)")
-        mem["last"] = "; ".join([*results, *notes]) or "(nothing ran)"
-        if kind is None and not self.picture_wanted and calls and not any(c.get("name") == "checkpoint" for c in calls):
-            # Only log, progress, clip or a note: a whole turn for what rides along with an action for free.
-            free = ", ".join(t for t in ("log", "note", "progress", "clip") if t in self.agent.classes)
+        mem["last"] = ("; ".join([*results, *notes]) or "(nothing ran)") + (f"\n\n{pages}" if pages else "")
+        if kind is None and not reads and not self.picture_wanted and calls:
+            # Only log, progress, clip, a note or a checkpoint: a whole turn for what rides along with an action for free.
+            free = ", ".join(t for t in BOOKKEEPING if t in self.agent.classes)
             self.notices.append(f"That turn ran nothing on the phone: {free} cost no turn when they share one with an "
                                 "action. Put them in the same reply as your next tap, type or key.")
         failed = any("FAILED" in r or r.startswith("NOT") for r in results)
-        if self.logs and kind in ("screen", "op", "solo"):
+        if self.logs and (kind in ("screen", "op", "solo") or reads):
             # What the turn did, under the screen it did it on, whether or not the agent wrote a line of its own:
             # the log tells the whole way. An action that led to another screen is kept without its outcome,
             # because the screen the next line is under is the outcome.
@@ -1529,30 +1695,16 @@ class PhoneAgent:
     # --- checkpoints --------------------------------------------------------------------------------
 
     def wants_checkpoint(self):
-        """A checkpoint is due every phone_checkpoint_turns turns, or right after a first repeat warning when the
-        last one is CHECKPOINT_GAP turns back, when there are actions it has not summed up yet."""
+        """Whether this turn's Notices ask for a checkpoint: every phone_checkpoint_turns turns, and on the turn
+        after a first repeat warning when the last one is CHECKPOINT_GAP turns back, when there are actions it has
+        not summed up yet. The agent gives it beside the turn's action (turn), so it costs no model call of its
+        own. The periodic ask stands every turn until a checkpoint is kept."""
         mem, every = self.mem, settings.phone_checkpoint_turns
         due, self.checkpoint_due = self.checkpoint_due, False
         if not self.checkpoints or len(mem["actions"]) <= mem.get("since", 0):
             return False
         since = mem["turns"] - mem.get("checkpoint_turn", 0)
         return (due and since >= CHECKPOINT_GAP) or bool(every and since >= every)
-
-    async def compact(self):
-        """The agent sums up its session (checkpoint, asked for in Notices); the summary replaces its log or notes,
-        progress and the actions so far. The request is the agent's own, tools included, so the prompt cache
-        covers it as it does any other turn. Best effort: without a valid checkpoint everything stays as it was,
-        and it is tried again later."""
-        mem = self.mem
-        self.checkpoint_due = False
-        mem["checkpoint_turn"] = mem["turns"]
-        try:
-            text = await self.state_text(mem["turns"], False, None, closing="checkpoint")
-            _, calls, *_ = await self.runner.act(self.state, self.agent, text, node_id=self.node_id)
-        except (ProviderError, DeviceError, httpx.HTTPError, ValueError):
-            return
-        if tool := own_tool(self.agent, "checkpoint", calls):
-            self.apply_checkpoint(tool)
 
     def apply_checkpoint(self, tool):
         """The agent's checkpoint replaces its log or notes, progress and the actions so far. Returns whether it

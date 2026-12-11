@@ -37,8 +37,7 @@ def test_a_skill_file_is_its_front_matter_and_its_body(tmp_path):
     assert skills.index(root) == {
         "apps": [{"name": "google-search", "description": "Web search by URL.",
                   "packages": [CHROME, "com.google.android.googlequicksearchbox"], "apps": ["Chrome", "Google"]}],
-        "tasks": [{"name": "whats-the-story", "description": "What is X."}],
-    }
+    }  # the recipes are read whole, so the index does not list them a second time
     assert skills.recipes(root) == [{"name": "whats-the-story", "description": "What is X.", "content": "One step in Chrome."}]
 
 
@@ -82,13 +81,17 @@ def test_the_shipped_look_up_skill_reaches_the_orchestrator_only():
     assert "How to use look_up" not in GATE.instructions and "How to use look_up" not in SUBAGENT.instructions
 
 
-def test_the_shipped_sign_in_playbook_reaches_the_subagent_and_the_orchestrator():
+def test_the_shipped_sign_in_skills_reach_the_agents_that_use_them():
     from app.agents.registry import GATE, ORCHESTRATOR, SUBAGENT, VERIFIER
 
+    # What a pending second factor asks of the user: every agent that asks them.
     for agent in (SUBAGENT, ORCHESTRATOR):
-        assert "(sign-in skill)" in agent.instructions
-        assert "Approve sign in request" in agent.instructions  # Microsoft's number-matching page
-    assert "(sign-in skill)" not in GATE.instructions and "(sign-in skill)" not in VERIFIER.instructions
+        assert "(second-factor skill)" in agent.instructions and "What to tell the user" in agent.instructions
+    # Screen by screen, what to tap: the agent on the phone only.
+    assert "(sign-in skill)" in SUBAGENT.instructions and "Approve sign in request" in SUBAGENT.instructions
+    assert "(sign-in skill)" not in ORCHESTRATOR.instructions and "Approve sign in request" not in ORCHESTRATOR.instructions
+    for agent in (GATE, VERIFIER):
+        assert "(sign-in skill)" not in agent.instructions and "(second-factor skill)" not in agent.instructions
 
 
 async def test_the_orchestrator_sees_the_index_and_the_recipes_on_every_turn(store, tmp_path, monkeypatch):
@@ -102,7 +105,7 @@ async def test_the_orchestrator_sees_the_index_and_the_recipes_on_every_turn(sto
     model = Script(Orchestrator=orchestrator, Subagent=lambda text, n: phone(report()))
     await runner_for(store, model).run(make_state(store, request="What is the emudra issue?", route=None))
     first, second = model.of("Orchestrator")[:2]
-    assert first["context"]["skills"]["tasks"] == [{"name": "whats-the-story", "description": "What is X."}]
+    assert list(first["context"]["skills"]) == ["apps"]
     assert [r["name"] for r in first["context"]["recipes"]] == ["whats-the-story"]
     # Also once there is a plan: leaving them out moved everything after them, which Claude then wrote to its
     # cache again, at many times the price of reading the recipes.

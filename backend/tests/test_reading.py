@@ -56,3 +56,9 @@ def test_images_of_a_fair_size_are_numbered_with_their_alt_text():
     text, images = reading(page)
     assert text.splitlines() == ["## Lake Louise", '  (image 1 "The lake in summer")', "  Open from March to May.", "  (image 2, trail-map.png)"]
     assert [images[n]["h"] for n in (1, 2)] == ["cdp:1:7", "cdp:1:9"]
+
+
+def test_a_page_that_is_not_on_screen_has_no_numbered_images():
+    page = [{"dom": True, "cls": "web:img", "wrole": "img", "b": [0, 100, 400, 400], "desc": "The lake in summer"},
+            {"dom": True, "cls": "web:img", "wrole": "img", "b": [0, 500, 300, 700], "file": "trail-map.png"}]
+    assert reading_text(page, numbered=False) == '(image "The lake in summer")'

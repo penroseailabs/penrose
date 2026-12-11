@@ -1,7 +1,7 @@
 ---
 name: youtube
 description: Search YouTube and read what a video says (its captions) in about three seconds, without watching it or opening the phone: when to use it, how to pick videos, how to read the result.
-tools: youtube, youtube_transcript
+tools: youtube
 ---
 
 What it does: the computer asks YouTube for a video's captions (the creator's own when there are any,

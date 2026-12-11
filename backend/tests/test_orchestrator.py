@@ -634,13 +634,13 @@ async def test_the_orchestrator_reads_its_own_notes_on_later_turns_and_in_the_ta
     def orchestrator(context, n):
         if n == 0:
             return orch(keep(RULED_OUT), set_plan(CART), run_step("cart"))
-        return orch(keep(LEAD, RULED_OUT), finish("Added."))
+        return orch(keep(LEAD), finish("Added."))
 
     model = Script(Orchestrator=orchestrator, Subagent=subagent_reports)
     await runner_for(store, model).run(state)
     first, second = (call["context"] for call in model.of("Orchestrator"))
     assert "notes" not in first and second["notes"] == [RULED_OUT]
-    assert state["status"] == "completed" and state["notes"] == [RULED_OUT, LEAD]  # one kept twice is kept once
+    assert state["status"] == "completed" and state["notes"] == [RULED_OUT, LEAD]  # kept as written, in order
     assert "camp stove" not in json.dumps(state["journal"])  # the journal says what happened, not what was thought
     follow = {**state, "id": "run2", "plan": [], "facts": {}, "journal": [], "notes": [], "status": "running"}
     store.execute("INSERT INTO runs VALUES (?,?,?,?,?)", ("run2", "chat", "running", json.dumps(follow), 0))

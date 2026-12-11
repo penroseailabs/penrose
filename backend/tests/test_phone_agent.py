@@ -61,14 +61,12 @@ def number(text, word):
 class Session:
     """One phone-agent session on a fake phone, with `decide(text)` as the model."""
 
-    def __init__(self, store, decide, phone=None, devices=None, max_turns=None, agent=SUBAGENT, handover=None,
-                 summarize=None):
+    def __init__(self, store, decide, phone=None, devices=None, max_turns=None, agent=SUBAGENT, handover=None):
         self.devices = devices or FakeDevices(phone or FakePhone(screen_of("First"), screen_of("Finished")), jpeg=JPEG)
         self.state = make_state(store, steps=[step_spec("a")], slot="device-1")
         self.step = self.state["plan"][0]
         self.agent = agent
-        self.model = Script(**{agent.name: lambda text, n: decide(text)},
-                            **({"Checkpoint": lambda text, n: summarize(text)} if summarize else {}))
+        self.model = Script(**{agent.name: lambda text, n: decide(text)})
         self.runner = Runner(store, model=self.model, devices=self.devices)
         self.max_turns = max_turns or settings.subagent_max_turns
         self.handover = handover
@@ -94,6 +92,11 @@ class Session:
         return self.step["sessions"][self.agent.prompt]
 
     @property
+    def checkpoints(self):
+        """The checkpoints the session kept, as its turns record them."""
+        return [t for t in self.step["turns"] if t.get("kind") == "checkpoint"]
+
+    @property
     def phone(self):
         return self.devices.phone
 
@@ -101,6 +104,11 @@ class Session:
 async def run(store, decide, **kw):
     s = Session(store, decide, **kw)
     return await s.run(), s
+
+
+def asked_checkpoint(text):
+    """Whether this turn's Notices ask for a checkpoint, which the agent gives beside the turn's action."""
+    return "Checkpoint due" in (section(text, "Notices") or "")
 
 
 def then_report(first, *later):
@@ -949,16 +957,18 @@ async def test_the_clock_shows_no_budget_and_leaves_out_the_wait_for_the_users_c
 async def test_two_checkpoints_that_find_the_same_things_end_the_session(store, monkeypatch):
     monkeypatch.setattr(settings, "phone_checkpoint_turns", 2)
 
+    same = checkpoint(found=("Boots Chorlton open until 22:00",), plan="[now] find a second one")
+
     def decide(text):
         if section(text, "Turn").startswith("handover"):
             return phone(handover("Boots Chorlton open until 22:00", "on_track"))
-        return phone(log("Boots Chorlton open until 22:00"), click(1))
+        return phone(log("Boots Chorlton open until 22:00"), click(1), *([same] if asked_checkpoint(text) else []))
 
-    same = lambda text: phone(checkpoint(found=("Boots Chorlton open until 22:00",), plan="[now] find a second one"))  # noqa: E731
-    s = Session(store, decide, phone=FakePhone(lambda done: screen_of(f"Screen {done}")), handover=HANDOVER,
-                summarize=same)
+    s = Session(store, decide, phone=FakePhone(lambda done: screen_of(f"Screen {done}")), handover=HANDOVER)
     end = await s.run()
-    assert len(s.model.of("Checkpoint")) == 2 and len(s.calls) == 5  # four turns, then the handover
+    # Four turns, the second and the fourth with a checkpoint beside their tap, then the handover: no call of
+    # the model was a checkpoint's alone.
+    assert len(s.checkpoints) == 2 and len(s.calls) == 5
     assert end.status == "unfinished"
     assert end.summary.startswith("The runtime ended the session: your last 2 checkpoints found the same things, so the 2 turns since turn 2 brought nothing new.")
     assert s.mem["stalls"] == 1
@@ -968,14 +978,17 @@ async def test_a_checkpoint_that_finds_something_new_resets_the_stall_count(stor
     monkeypatch.setattr(settings, "phone_checkpoint_turns", 2)
     found = []
 
-    def summarize(text):
+    def decide(text):
+        if turn_no(text) > 6:
+            return phone(report())
+        if not asked_checkpoint(text):
+            return phone(click(1))
         found.append(f"place {len(found) + 1}")
-        return phone(checkpoint(found=tuple(found)))
+        return phone(click(1), checkpoint(found=tuple(found)))
 
-    s = Session(store, then_report(*[phone(click(1))] * 6), phone=FakePhone(lambda done: screen_of(f"Screen {done}")),
-                handover=HANDOVER, summarize=summarize)
+    s = Session(store, decide, phone=FakePhone(lambda done: screen_of(f"Screen {done}")), handover=HANDOVER)
     end = await s.run()
-    assert end.status == "completed" and len(s.model.of("Checkpoint")) == 3 and s.mem["stalls"] == 0
+    assert end.status == "completed" and len(s.checkpoints) == 3 and s.mem["stalls"] == 0
 
 
 async def test_a_report_with_too_many_issues_is_cut_to_fit_instead_of_costing_a_turn(store):

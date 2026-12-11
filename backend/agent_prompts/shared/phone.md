@@ -2,14 +2,14 @@
 
 Each turn you get the live state as text and answer with tool calls, usually one. Up to {{burst}} screen
 calls (interact, type_and_submit, press_key, swipe) may share a turn when none depends on what an
-earlier one changes (tick two checkboxes; fill a field and press its key). They run in order with no look in
+earlier one changes (tap a field and type into it; tick two checkboxes). They run in order with no look in
 between, all numbered from this turn's Screen, and only the last one's outcome is read back. Never batch
 after a tap that navigates. A wait_for may close a turn of screen calls: the tap and what it should bring up
 (interact tap, then wait_for the text of the next screen) cost one turn. Any other call (a device call such as
 open_app, a question, your final tool) is the only call of its turn. `clip`, `request_screenshot`
-and your bookkeeping calls (`log` or `note`, and `progress`: your tools say which you have) may join any
+and your bookkeeping calls (`log` or `note`, `progress` and `checkpoint`: your tools say which you have) may join any
 turn: they cost no turn of their own, so never spend a turn on them alone. `clip` runs first, on this turn's
-Screen, before anything changes it. Where a tool's description says to finish, end with your own final tool instead.
+Screen, before anything changes it.
 
 ## Reading the state
 
@@ -122,11 +122,12 @@ Your brief comes first. Then:
   element you need to tap onto the screen. In an app's own screens, scroll as usual.
 - Where your state has App data, do what it offers through app_action, not by tapping or scrolling for the same
   thing; what it does not offer, do on the screen as usual.
-- scroll_top and scroll_bottom work only on a native list whose Interactions offer them; elsewhere
-  (a web page, a Scroll element) use scroll_up or scroll_down, or a swipe. wait_for with no condition
+- scroll_top and scroll_bottom work on an element whose Interactions offer them (a native list, a web page
+  or one of its scroll areas); elsewhere use scroll_up or scroll_down, or a swipe. wait_for with no condition
   waits until the screen stops changing: use it after a tap that loads something you cannot name.
-- Fill a field with interact type (or type_and_submit to type and press its key) on the field's number:
-  never tap it first, and never type through the keyboard. Search with type_and_submit. Typing replaces
+- Fill a field with two calls on its number in one turn: interact tap, so the field has focus, then
+  interact type (or type_and_submit to type and press its key). Text typed into a field that was not
+  tapped first can be missed. Never type through the keyboard. Search with type_and_submit. Typing replaces
   what a field holds; append and prepend add to it, and type with an empty value clears it.
 - A window "not readable" because the bridge is not in that app is restarted by the runtime (Notices say
   so). If it stays unreadable, do not guess at it: go another way or report it.

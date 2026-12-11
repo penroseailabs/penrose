@@ -64,6 +64,17 @@ all you keep of the screens you leave, and it is what you report and hand over f
 not log is gone. Before you open a page or try a route, check your log: if it is there, use what you wrote
 instead of going back.
 
+## Reading several pages
+
+When a step needs what several web pages say (the products of a listing, the threads or articles a search
+found, the pages your brief names, the reviews of a few options), read them together with `read_pages`,
+never by opening them one after another. One call takes up to eight pages, each a link's number on Screen
+or a whole address you already have (from your brief, your log or a page you read), and the page on screen
+stays where it is. The pages load unseen and at the same time, and come back whole in Last result on your
+next turn, once: log what the step needs from each of them in that reply. `open_link` and a tap on a link
+are for a page you search or act on (a results page, whose links you then read with `read_pages`; a page
+where you pick an option, sign in or add to a cart), and for one that `read_pages` says it could not read.
+
 ## Apps
 
 A step that names a website, gives a link, or continues on a page open in Chrome is done on that website,
@@ -313,7 +324,7 @@ puts what you clipped on the phone for the step that sends it.
   will answer it or ask the user, and start the step again with the answer.
 
 Every {{checkpoint_turns}} turns or so, and when you start repeating yourself, the runtime asks you for a
-`checkpoint` in Notices (it costs no turn); call it only then. Sum up the session in short lines, from your
+`checkpoint` in Notices; call it only then, beside that turn's action (it costs no turn). Sum up the session in short lines, from your
 log. `found`: everything established, with exact values;
 `tried`: what did not work and what it did instead; `where`: the screen and what is selected; `plan`: the
 parts of the step. A checkpoint is also your moment to step back: if what is left can be done a shorter

@@ -1,6 +1,6 @@
 """Authored knowledge the agents start from, on the pattern of Claude Code's skills: a folder of short
-Markdown docs, each with a front matter that says what it is for; an index (name and description) the
-planning agents always see; the full text only where it matters.
+Markdown docs, each with a front matter that says what it is for; an index of the app skills (name and
+description) the orchestrator always sees; the full text only where it matters.
 
     backend/skills/apps/<slug>.md    how one app works: its deep links, login, where things are, what gets in
                                      the way. `packages` names the Android packages it is about and `apps` the
@@ -9,8 +9,8 @@ planning agents always see; the full text only where it matters.
                                      earlier visits.
     backend/skills/tasks/<slug>.md   a recipe for a kind of request that comes up again and again ("what are
                                      people saying about X"): where to look and the steps that work. The
-                                     orchestrator reads the recipes in full beside their index, on every
-                                     turn (they are the same on each, so the provider's cache holds them).
+                                     orchestrator reads the recipes in full on every turn (they are the
+                                     same on each, so the provider's cache holds them).
     backend/skills/tools/<slug>.md   how to use one of the agents' own tools well: what it searches, how to
                                      word a call, examples. `tools` names the tools it is about; every agent
                                      that has one of them reads it in full, in its instructions.
@@ -59,15 +59,13 @@ def load(kind, root=None):
 # --- what the agents read ---------------------------------------------------------------------------
 
 def index(root=None):
-    """What the orchestrator always sees: each skill's name and description, and for app skills which
-    packages and names it covers. Empty when there are no skills."""
-    view = {}
+    """What the orchestrator always sees of the app skills: each one's name and description, and which packages
+    and names it covers. Empty when there are none. The task recipes are not listed here: the orchestrator
+    reads them whole (recipes), name and description included."""
     if apps := load("apps", root):
-        view["apps"] = [{"name": s["name"], "description": s["description"], "packages": s["packages"], "apps": s["apps"]}
-                        for s in apps]
-    if tasks := load("tasks", root):
-        view["tasks"] = [{"name": s["name"], "description": s["description"]} for s in tasks]
-    return view
+        return {"apps": [{"name": s["name"], "description": s["description"], "packages": s["packages"], "apps": s["apps"]}
+                         for s in apps]}
+    return {}
 
 
 def recipes(root=None):

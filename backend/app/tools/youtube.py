@@ -2,8 +2,8 @@
 
 `youtube` is the orchestrator's: it finds videos and reads them in seconds, with no phone step, so research that
 lives in videos (how-to guides, product reviews, deep dives) costs one or two decisions. `youtube_transcript` is the
-phone agent's, for a step that is already in the YouTube app and needs what a video says. How to use them well is
-backend/skills/tools/youtube.md.
+phone agent's, for a step that is already in the YouTube app and needs what a video says. How to use each well:
+backend/skills/tools/youtube.md for the orchestrator, backend/skills/apps/youtube.md for a step in the app.
 """
 
 from typing import Literal

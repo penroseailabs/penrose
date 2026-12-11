@@ -36,7 +36,7 @@ TOOLS = [
          "picture, only for what text cannot show (a map, a colour, a canvas).",
          {"screenshot": {"type": "boolean", "description": "Also return a JPEG of the screen."}}),
     tool("phone_interact", "Act on ONE numbered element of the latest screen, then get the new screen. tap: buttons, "
-         "tabs, rows, links. long_press. type: put `value` into a field (replaces its text; never tap it first). "
+         "tabs, rows, links. long_press. type: put `value` into a field (replaces its text; tap the field first). "
          "submit: press the keyboard's action key. scroll_up/down/left/right: reveal more of a list or page; "
          "scroll_top/scroll_bottom jump a native list to its ends. choose: pick the option `value` in a Select. "
          "set_value: `value` min|max|up|down for a slider, rating or picker. Only what the screen's Interactions "

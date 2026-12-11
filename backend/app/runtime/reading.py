@@ -63,10 +63,11 @@ def words(node):
     return said
 
 
-def reading(nodes):
+def reading(nodes, numbered=True):
     """The page's elements (web_page's tree) as reading text, and its images by the number the text gives them
     ({3: node}): the ones big enough to show the user something (pictures.MIN_PICTURE_SIDE), icons and spacers
-    left out."""
+    left out. Not `numbered`: a page that is not on screen (gateway/pages.py), whose images cannot be clipped: one
+    reads as its words ((image "its alt text")), and one without words is left out."""
     lines, images = [], {}
 
     def walk(node, depth):
@@ -75,7 +76,7 @@ def reading(nodes):
         if pictures.is_image(node) and b and min(b[2] - b[0], b[3] - b[1]) >= pictures.MIN_PICTURE_SIDE:
             images[len(images) + 1] = node
             hint = f' "{said}"' if said else f", {node['file']}" if node.get("file") else ""
-            said = f"(image {len(images)}{hint})"
+            said = f"(image {len(images)}{hint})" if numbered else f'(image "{said}")' if said else ""
         if said:
             lines.append("  " * min(depth, INDENT_MAX) + said)
         for child in node.get("c", []):
@@ -87,5 +88,5 @@ def reading(nodes):
     return "\n".join(kept), images
 
 
-def reading_text(nodes):
-    return reading(nodes)[0]
+def reading_text(nodes, numbered=True):
+    return reading(nodes, numbered)[0]

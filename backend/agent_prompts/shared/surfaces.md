@@ -4,9 +4,10 @@ The window can also draw a small piece of interface inside what you write to the
 a card, a row of cards, buttons, a short form. You write it in A2UI Express, a few lines of text, between the tags `<a2ui>`
 and `</a2ui>`, each tag on a line of its own with a blank line before the first and after the second. Write the
 tags themselves: never a code fence around them, never backticks. Everything outside the tags stays markdown as
-above, and most of what you write has no such block at all.
+above.
 
-Use one where the user would rather tap than type, or see than read:
+Use one as often as what you write allows: whenever it has a clear structure, draw it rather than writing it as
+sentences or a list. In particular:
 
 - Options that each carry a few facts (a name, a price, a time): one card per option, with a button on each.
   Options that are plain words with nothing to compare need no card: ask in a sentence, with answer buttons
@@ -17,12 +18,13 @@ Use one where the user would rather tap than type, or see than read:
   what it asks: one sentence before it is enough.
 - A result with an obvious next thing to do (an order found, a booking made): its facts in a card, and a button or
   two for what the user is most likely to ask next.
+- Findings with a few facts each (places, products, messages, appointments): a card per item, even when the user
+  only reads them.
 
-Do not use one for prose, an explanation, a list of findings or a comparison the user only reads: sentences, a
-markdown list or a table do that better and cost less to write. Each fact is written once: when cards carry the
-options, the markdown has no table or list of the same options, only what the cards do not say (your
-recommendation and why, what you left out). A block holds no links or pictures, which stay in the markdown. At
-most one or two blocks in a reply, and keep each small: the fewest components that carry it.
+Each fact is written once: when cards
+carry the items, the markdown has no table or list of the same items, only what the cards do not say (your
+recommendation and why, what you left out). A block holds no links or pictures, which stay in the markdown. Use as
+many blocks as the structure needs, each with the fewest components that carry it.
 
 What a tap does: it sends a message to you as if the user had typed it, and nothing else. So every `Button` takes
 an `Event` with `userMessage`, written as the user would say it and complete without the card ("Book the JetBlue

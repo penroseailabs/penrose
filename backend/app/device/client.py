@@ -12,6 +12,7 @@ from .driver import BridgeDevice
 # A look-up's search: the gateway waits up to 45 s for a phone that is starting or being restarted
 # (gateway/__init__.py READY_WAIT_SECONDS), then searches (up to 35 s for Google).
 SEARCH_TIMEOUT = 90
+PAGES_TIMEOUT = 150  # eight pages, four at a time, each given 45 s at most (gateway/pages.py)
 
 
 class Slot(str):
@@ -233,6 +234,19 @@ class Devices:
             detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else None
             raise DeviceError(detail if isinstance(detail, str) else f"Google could not be searched (HTTP {r.status_code}).")
         return r.json()["results"]
+
+    async def read_pages(self, slot, urls):
+        """Each address read as a web page in a hidden tab of the phone's own Chrome, several at once
+        ([{"url", "title", "text"} or {"url", "error"}], in the order asked; gateway/pages.py). Read-only: no
+        lease, nothing on screen. Raises DeviceError when the gateway or Chrome does not answer."""
+        try:
+            r = await self.client.post(f"/devices/{slot}/web/pages", json={"urls": urls}, timeout=PAGES_TIMEOUT)
+        except httpx.TransportError:
+            raise DeviceError("The device gateway did not answer.") from None
+        if r.is_error:
+            detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else None
+            raise DeviceError(detail if isinstance(detail, str) else f"The pages could not be read (HTTP {r.status_code}).")
+        return r.json()["pages"]
 
     async def play_search(self, slot, queries):
         """Google Play's apps for each query, read in the phone's own Chrome and marked with the ones the user has

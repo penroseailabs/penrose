@@ -516,7 +516,7 @@ class Orchestrator:
         does the task that follows it in the chat (Runner.previous_task). Not in the journal, which says what
         happened and is cut from the front as it grows."""
         kept = self.state.setdefault("notes", [])
-        kept += [n for n in notes if n and n not in kept]
+        kept += notes
         del kept[:-NOTES_KEPT]
 
     async def remember(self, findings):

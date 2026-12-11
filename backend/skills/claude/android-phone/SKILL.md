@@ -41,7 +41,7 @@ numbered element accepts). Read all of it before the next command.
 | --- | --- |
 | `relay phone screen [--shot FILE]` | the screen; `--shot` also saves a JPEG, for the rare case the text cannot tell you (a map, a colour, a canvas) |
 | `relay phone tap N`, `long-press N` | a button, tab, row or link |
-| `relay phone type N TEXT` | put TEXT into field N (replaces what it holds); never tap the field first |
+| `relay phone type N TEXT` | put TEXT into field N (replaces what it holds); tap the field first |
 | `relay phone submit N TEXT` | type and press the keyboard's search/go key in one step: the way to search |
 | `relay phone scroll N up\|down\|left\|right\|top\|bottom` | scroll a List or Scroll element (top/bottom only where Interactions offer them) |
 | `relay phone choose N TEXT` | pick an option of a Select; `set N min\|max\|up\|down` for sliders, ratings and pickers |

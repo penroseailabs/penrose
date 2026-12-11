@@ -9,7 +9,7 @@ from app.plan import unreported
 from app.runtime.orchestrator import previous_attempt
 from fakes import checkpoint, click, log, phone, report
 from phone import FakePhone, element, field, label, screen_of, snapshot
-from test_phone_agent import BACK_TO, LOG, Session, section, titled
+from test_phone_agent import BACK_TO, LOG, Session, asked_checkpoint, section, titled
 
 
 def text_node(h, text, b):
@@ -118,76 +118,77 @@ async def test_a_report_off_the_first_rows_of_a_long_list_waits_once(store):
 
 async def test_a_checkpoint_replaces_notes_progress_and_older_actions(store, monkeypatch):
     monkeypatch.setattr(settings, "phone_checkpoint_turns", 3)
-    seen, summaries = [], []
+    seen = []
 
     def decide(text):
         seen.append(text)
-        if len(seen) <= 3:
-            return phone(click(1), log(f"Price {len(seen)} is $6{len(seen)}"))
-        return phone(report())
+        if len(seen) > 3:
+            return phone(report())
+        calls = [click(1), log(f"Price {len(seen)} is $6{len(seen)}")]
+        if asked_checkpoint(text):  # beside the turn's tap and log line, after them in the reply
+            calls.append(checkpoint(found=["Price 1 is $61", "Price 2 is $62"],
+                                    tried=["[4] opens an unrelated item"], plan="[done] Read two prices\n[now] The third"))
+        return phone(*calls)
 
-    def summarize(text):
-        summaries.append(text)
-        return phone(checkpoint(found=["Price 1 is $61", "Price 2 is $62", "Price 3 is $63"],
-                                tried=["[4] opens an unrelated item"], plan="[done] Read prices\n[now] Report"))
-
-    s = Session(store, decide, phone=FakePhone(moving),
-                summarize=summarize)
+    s = Session(store, decide, phone=FakePhone(moving))
     await s.run()
-    assert len(summaries) == 1
-    asked = summaries[0]
-    assert section(asked, "Turn").startswith("checkpoint") and section(asked, "Interactions") is None
-    assert "Price 3 is $63" in section(asked, LOG)
+    # Asked on the third turn, a turn like any other: no call of the model is the checkpoint's alone.
+    assert [asked_checkpoint(text) for text in seen] == [False, False, True, False] and len(s.checkpoints) == 1
+    assert section(seen[2], "Interactions") and "Price 2 is $62" in section(seen[2], LOG)
     after = seen[3]
     assert "Price 2 is $62" in after and "Tried, did not work:\n- [4] opens an unrelated item" in after
-    # The log starts again at the checkpoint, with where the agent is.
-    assert section(after, SINCE) == "@ com.example MainActivity" and section(after, "Your progress") == "[done] Read prices\n[now] Report"
-    assert "3 earlier, summed up in your checkpoint and your log" in after and "(none)" in after
-    assert s.mem["checkpoint"]["found"][0] == "Price 1 is $61" and s.mem["log"] == ["@ com.example MainActivity"]
+    # The checkpoint sums up the turns before its own: the log starts again there, with what that turn wrote
+    # and did, wherever the checkpoint stood in the reply.
+    since = section(after, SINCE)
+    assert since.startswith("@ com.example MainActivity") and "Price 3 is $63" in since and "Price 2" not in since
+    assert section(after, "Your progress") == "[done] Read two prices\n[now] The third"
+    assert "2 earlier, summed up in your checkpoint and your log" in after
+    assert s.mem["checkpoint"]["found"][0] == "Price 1 is $61"
 
 
-async def test_repeating_itself_brings_a_checkpoint_that_keeps_the_warning(store, monkeypatch):
+async def test_repeating_itself_brings_a_checkpoint_with_the_warning(store, monkeypatch):
     monkeypatch.setattr(settings, "phone_checkpoint_turns", 0)
-    seen, summaries = [], []
+    seen = []
 
     def decide(text):
         seen.append(text)
-        return phone(report()) if len(seen) == 7 else phone(click(1))
-
-    def summarize(text):
-        summaries.append(text)
-        return phone(checkpoint(found=["The list shows two items"], tried=["Continue does nothing here"]))
+        if s.checkpoints:
+            return phone(report())
+        if asked_checkpoint(text):
+            return phone(checkpoint(found=["The list shows two items"], tried=["Continue does nothing here"]), click(1))
+        return phone(click(1))
 
     # Four turns of progress, then the same tap on the same screen: the second time brings the warning, and
-    # with it a checkpoint, before the next turn.
-    s = Session(store, decide, phone=FakePhone(lambda done: moving(done) if done < 4 else screen_of("Same")),
-                summarize=summarize)
+    # with it the ask for a checkpoint, in the next turn's Notices.
+    s = Session(store, decide, phone=FakePhone(lambda done: moving(done) if done < 4 else screen_of("Same")))
     await s.run()
-    assert len(summaries) == 1 and "2 times" in section(summaries[0], "Notices")
-    assert "2 times" in section(seen[6], "Notices") and "Continue does nothing here" in seen[6]
+    asked = [text for text in seen if asked_checkpoint(text)]
+    assert len(asked) == 1 and "2 times" in section(asked[0], "Notices")
+    assert "Continue does nothing here" in seen[-1]
 
 
 async def test_a_repeat_soon_after_the_start_or_a_checkpoint_brings_none(store, monkeypatch):
     monkeypatch.setattr(settings, "phone_checkpoint_turns", 0)
-    summaries = []
-    s = Session(store, lambda text: phone(click(1)), phone=FakePhone(lambda done: screen_of("Same")),
-                summarize=lambda text: summaries.append(text) or phone(checkpoint()))
-    await s.run()  # repeats from the first turn: the runtime ends it, with no checkpoint in between
-    assert summaries == []
+    seen = []
+    s = Session(store, lambda text: seen.append(text) or phone(click(1)), phone=FakePhone(lambda done: screen_of("Same")))
+    await s.run()  # repeats from the first turn: the runtime ends it, with no checkpoint asked for in between
+    assert seen and not any(asked_checkpoint(text) for text in seen)
 
 
-async def test_a_checkpoint_that_drops_what_was_found_is_not_taken(store, monkeypatch):
+async def test_a_checkpoint_that_drops_what_was_found_is_not_taken_and_is_asked_for_again(store, monkeypatch):
     monkeypatch.setattr(settings, "phone_checkpoint_turns", 2)
     seen = []
 
     def decide(text):
         seen.append(text)
-        return phone(click(1), log("Cart total $62")) if len(seen) <= 2 else phone(report())
+        if len(seen) > 3:
+            return phone(report())
+        return phone(click(1), log("Cart total $62"), *([checkpoint(found=[])] if asked_checkpoint(text) else []))
 
-    s = Session(store, decide, phone=FakePhone(moving),
-                summarize=lambda text: phone(checkpoint(found=[])))
+    s = Session(store, decide, phone=FakePhone(moving))
     await s.run()
     assert s.mem["checkpoint"] is None and "Cart total $62" in section(seen[2], LOG)
+    assert [asked_checkpoint(text) for text in seen] == [False, True, True, True]
 
 
 async def test_a_checkpoint_takes_the_log_and_keeps_the_count_of_the_screens_come_back_to(store, monkeypatch):
@@ -201,13 +202,14 @@ async def test_a_checkpoint_takes_the_log_and_keeps_the_count_of_the_screens_com
         seen.append(text)
         if len(seen) == 1:
             return phone(click(1))
-        return phone({"tool": "press_key", "key": "back"}) if len(seen) == 2 else phone(report())
+        if len(seen) == 2:  # the checkpoint is asked for here, and given beside the key that goes back
+            return phone({"tool": "press_key", "key": "back"}, checkpoint(found=["Order 1041 is the latest order"]))
+        return phone(report())
 
-    s = Session(store, decide, phone=FakePhone(orders, order, orders),
-                summarize=lambda text: phone(checkpoint(found=["Order 1041 is the latest order"])))
+    s = Session(store, decide, phone=FakePhone(orders, order, orders))
     await s.run()
-    assert s.mem["checkpoint"]["found"] == ["Order 1041 is the latest order"]
-    assert section(seen[2], SINCE) == '@ com.example "Your orders" ×2'
+    assert asked_checkpoint(seen[1]) and s.mem["checkpoint"]["found"] == ["Order 1041 is the latest order"]
+    assert section(seen[2], SINCE).endswith('@ com.example "Your orders" ×2')
     assert section(seen[2], BACK_TO) == '- com.example "Your orders": 2 | (nothing written)'
 
 

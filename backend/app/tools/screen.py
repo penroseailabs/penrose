@@ -6,8 +6,9 @@ Interactions the screen offers). Phone agents act only on numbered elements, nev
 action did and what it learned, so a long session reads as a short story instead of a list of raw actions.
 `note` is the verifier's: what it will need later, since old screens are not kept. `progress` is the agent's
 own plan for its step, the one thing besides the brief that stays in front of it every turn: the
-orchestrator's task list, one level down. There is no tool to read a web page: the runtime reads the whole
-page each time it reads the screen (runtime.phone.read_page). `clip` keeps a picture from the screen for the user's answer
+orchestrator's task list, one level down. There is no tool to read the web page on screen: the runtime reads the
+whole page each time it reads the screen (runtime.phone.read_page). `read_pages` reads other pages, several at
+once and without opening them (gateway/pages.py). `clip` keeps a picture from the screen for the user's answer
 (runtime/pictures.py): the agent names the element, the runtime cuts it out of one screenshot.
 """
 
@@ -105,3 +106,26 @@ class Clip(Tool):
         "false: a clip of the element as it shows on screen, words and all (a result card, a confirmation, a chart).",
     )
     caption: str = Field(description="A few words for the user, e.g. 'Brightline LED lamp, $34' or 'Your Instacart order IC-1234'.")
+
+
+MAX_PAGES = 8  # pages one turn reads (the gateway's limit for one request: gateway/pages.py)
+
+
+class ReadPages(Tool):
+    """Read other web pages without opening them: up to eight at once, each loaded out of sight in the phone's
+    Chrome (signed in as the user is there) and given to you whole, as text, in about the time one page takes to
+    open. The screen stays where it is. Use it whenever the step needs what several pages say: the products
+    of a listing, the results of a search, the threads, articles or reviews you were given or found. Stay on
+    the list, name its links and read them together; never open them one after another to read them. Name a
+    link by its number on Screen, or give a whole address you have (from your task, Page text or a result). It
+    may join any turn and runs before the turn's actions, on this Screen: read these links and scroll on to the
+    next ones in the same reply. The pages arrive once, in Last result: in your next reply, log what the step
+    needs from each of them. A page is only read: to tap, type or choose on one (pick a size, open every
+    review, add to a cart), open it. One that cannot be read says why; open that one if you still need it."""
+
+    tool: Literal["read_pages"] = "read_pages"
+    links: list[str] = Field(
+        min_length=1, max_length=MAX_PAGES,
+        description='One to eight links, each a link\'s number on this Screen ("21") or a whole web address '
+        '("https://www.example.com/item/123"). Pages only: not a deep link, a file or an app.',
+    )

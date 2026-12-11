@@ -70,7 +70,7 @@ class StepSpec(BaseModel):
     app: AppTarget | None = Field(default=None, description="The app this step works in.")
     kind: Literal["question", "action", "call"] = Field(
         default="action",
-        description="question: reads and reports, on a short budget. action: changes something, on the long budget. "
+        description="question: reads and reports. action: changes something. "
         "call: a voice call to a person; needs `call`. See Planning.",
     )
     call: CallBrief | None = Field(default=None, description="For a call step only: what the voice may say and ask.")

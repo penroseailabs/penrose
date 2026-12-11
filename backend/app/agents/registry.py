@@ -38,7 +38,7 @@ from ..tools.orchestrator import (
     note_lines,
 )
 from ..tools.recall import Recall
-from ..tools.screen import AppAction, Clip, Log, Note, Progress
+from ..tools.screen import AppAction, Clip, Log, Note, Progress, ReadPages
 from ..tools.subagent import (
     AskForPasswordOrCode,
     AskLogin,
@@ -268,12 +268,12 @@ ORCHESTRATOR = Agent(
 
 # Every few turns, and when it starts repeating itself, the runtime asks the subagent for a checkpoint (its own
 # compaction): what it found, what did not work, where it is, its plan. That replaces its log, progress and older
-# actions, so a long session stays as short to read as a new one. Checkpoint is one of its own tools, so the
-# request that asks for it is the same as any other turn's up to the state, and the prompt cache covers it.
+# actions, so a long session stays as short to read as a new one. Checkpoint is one of its own tools and joins
+# the turn it is asked in, beside that turn's action: it costs no model call of its own.
 SUBAGENT = Agent(
     "Subagent", "subagent", "phone", vision=True,
     operator=(*SCREEN, *DEVICE, *LOOK, *READ),
-    tools=(Log, Progress, Clip, AppAction, *DEVICE_TOOLS, YoutubeTranscript, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
+    tools=(Log, Progress, Clip, ReadPages, AppAction, *DEVICE_TOOLS, YoutubeTranscript, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
            Checkpoint),
 )
 

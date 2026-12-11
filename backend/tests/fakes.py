@@ -148,18 +148,14 @@ class Script:
 
     async def act(self, agent, text, images=None, provider="deepseek", on_usage=None, model=None, effort=None):
         """A phone agent's turn. Its handler returns phone(...) (or a list of them, answered in order); the
-        context it gets is the turn's state text. The runtime's checkpoint turn (its state says "Turn:
-        checkpoint.") is scripted as "Checkpoint"; unscripted, it answers with no call, which leaves the session as
-        it was."""
-        name = "Checkpoint" if "\nTurn: checkpoint." in text else agent.name
+        context it gets is the turn's state text."""
+        name = agent.name
         n = sum(1 for c in self.calls if c["agent"] == name)
         if on_usage and self.usage:
             on_usage(*self.usage)
         self.calls.append({"agent": name, "context": text, "images": images or [],
                            "provider": provider, "model": model, "effort": effort})
         handler = self.handlers.get(name)
-        if handler is None and name == "Checkpoint":
-            return "", [], ""
         if handler is None:
             raise AssertionError(f"unscripted {name}")
         turn = handler[n] if isinstance(handler, list) else handler(text, n)
@@ -202,6 +198,9 @@ class FakeDevices:
         self.play_found = {}  # Google Play in the phone's Chrome: query -> its app lines
         self.play_error = None  # a DeviceError the Play search raises instead
         self.play_searches = []
+        self.web_pages = {}  # pages read in hidden tabs: address -> {"title", "text"} or {"error"}
+        self.pages_error = None  # a DeviceError reading them raises instead
+        self.pages_read = []  # the addresses of each read_pages
         self.history_found = {}  # the user's browsing on their other devices: query -> its lines
         self.history_error = None  # a DeviceError reading Chrome's history raises instead
         self.history_searches = []
@@ -274,6 +273,12 @@ class FakeDevices:
         if self.web_error:
             raise self.web_error
         return [{"query": q, "found": self.web_found.get(q, "")} for q in queries]
+
+    async def read_pages(self, slot, urls):
+        self.pages_read.append(list(urls))
+        if self.pages_error:
+            raise self.pages_error
+        return [{"url": u, **self.web_pages.get(u, {"error": "it did not load (ERR_NAME_NOT_RESOLVED)"})} for u in urls]
 
     async def play_search(self, slot, queries):
         self.play_searches.append((slot, list(queries)))

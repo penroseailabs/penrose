@@ -36,8 +36,8 @@ TOOLS = [
          "Act on ONE numbered element of Screen: tap, long-press, type into, scroll or set it. 'Interactions' lists exactly what "
          "each [n] accepts; anything else is rejected with the reason. This is the only way to touch the app itself, and "
          "numbers come from the live view, so you never need coordinates. "
-         "tap: buttons, tabs, list rows, links. type: put `value` into a field (replaces its text; an empty value=\"\" clears "
-         "the field). prepend / append: add `value` "
+         "tap: buttons, tabs, list rows, links. type: put `value` into a field you tapped first, in the same turn "
+         "(replaces its text; an empty value=\"\" clears the field). prepend / append: add `value` "
          "at the start / end of what a field holds, which stays exactly as it is (a line at the top of a note: value=\"Title\\n\"). "
          "scroll_up/down/left/right: reveal more of a List or Scroll element; scroll_top/scroll_bottom jump a native list or a web page or area to its ends. "
          "choose: pick the option whose text is `value` in a Select (a long one takes any of its options by name, also those not shown). set_value: `value` is min|max|up|down for a slider, rating bar or picker, "
@@ -47,13 +47,14 @@ TOOLS = [
          "interact(element=5, interaction=\"set_value\", value=\"max\"). "
          "BATCHING: one turn may hold up to 4 screen calls (interact, type_and_submit, press_key, swipe). They run in order with no "
          "look in between, all numbered from THIS turn's Screen, and only the last one's outcome is reported. Batch only calls that do "
-         "not depend on what an earlier one changes (tick two checkboxes; clear a field and type); never after a tap that navigates.",
+         "not depend on what an earlier one changes (tap a field and type into it; tick two checkboxes); never after a tap that navigates.",
          {"element": {"type": "integer", "description": "The [n] number of the element on Screen."},
           "interaction": {"type": "string", "enum": INTERACTIONS},
           "value": {"type": "string", "description": "Only for type, prepend, append, choose and set_value."}},
          ["element", "interaction"]),
     tool("type_and_submit",
-         "Type `text` into a field and press its keyboard action key (search/go/done) in ONE step. Search is the most common "
+         "Type `text` into a field you tapped first, in the same turn, and press its keyboard action key (search/go/done) "
+         "in ONE step. Search is the most common "
          "two-step sequence; this saves a whole model turn. Use for search bars and for address, ZIP code and coupon fields "
          "you submit right away. Do not use when you want to read autocomplete suggestions first: use interact type, then read the screen. "
          "Example: type_and_submit(element=6, text=\"oat milk\").",
@@ -70,7 +71,7 @@ TOOLS = [
          "pull-to-refresh, flipping an unlisted pager or carousel, dragging a sheet. Prefer interact scroll on a listed List; use swipe "
          "only when nothing suitable is listed or scrolling the listed element changed nothing. "
          "Examples: swipe(direction=\"up\") scrolls most pages down; swipe(direction=\"left\") flips a pager; swipe(direction=\"down\") "
-         "from the top pulls the notification shade. On the launcher, swipe up opens the app "
+         "pulls a list to refresh it. On the launcher, swipe up opens the app "
          "drawer, but open_app is faster.",
          {"direction": {"type": "string", "enum": ["up", "down", "left", "right"]}}, ["direction"]),
     tool("drag",
@@ -90,7 +91,7 @@ TOOLS = [
          "screen, in the same call: one of `app_entry_points` in your brief (Orders, Cart, Search, New timer), by its label; use it when "
          "one is where the step starts, and check Screen after, since an app may ask for a sign-in first. A name several apps share comes "
          "back with the candidates: call again with the package ID. An app that is not in `installed_apps` is not installed: do not hunt "
-         "for it, open_link a market:// URL to its Play Store page. Only call of its turn. "
+         "for its icon. Only call of its turn. "
          "Examples: open_app(app=\"Instacart\"); open_app(app=\"com.android.chrome\"); open_app(app=\"Amazon\", shortcut=\"Orders\").",
          {"app": {"type": "string", "description": "An installed app's name or package ID."},
           "shortcut": {"type": "string", "description": "Optional: the label of one of the app's shortcuts (`app_entry_points`)."}},
@@ -121,8 +122,9 @@ TOOLS = [
          "Wait until the screen meets EVERY condition given, up to `timeout` seconds (default and max 5). It returns the moment the "
          "condition holds, and gives up early once the screen has stopped changing without it (nothing loading): then it is not coming. "
          "With no condition, it waits for the screen to stop changing (on a web page: loaded, and still but for parts that keep "
-         "moving by themselves, such as a carousel or a clock). Put it LAST in the turn of the tap, search or open_app that starts "
-         "the loading: the action and its wait cost one turn, and the screen you read next is the loaded one. Conditions: text (visible on "
+         "moving by themselves, such as a carousel or a clock). Put it LAST in the turn of the tap or search that starts "
+         "the loading (never after open_app or open_link, which are alone in their turn): the action and its wait cost one turn, and the "
+         "screen you read next is the loaded one. Conditions: text (visible on "
          "screen), gone (no longer visible), activity (part of the screen's name). Name what you expect to see; a guess that never appears "
          "costs the time the screen takes to settle. Do not wait for what is already on screen, or for text inside a frame marked unreadable. "
          "A timeout or a settled screen is information (it did not appear), not an error: act on what is visible. "
@@ -154,7 +156,7 @@ TOOLS = [
          "map or game content, unlabeled images, colors or layout, and it can miss what is really visible. Use ONLY when stuck: Screen looks "
          "empty or does not match the goal, an element you need is not listed, repeated actions changed nothing and you do not know why, or "
          "you must judge something visual (a banner, a highlighted item, a color). Not for routine checks: it is slow and costs tokens. "
-         "After it arrives, act on what you see. Only call of its turn. "
+         "After it arrives, act on what you see. It may join any turn: the picture is taken after that turn's actions. "
          "Example: request_screenshot() after tapping a checkbox or filter whose state the screen text does not show.", {}),
     # list_data: commented out 2026-11-22 (tool audit). All 27 calls in the recorded runs failed: it prints each
     # adapter item's toString(), and real apps' lists are Compose, Flutter, React Native or web (no adapter), minified

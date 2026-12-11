@@ -54,6 +54,7 @@ class FakePhone:
         self.reads = 0  # snapshots taken
         self.error = None  # raised by every call when set
         self.pages = {}  # web page handle -> what web_page returns for it (read_page)
+        self.links = {}  # a link's handle -> what the page says its whole address is (read_pages)
 
     def current(self):
         if callable(self.screens):
@@ -92,6 +93,9 @@ class FakePhone:
         if cmd == "web_page":  # reading a whole page changes nothing on screen
             self.calls.append({"cmd": cmd, **args})
             return self.pages.get(args.get("h"), {"ok": False, "error": "no such page"})
+        if cmd == "link":  # a link's whole address: nothing changes on screen
+            self.calls.append({"cmd": cmd, **args})
+            return self.links.get(args.get("h"), {"ok": False, "error": "the link is no longer on the page"})
         if cmd == "capture":  # a picture of an element, drawn by the app: nothing changes on screen
             self.calls.append({"cmd": cmd, **args})
             return getattr(self, "captures", {}).get(args.get("h"), {"ok": False, "error": "cannot draw it"})

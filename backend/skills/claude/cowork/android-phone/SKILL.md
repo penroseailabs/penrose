@@ -25,7 +25,7 @@ and where things are. One deep link often replaces five taps.
 (toasts, dialogs, notifications that arrived), the Screen, and Interactions (what each numbered element
 accepts). Read all of it before the next call.
 
-- `phone_interact`: tap, long_press, type (replaces a field's text; never tap a field first), submit,
+- `phone_interact`: tap, long_press, type (replaces a field's text; tap the field first), submit,
   scroll_up/down/left/right/top/bottom, choose (a Select's option), set_value (min|max|up|down for sliders).
 - `phone_type_and_submit`: type and press the keyboard's search key in one step: the way to search.
 - `phone_press_key` (back, home, recents, enter, hide_keyboard) and `phone_swipe` (where the finger moves).

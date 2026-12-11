@@ -331,10 +331,11 @@ class RememberFindings(Tool):
 
 
 class NoteToSelf(Tool):
-    """Distil this turn's thinking for your own later turns and for the task that follows: call it on every
-    turn, beside the turn's other calls (see `note` under Running). You are called afresh every turn and read
-    only what your instructions list: none of this turn's thinking reaches the next one, which starts from these
-    lines or works it all out again. It does nothing on the phone and the user does not read it."""
+    """Add to your notes what this turn settled, for your own later turns and for the task that follows: call
+    it on every turn, beside the turn's other calls (see `note` under Running). You are called afresh every
+    turn: none of this turn's thinking reaches the next one, only your notes do. They are kept and read back
+    whole (`notes`), so write only what this turn added or changed, never a line they already have, in the
+    same words or in new ones. It does nothing on the phone and the user does not read it."""
 
     tool: Literal["note"] = "note"
     # Plain text, not a list: a model writes one note as a sentence, and a sentence where a list belongs reaches
@@ -342,8 +343,8 @@ class NoteToSelf(Tool):
     # the wrong type (DeepSeek). Text is quoted by every provider, so this cannot arrive broken. note_lines
     # makes the lines of it.
     notes: str = Field(
-        description="Plain text, one to four lines, a new line for each (bullets if you like). Each stands on its "
-        "own with its reason or source: what you concluded "
+        description="Plain text, one to four lines, a new line for each (bullets if you like): only what `notes` "
+        "does not already say. Each with its reason or source: what you concluded "
         "or chose ('Pick: the hiking daypack, Sam camps most weekends; the headlamp and the "
         "stove are the alternatives'), what you found yourself ('His birthday is June 14 (Gmail: a calendar "
         "reminder)'), what you ruled out ('Ruled out the camp stove: Sam already has one (Amazon order email)'), what comes next and "

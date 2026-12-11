@@ -191,7 +191,8 @@ class Handover(FinalTool):
 class Checkpoint(Tool):
     """Your checkpoint: what this session has established so far, in a few lines, so you can go on without the
     actions behind it. It replaces your log, your progress and the actions so far; only what you write here
-    is kept of them. Call it when Notices ask for it, alone in that turn; nothing runs on the phone."""
+    is kept of them. Call it when Notices ask for it, beside that turn's action: it costs no turn, and what the
+    turn does is recorded after it."""
 
     tool: Literal["checkpoint"] = "checkpoint"
     found: list[str] = Field(

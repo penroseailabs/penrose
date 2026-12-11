@@ -11,6 +11,7 @@ import pytest
 from app import youtube as yt
 from app.agents.registry import ORCHESTRATOR, SUBAGENT
 from app.errors import Rejected
+from app.skills import for_app
 from app.tools.youtube import Youtube, YoutubeTranscript
 
 
@@ -207,9 +208,11 @@ def test_youtube_tool_checks():
 def test_the_agents_have_the_tools_and_their_skills():
     assert "youtube" in ORCHESTRATOR.classes and "youtube_transcript" in SUBAGENT.classes
     assert "youtube" not in SUBAGENT.classes and "youtube_transcript" not in ORCHESTRATOR.classes
-    for agent in (ORCHESTRATOR, SUBAGENT):
-        assert "## How to use youtube" in agent.instructions
-        assert "captions" in agent.instructions
+    # The tool skill is about finding and choosing videos: the orchestrator's. A step in the YouTube app
+    # reads the app's skill, which says how to read a transcript.
+    assert "## How to use youtube (youtube skill)" in ORCHESTRATOR.instructions
+    assert "How to use youtube" not in SUBAGENT.instructions
+    assert "youtube_transcript" in for_app({"name": "YouTube"})
     Youtube.model_json_schema()
     assert any(f["function"]["name"] == "youtube_transcript" for f in SUBAGENT.functions)
 

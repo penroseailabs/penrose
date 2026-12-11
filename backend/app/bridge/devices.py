@@ -107,7 +107,7 @@ MAX_REPLY_BYTES = 32 * 1024 * 1024
 # a scroll) may already have happened in the app, and is resent only when the bridge was gone before it read
 # the request (the connection closed or broke), never after a timeout.
 READ_ONLY = {"hello", "diag", "snapshot", "settle", "changed", "events", "network", "web_page", "inspect", "prefs_list",
-             "prefs_get", "list_data", "text", "where"}
+             "prefs_get", "list_data", "text", "where", "link"}
 # Window types that are device chrome rather than content.
 SYSTEM_CHROME = {"STATUS_BAR", "STATUS_BAR_ADDITIONAL", "NAVIGATION_BAR", "NAVIGATION_BAR_PANEL", "WALLPAPER",
                  "SCREENSHOT", "SECURE_SYSTEM_OVERLAY", "ACCESSIBILITY_OVERLAY", "DOCK_DIVIDER", "POINTER"}
