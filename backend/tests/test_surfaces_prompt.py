@@ -1,4 +1,4 @@
-"""The A2UI trial's prompt text (agent_prompts/shared/surfaces.md) is part of the prompts of the two agents that
+"""The A2UI surfaces' prompt text (agent_prompts/shared/surfaces.md) is part of the prompts of the two agents that
 write to the user, the gate and the orchestrator, only while `reply_surfaces` is on."""
 
 import pytest

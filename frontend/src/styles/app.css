@@ -260,7 +260,7 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 /* A sankey's flows are multiplied over the page by Mermaid, which turns them black on the dark theme. */
 .relay .diagram .links > .link { mix-blend-mode: normal !important; }
 
-/* An A2UI surface in a reply (components/Surface.tsx, a trial on branch a2ui): a card, buttons or a small form penrose
+/* An A2UI surface in a reply (components/Surface.tsx): a card, buttons or a small form penrose
    wrote. A2UI's basic components are web components that take their look from --a2ui-* variables, set here from this
    app's own tokens: raised clay for cards and buttons, pressed wells for fields, the accent only on the main button. */
 .relay .surface-card {

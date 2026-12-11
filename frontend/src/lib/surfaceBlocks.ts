@@ -1,5 +1,5 @@
 /**
- * A2UI surfaces in a reply (a trial, branch a2ui; backend setting `reply_surfaces`). The orchestrator writes a
+ * A2UI surfaces in a reply (backend setting `reply_surfaces`). The orchestrator writes a
  * surface in A2UI Express between `<a2ui>` and `</a2ui>`, in the middle of its markdown
  * (backend/agent_prompts/shared/surfaces.md). To the markdown parser those tags are raw HTML, which a reply never
  * renders, so before the text is parsed each block becomes a code fence tagged `a2ui`: rich text then hands its
