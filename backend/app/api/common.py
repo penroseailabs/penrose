@@ -2,6 +2,7 @@
 
 Routers reach these as `common.store` and `common.gateway`, so tests can swap them in one place."""
 
+import asyncio
 import contextlib
 
 import httpx
@@ -32,6 +33,12 @@ def require_run(run_id):
     return state
 
 
+def require_run_id(run_id):
+    """404 unless the run exists, without reading its state (for routes that only need to know it is there)."""
+    if not store.rows("SELECT 1 FROM runs WHERE id=?", (run_id,)):
+        raise HTTPException(404, "Run not found")
+
+
 def require_chat(chat_id):
     if not store.rows("SELECT id FROM chats WHERE id=?", (chat_id,)):
         raise HTTPException(404, "Conversation not found")
@@ -43,10 +50,13 @@ def lease_owners(run_id, state):
 
 
 async def release(owners):
-    """Free the phone from these lease owners; a gateway that is down holds nothing to free."""
-    for owner in owners:
+    """Free the phone from these lease owners, all at once; a gateway that is down holds nothing to free."""
+
+    async def free(owner):
         with contextlib.suppress(httpx.HTTPError):
             await gateway.delete(f"/leases/{owner}")
+
+    await asyncio.gather(*(free(owner) for owner in owners))
 
 
 def requeue(db, state):

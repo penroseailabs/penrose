@@ -11,11 +11,12 @@ own phone two minutes before asking about it was not there; Chrome had been froz
 chrome://sync-internals (web.py's kind: never on screen) presses its "Trigger GetUpdates", which is what Chrome
 does itself when it comes to the front. Measured on the user's phone: Google answers in about 1.5 s with how many
 updates it sent; Chrome keeps what it received in an open transaction and writes it to the database 10 s after
-(its own commit timer), which shows as the database's journal file emptying. So a sync starts whenever the phone
-wakes and whenever the user shows up (typing, the window or phone app coming up), seconds before any look-up; a
-look-up waits for the one under way, or starts one when the last began more than RECENT_SECONDS ago: about two
-seconds when nothing is new, up to twelve when something is. A sync that cannot be made (Chrome's sync is off,
-Chrome does not answer) is never a reason to fail: what is there is read.
+(its own commit timer), which shows as the database's journal file emptying. Only visits are worth that wait
+(`unwritten`): every sync also has Chrome note how far it has synced, and waiting for that note made each look-up
+take 15 s for a read that takes 0.3 s (2026-12-16). So a sync starts whenever the phone wakes and whenever the user
+shows up (typing, the window or phone app coming up), seconds before any look-up. The first look-up after that gives
+it FRESH_WAIT more, then reads what is there while the sync goes on; the ones that follow read what it brought, for
+KEPT_SECONDS. A sync that cannot be made (Chrome's sync is off, Chrome does not answer) is never a reason to fail.
 
 What a look-up gets, for each query, is only what has every word of it: never the history itself.
 - the searches the user typed (Chrome's keyword_search_terms), one line per search with when and how often;
@@ -254,7 +255,7 @@ def found_lines(found, pages, searches, own, zone, share, seen):
 
 async def history(slot, queries):
     """[{"query", "found"} or {"query", "error"}] for each query: the lines of the user's own browsing that have
-    its words ("" when none). One read of Chrome's database for all of them, after Chrome has synced."""
+    its words ("" when none). One read of Chrome's database for all of them."""
     await fresh(slot)
     own = await own_devices(slot)
     specs, asked = {}, {}
@@ -311,12 +312,21 @@ PAGE_SECONDS = 3  # for the page to show Chrome's sync state
 SYNC_SECONDS = 6  # for Google to answer the sync
 APPLY_SECONDS = 1.5  # for Chrome to start writing what it received
 COMMIT_SECONDS = 12  # for Chrome to finish writing it (its own timer: 10 s after the first change)
-RECENT_SECONDS = 15  # a look-up takes a sync that began this recently, and waits for it
+RECENT_SECONDS = 15  # a look-up takes a sync that began this recently
+# The least Chrome's journal holds once a visit waits to be written. It keeps each database page as it was before the
+# write, and a visit changes six at least (its table, that table's four indexes, sqlite_sequence): 25,136 bytes on a
+# copy of the phone's database. The note of how far Chrome has synced changes two (8,720).
+VISIT_JOURNAL = 5 * (4096 + 8)
+KEPT_SECONDS = 120  # a look-up reads what a sync brought this long without another, unless the user showed up since
 PRESENCE_SECONDS = 60  # the user showing up starts one only when none began in this time
-FRESH_WAIT = 22  # the longest a look-up waits for one
+# The longest a look-up waits for one: no longer than its Google search takes anyway. A visit that came is written ten
+# seconds later or, in the background, not for minutes (2026-12-16: one stayed pending ten minutes, until Chrome had
+# been on screen), so waiting for that held every look-up 15 to 20 s and mostly ended without it.
+FRESH_WAIT = 3
 NO_SYNC_SECONDS = 600  # a Chrome whose sync is off is not asked again for this long
 
-syncing = {}  # slot -> (when it began, its task)
+syncing = {}  # slot -> (when it began, its task, whose result says whether Chrome synced)
+showed = {}  # slot -> when the user last showed up
 unsynced = {}  # slot -> until when not to ask: Chrome's sync is off there
 
 # "Active" once the page shows that Chrome's sync runs; another state ("Disabled", "Paused"...) when it shows that
@@ -354,10 +364,10 @@ SYNC_DONE = """(() => {
 
 
 async def unwritten(slot):
-    """Whether Chrome holds history it has not written to its database yet: its journal file is not empty (it is
-    emptied at each commit; a Chrome that Android froze in between keeps it until it runs again)."""
+    """Whether Chrome holds visits it has not written to its database yet: its journal file is as large as one makes
+    it (it is emptied at each commit; a Chrome that Android froze in between keeps it until it runs again)."""
     size = (await app_data.sh(slot, f"stat -c %s /data/data/{CHROME}/{FOLDER}/History-journal 2>/dev/null")).strip()
-    return size.isdigit() and int(size) > 0
+    return size.isdigit() and int(size) >= VISIT_JOURNAL
 
 
 async def until(chrome, session, expression, seconds, pending):
@@ -416,17 +426,29 @@ def freshen(slot, recent=RECENT_SECONDS):
         try:
             if await sync(slot) == "synced":
                 read_behind(slot)  # what a new request brings to mind is made from the same history
+                return True
         except Exception as exc:  # Chrome did not answer, the phone went away: what is there is read
             log.warning("%s: Chrome's history was not brought up to date: %s", slot, str(exc)[:200] or type(exc).__name__)
+        return False
 
     task = asyncio.create_task(run())
     syncing[slot] = (time.monotonic(), task)
     return task
 
 
+def kept(slot):
+    """Whether what the last sync brought still stands: Chrome synced, less than KEPT_SECONDS ago, and the user has
+    not shown up since (a sync that began up to PRESENCE_SECONDS before they did counts, as it does for showed_up)."""
+    began, task = syncing.get(slot, (0, None))
+    return (task is not None and task.done() and not task.cancelled() and task.result()
+            and time.monotonic() - began < KEPT_SECONDS and began > showed.get(slot, 0) - PRESENCE_SECONDS)
+
+
 async def fresh(slot):
-    """Wait until Chrome's history on the phone is up to date (a sync that began in the last RECENT_SECONDS, or
-    one started now), FRESH_WAIT at most."""
+    """Wait for Chrome's history on the phone to be brought up to date: not at all when the last sync still stands
+    (`kept`), else for one that began in the last RECENT_SECONDS or is started now, FRESH_WAIT at most."""
+    if kept(slot):
+        return
     if task := freshen(slot):
         await asyncio.wait({task}, timeout=FRESH_WAIT)
 
@@ -434,6 +456,7 @@ async def fresh(slot):
 def showed_up(slot):
     """The phone woke, or the user is about to ask for something: sync now, so the look-up that follows waits
     for nothing."""
+    showed[slot] = time.monotonic()
     freshen(slot, PRESENCE_SECONDS)
 
 

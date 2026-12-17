@@ -1,4 +1,4 @@
-"""Draws the README's pictures: every scene in scenes.html, light and dark, at 2x, into docs/readme/*.webp.
+"""Draws the README's pictures: every scene in scenes.html, light and dark, at 2x, into docs/readme/*.avif.
 Two more are kept as PNG, in light only, for uploading to GitHub by hand: social-preview.png (the repository's
 Settings, Social preview) and avatar.png (the account's profile picture).
 
@@ -54,7 +54,7 @@ def browser() -> str:
 def render(name: str, theme: str, chrome: str, profile: str) -> Path:
     w, h = SCENES[name]
     out = OUT / f"{name}-{theme}.png"
-    webp = out.with_suffix(".webp")
+    avif = out.with_suffix(".avif")
     url = (HERE / "scenes.html").as_uri() + f"?scene={name}&theme={theme}"
     subprocess.run(
         [chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--allow-file-access-from-files",
@@ -72,9 +72,11 @@ def render(name: str, theme: str, chrome: str, profile: str) -> Path:
     box = image.getchannel("A").point(lambda a: 255 if a > 3 else 0).getbbox()
     if box:
         image = image.crop(box)
-    image.save(webp, "WEBP", quality=90, method=6)
+    # AVIF with full-resolution colour (4:4:4) keeps coloured text crisp; q70 matches the old WebP q90 on SSIM and
+    # PSNR at about 60% of the size.
+    image.save(avif, "AVIF", quality=70, subsampling="4:4:4", speed=0)
     out.unlink()
-    return webp
+    return avif
 
 
 def main(names: list[str]) -> None:

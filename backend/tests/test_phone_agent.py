@@ -664,6 +664,31 @@ async def test_the_same_command_again_between_other_actions_is_no_loop(store):
     assert not any("got the same answer" in (section(c["context"], "Notices") or "") for c in s.calls)
 
 
+async def test_a_link_opened_over_and_over_between_other_actions_is_warned_then_ended(store):
+    # Every time from another screen, so the same-screen check never saw it (one search eight times, 2026-12-16).
+    link = phone({"tool": "open_link", "uri": "https://www.google.com/search?q=desk+lamp"})
+    turns = [link, phone(click(1))] * 8
+    end, s = await run(store, then_report(*turns), phone=FakePhone(lambda done: screen_of(f"Screen {done}")))
+    told = [section(c["context"], "Notices") or "" for c in s.calls]
+    assert not any("You have now opened" in x for x in told[:5])  # going back to a list of results once is fine
+    assert "You have now opened the same link 3 times" in told[5] and "3 more times" in told[5]
+    assert end.status == "failed" and end.summary.startswith("The runtime ended the session: the same link was opened 6 times.")
+
+
+async def test_an_app_opened_again_and_again_is_told_but_never_ended(store):
+    turns = [phone({"tool": "open_app", "app": "com.example"}), phone(click(1))] * 8
+    end, s = await run(store, then_report(*turns), phone=FakePhone(lambda done: screen_of(f"Screen {done}")))
+    assert end.status == "completed"
+    assert any("You have now opened com.example 3 times" in (section(c["context"], "Notices") or "") for c in s.calls)
+
+
+async def test_a_second_bare_wait_in_a_row_is_told_it_gains_nothing(store):
+    wait = phone({"tool": "wait_for"})
+    end, s = await run(store, then_report(wait, wait, phone(click(1)), wait))
+    told = ["second wait in a row" in (section(c["context"], "Notices") or "") for c in s.calls]
+    assert told == [False, False, True, False, False]
+
+
 def handing_over(text):
     """Taps Continue until the runtime asks for the handover, then hands over."""
     if section(text, "Turn").startswith("handover"):

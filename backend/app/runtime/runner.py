@@ -397,8 +397,8 @@ class Runner:
     @contextlib.asynccontextmanager
     async def awake(self, state):
         """The phone kept awake for as long as the body runs, however long that is (gateway/sleep.py keep_awake,
-        asked again before it runs out). Without it the phone sleeps 15 s after its last use and dozes 15 s after
-        that, and what uses it next (a look-up, a step) waits for its apps to come back: sleep is for a phone
+        asked again before it runs out). Without it the phone sleeps 15 s after its last use (and
+        dozes, when that is on), and what uses it next (a look-up, a step) has to wake it first: sleep is for a phone
         nobody is working with, never for one a task is thinking about."""
         async def keep():
             while True:

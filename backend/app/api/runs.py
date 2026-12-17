@@ -1,5 +1,6 @@
 """A task's run: answering it, pausing or cancelling it, and reading what it did (events, the developer trace)."""
 
+import asyncio
 import json
 import time
 
@@ -38,7 +39,7 @@ def locked_state(db, run_id):
 
 
 @router.get("")
-async def run_detail(run_id: str):
+def run_detail(run_id: str):
     return common.require_run(run_id)
 
 
@@ -125,6 +126,15 @@ def stop(run_id: str):
 
 @router.post("/cancel")
 async def cancel(run_id: str):
+    # The database work in a thread (it waits for the write lock); only freeing the phone is awaited here.
+    state, old_status = await asyncio.to_thread(_cancel, run_id)
+    if old_status != "running":
+        await common.release(common.lease_owners(run_id, state))
+    common.store.event(run_id, "cancelled", {})
+    return state
+
+
+def _cancel(run_id):
     with common.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         state = locked_state(db, run_id)
@@ -136,15 +146,12 @@ async def cancel(run_id: str):
         db.execute("UPDATE jobs SET status='done' WHERE run_id=? AND status='queued'", (run_id,))
         db.execute("DELETE FROM secrets WHERE run_id=?", (run_id,))
         db.execute("DELETE FROM inbox WHERE run_id=?", (run_id,))
-    if old_status != "running":
-        await common.release(common.lease_owners(run_id, state))
-    common.store.event(run_id, "cancelled", {})
-    return state
+    return state, old_status
 
 
 @router.get("/events")
 def events(run_id: str, after: int = 0):
-    common.require_run(run_id)
+    common.require_run_id(run_id)
     return [
         {**r, "payload": json.loads(r["payload"])}
         for r in common.store.rows(
@@ -153,19 +160,26 @@ def events(run_id: str, after: int = 0):
     ]
 
 
-async def follow(run_id: str, cursor: int):
-    """A run's events after `cursor`, as they happen, for as long as the caller reads; None when a while passes
-    without one (a keepalive). The window's stream and the companion tunnel both read this."""
+def _events_after(run_id, cursor):
+    """The next events after `cursor`, read and parsed (in a thread: off the event loop)."""
+    batch = common.store.rows(
+        "SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 200",
+        (run_id, cursor),
+    )
+    for event in batch:
+        event["payload"] = json.loads(event["payload"])
+    return batch
+
+
+async def follow_batches(run_id: str, cursor: int):
+    """A run's events after `cursor` in batches, as they happen, for as long as the caller reads; None when a while
+    passes without one (a keepalive). The database is read in a thread, so a slow read holds up no other request."""
     while True:
         rung = common.waiters.listen(run_id)  # before reading, so a ring during the read still wakes us
-        batch = common.store.rows(
-            "SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 200",
-            (run_id, cursor),
-        )
-        for event in batch:
-            cursor = event["id"]
-            event["payload"] = json.loads(event["payload"])
-            yield event
+        batch = await asyncio.to_thread(_events_after, run_id, cursor)
+        if batch:
+            cursor = batch[-1]["id"]
+            yield batch
         if len(batch) == 200:
             continue  # more are waiting
         # Woken by the writer's ring; the slow check is for a ring that never came. Until a worker has rung,
@@ -174,31 +188,49 @@ async def follow(run_id: str, cursor: int):
             yield None
 
 
+async def follow(run_id: str, cursor: int):
+    """The same events one by one (the companion tunnel reads this)."""
+    batches = follow_batches(run_id, cursor)
+    try:
+        async for batch in batches:
+            if batch is None:
+                yield None
+                continue
+            for event in batch:
+                yield event
+    finally:
+        await batches.aclose()
+
+
 @router.get("/stream")
 async def events_stream(run_id: str, request: Request, after: int = 0):
-    common.require_run(run_id)
+    await asyncio.to_thread(common.require_run_id, run_id)
     try:
         cursor = max(after, int(request.headers.get("last-event-id", "0")))
     except ValueError:
         cursor = after
 
     async def generate():
-        events = follow(run_id, cursor)
+        # A batch goes out as one chunk: a chat opened on a long task replays thousands of events.
+        batches = follow_batches(run_id, cursor)
         try:
-            async for event in events:
-                if await request.is_disconnected():
-                    return
-                yield ": keepalive\n\n" if event is None else f"id: {event['id']}\ndata: {json.dumps(event)}\n\n"
+            async for batch in batches:
+                if batch is None:
+                    if await request.is_disconnected():
+                        return
+                    yield ": keepalive\n\n"
+                    continue
+                yield "".join(f"id: {event['id']}\ndata: {json.dumps(event)}\n\n" for event in batch)
         finally:
-            await events.aclose()
+            await batches.aclose()
 
     return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/ui/{call_id}")
-async def ui_call(run_id: str, call_id: int):
+def ui_call(run_id: str, call_id: int):
     """One UI agent turn exactly as exchanged: the request body sent (a screenshot as its size) and the raw response."""
-    common.require_run(run_id)
+    common.require_run_id(run_id)
     rows = common.store.rows("SELECT * FROM ui_calls WHERE run_id=? AND id=?", (run_id, call_id))
     if not rows:
         raise HTTPException(404, "UI agent call not found")
@@ -211,9 +243,9 @@ async def ui_call(run_id: str, call_id: int):
 
 
 @router.get("/images/{image_id}")
-async def run_image(run_id: str, image_id: int):
+def run_image(run_id: str, image_id: int):
     """A screenshot the subagent was shown."""
-    common.require_run(run_id)
+    common.require_run_id(run_id)
     rows = common.store.rows("SELECT jpeg FROM images WHERE run_id=? AND id=?", (run_id, image_id))
     if not rows:
         raise HTTPException(404, "Image not found")

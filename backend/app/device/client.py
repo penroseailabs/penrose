@@ -13,6 +13,7 @@ from .driver import BridgeDevice
 # (gateway/__init__.py READY_WAIT_SECONDS), then searches (up to 35 s for Google).
 SEARCH_TIMEOUT = 90
 PAGES_TIMEOUT = 150  # eight pages, four at a time, each given 45 s at most (gateway/pages.py)
+CHECK_TIMEOUT = 30  # a page penrose wrote, drawn and measured: 20 s at most there (gateway/pages.py)
 
 
 class Slot(str):
@@ -247,6 +248,19 @@ class Devices:
             detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else None
             raise DeviceError(detail if isinstance(detail, str) else f"The pages could not be read (HTTP {r.status_code}).")
         return r.json()["pages"]
+
+    async def check_page(self, slot, html):
+        """A page penrose wrote, drawn at a phone's size in a hidden tab of the phone's Chrome and measured
+        ({"problems", "notes", "seen"}; gateway/pages.py). Nothing on screen, nothing kept. Raises DeviceError when
+        the gateway or Chrome does not answer."""
+        try:
+            r = await self.client.post(f"/devices/{slot}/web/check-page", json={"html": html}, timeout=CHECK_TIMEOUT)
+        except httpx.TransportError:
+            raise DeviceError("The device gateway did not answer.") from None
+        if r.is_error:
+            detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else None
+            raise DeviceError(detail if isinstance(detail, str) else f"The page could not be drawn (HTTP {r.status_code}).")
+        return r.json()
 
     async def play_search(self, slot, queries):
         """Google Play's apps for each query, read in the phone's own Chrome and marked with the ones the user has

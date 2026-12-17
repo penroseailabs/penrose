@@ -59,7 +59,7 @@ def defaults(provider):
     elif provider == "openai":
         agent, subagent = (settings.openai_heavy_model, "high"), (settings.openai_phone_model, settings.subagent_reasoning_effort)
     else:
-        agent = (settings.heavy_model, "max")
+        agent = (settings.heavy_model, settings.heavy_reasoning_effort)
         subagent = (settings.subagent_model, settings.subagent_reasoning_effort if settings.phone_thinking else "off")
     return {
         side: {"provider": provider, "model": model, "effort": effort}

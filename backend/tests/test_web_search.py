@@ -37,8 +37,8 @@ def test_found_lines_put_the_overview_and_answer_before_the_results():
 class FakeChrome:
     """Chrome's browser DevTools socket: a hidden tab that loads google.com on the second look."""
 
-    def __init__(self, answers, fail_reader=False, after_check=None):
-        self.answers, self.fail_reader, self.after_check = answers, fail_reader, after_check
+    def __init__(self, answers, fail_reader=False):
+        self.answers, self.fail_reader = answers, fail_reader
         self.navigated = []
         self.sent, self.replies, self.looks = [], [], 0
 
@@ -61,9 +61,8 @@ class FakeChrome:
             value = [{"overview": None, "answer": "Now 21° Cloudy · 60% rain at 2 pm", "results": [], "drawn": False}]
             result = {"result": {"value": value}}
         elif method == "Runtime.evaluate":
-            value = self.after_check if self.navigated and self.after_check is not None else self.answers
             result = ({"exceptionDetails": {"text": "Uncaught TypeError"}} if self.fail_reader
-                      else {"result": {"value": value}})
+                      else {"result": {"value": self.answers}})
         self.replies.append(json.dumps({"id": m["id"], "result": result}))
 
     async def recv(self):
@@ -116,17 +115,67 @@ async def test_each_look_up_opens_a_hidden_tab_and_closes_it(chrome):
     assert "am unfreeze" in chrome["commands"][0][1] and "tempwhitelist" in chrome["commands"][0][1]
 
 
-async def test_google_s_javascript_check_is_passed_by_loading_one_results_page(chrome):
-    chrome["chrome"] = fake = FakeChrome(
-        [{"overview": None, "answer": "3:26 pm", "results": []}, {"check": True}, {"check": True}],
-        after_check=[{"overview": "Clogged filter.", "answer": None, "results": []}, {"overview": "Rayleigh.", "answer": None, "results": []}])
-    answers = await web.google("device-1", ["time in new york", "dishwasher not draining", "sky blue"])
-    assert fake.navigated == ["https://www.google.com/search?q=dishwasher+not+draining"]  # once, for the first
-    assert answers == [{"query": "time in new york", "found": "Answer 3:26 pm"},
-                       {"query": "dishwasher not draining", "found": "Overview Clogged filter."},
-                       {"query": "sky blue", "found": "Overview Rayleigh."}]
-    reruns = [m for m in fake.sent if m["method"] == "Runtime.evaluate" and "=>" in m["params"]["expression"]]
-    assert '["dishwasher not draining", "sky blue"]' in reruns[-1]["params"]["expression"]  # only the checked ones again
+class Checks(FakeChrome):
+    """Google's JavaScript check for every fetched page; a results page loaded in a tab of its own has its results on
+    the second look."""
+
+    def __init__(self, answers, never=()):
+        super().__init__(answers)
+        self.tabs, self.seen, self.reads, self.never = {}, {}, {}, never
+
+    async def send(self, text):
+        m = json.loads(text)
+        session, asked = m.get("sessionId", ""), m["params"].get("expression", "")
+        if m["method"] == "Target.createTarget" and "/search?" in m["params"]["url"]:
+            target = f"page{len(self.tabs)}"
+            self.tabs[target] = m["params"]
+            result = {"targetId": target}
+        elif m["method"] == "Target.attachToTarget" and m["params"]["targetId"] in self.tabs:
+            result = {"sessionId": m["params"]["targetId"]}
+        elif session in self.tabs and asked.endswith("document.readyState"):
+            self.seen[session] = self.seen.get(session, 0) + 1
+            there = self.seen[session] > 1 and not any(word in self.tabs[session]["url"] for word in self.never)
+            result = {"result": {"value": "interactive" if there else None}}
+        elif session in self.tabs:
+            words = self.tabs[session]["url"].split("q=")[1]
+            # Its overview is there before its results are: read on the first look, only half of it would be.
+            page = {"overview": f"About {words}.", "answer": None, "results": []}
+            self.reads[session] = self.reads.get(session, 0) + 1
+            if self.reads[session] > 1:
+                page["results"] = [{"title": words, "source": "Example", "url": f"https://example.com/{words}", "snippet": ""}]
+            result = {"result": {"value": [page]}}
+        else:
+            return await super().send(text)
+        self.sent.append(m)
+        self.replies.append(json.dumps({"id": m["id"], "result": result}))
+
+
+async def test_google_s_javascript_check_is_passed_by_loading_those_results_pages(chrome):
+    chrome["chrome"] = fake = Checks([{"overview": None, "answer": "3:26 pm", "results": []}, {"check": True}, {"check": True}])
+    assert await web.google("device-1", ["time in new york", "dishwasher not draining", "sky blue"]) == [
+        {"query": "time in new york", "found": "Answer 3:26 pm"},
+        {"query": "dishwasher not draining", "found": "Overview About dishwasher+not+draining.\n"
+         'Result "dishwasher+not+draining" Example · https://example.com/dishwasher+not+draining'},
+        {"query": "sky blue", "found": 'Overview About sky+blue.\nResult "sky+blue" Example · https://example.com/sky+blue'}]
+    # Only the checked ones, hidden as ever, each in a tab that is closed again; and nothing is fetched twice.
+    assert [tab["url"] for tab in fake.tabs.values()] == [
+        "https://www.google.com/search?q=dishwasher+not+draining", "https://www.google.com/search?q=sky+blue"]
+    assert all(tab["hidden"] and tab["background"] for tab in fake.tabs.values()) and not fake.navigated
+    closed = [m["params"]["targetId"] for m in fake.sent if m["method"] == "Target.closeTarget"]
+    assert sorted(closed) == ["T1", "page0", "page1"]
+    assert sum('["' in m["params"].get("expression", "") for m in fake.sent if m["method"] == "Runtime.evaluate") == 1
+
+
+async def test_a_results_page_that_never_comes_costs_only_its_own_query(chrome, monkeypatch):
+    monkeypatch.setattr(web, "PAGES_SECONDS", 0.3)
+    chrome["chrome"] = fake = Checks([{"check": True}] * 4, never=("fridge",))
+    answers = await web.google("device-1", ["sky blue", "fridge", "oven", "kettle"])
+    assert [a.get("found", a.get("error")).splitlines()[0] for a in answers] == [
+        "Overview About sky+blue.", "Google's JavaScript check did not pass", "Overview About oven.", "Overview About kettle."]
+    # Three pages at a time: the fourth is opened once those are closed.
+    order = [m["params"].get("targetId", "open") for m in fake.sent
+             if m["method"] == "Target.closeTarget" or (m["method"] == "Target.createTarget" and "/search?" in m["params"]["url"])]
+    assert order == ["open", "open", "open", "page0", "page1", "page2", "open", "page3", "T1"]
 
 
 async def test_the_hidden_tab_is_closed_when_the_reader_fails(chrome):

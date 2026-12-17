@@ -38,7 +38,7 @@ def replying(seen, content):
 
 @pytest.mark.parametrize("agent,model,thinking,effort", [
     (GATE, "fast_model", "disabled", None),
-    (ORCHESTRATOR, "heavy_model", "enabled", "max"),
+    (ORCHESTRATOR, "heavy_model", "enabled", "low"),
 ])
 async def test_each_tier_gets_its_model_thinking_and_effort(monkeypatch, agent, model, thinking, effort):
     monkeypatch.setattr(settings, "deepseek_api_key", "test")

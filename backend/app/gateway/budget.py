@@ -34,7 +34,16 @@ device-ready).
 Only where this was measured: Windows, and an emulator that draws through NVIDIA's OpenGL driver (`DRIVER` is
 loaded in its process). The pool is that driver's; what another driver's emulator holds, and whether a restart
 gives it back, is not known, so its count is left alone. And a restart that does not bring the count under the
-limit is the last one: what the emulator holds then is not a pool that grew."""
+limit is the last one: what the emulator holds then is not a pool that grew.
+
+A second measure, on every computer: what an interrupt costs the phone (`check_wear`). An emulator can wear out in
+other ways. On 2026-12-17 one had kept an event loop for each of 110,000 threads that were long gone, walked them all on
+every turn of its main loop, and the phone's interrupts waited for that: 1,700 microseconds each for 20 in a fresh one.
+Chrome did not answer in time, apps did not finish starting, and nothing else told: the computer was idle, the phone
+answered adb, its windows were few. That leak is closed at its source (desktop/src/main.js, DISK_ARGS); the cost is
+watched because it is the harm itself, whatever causes it next. Past `phone_interrupt_us` for `WORN_CHECKS` questions in
+a row the phone is restarted the same way, only when nobody uses it, and at most once in `WORN_GAP_SECONDS`: a computer
+that is itself overloaded shows the same cost, and a restart does nothing about that."""
 
 import asyncio
 import contextlib
@@ -58,15 +67,22 @@ BACK_SECONDS = 240  # the phone is waited for this long after its emulator was r
 HELD_SECONDS = 150  # the longest a request waits for a phone that is being restarted
 QUIET_POLL_SECONDS = 2  # how often "is anyone using the phone" is looked at when nothing signals it
 STUCK_SECONDS = 120  # past the hard limit with never a gap between requests for this long: say which requests
+STAT = "grep -E '^(cpu |intr )' /proc/stat | cut -d' ' -f1-12"  # readable without root
+WORN_CHECKS = 10  # readings in a row (one per phone_alive_seconds) past the limit: a busy minute is not wear
+WORN_INTERRUPTS = 2000  # fewer between two readings say nothing (a question asked again at once)
+WORN_GAP_SECONDS = 6 * 3600  # between two restarts of one phone for this
 DRIVER = "nvoglv64.dll"  # NVIDIA's OpenGL driver, as a 64-bit process loads it
 
 inflight = defaultdict(int)  # slot -> requests using the phone right now
 paths = defaultdict(Counter)  # slot -> those requests by path, said when one holds the emulator up for long
 pending = {}  # slot -> the task waiting for its moment
 restarting = {}  # slot -> asyncio.Event, set when the phone is back (or given up on)
+last_worn = {}  # slot -> when it was last restarted for what interrupts cost it
 last = {}  # slot -> when (time.monotonic) its emulator was last restarted for this, or the restart refused
 _quiet = defaultdict(asyncio.Event)  # slot -> set each time the last request in flight ends
 no_use = set()  # slots whose emulator held as many windows right after a restart: not restarted for this again
+readings = {}  # slot -> (interrupt time in microseconds, interrupts) since the phone booted, as last read
+worn = defaultdict(int)  # slot -> readings in a row past phone_interrupt_us
 _driver = {}  # an emulator's process id -> whether it draws through DRIVER
 
 
@@ -201,12 +217,7 @@ async def _when_possible(slot):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(_quiet[slot].wait(), QUIET_POLL_SECONDS)
         # No await between the decision above and this: a request that arrives from here on waits in using().
-        back = restarting[slot] = asyncio.Event()
-        try:
-            await _restart(slot, count)
-        finally:
-            del restarting[slot]
-            back.set()
+        await _renew(slot, count)
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -216,10 +227,74 @@ async def _when_possible(slot):
             del pending[slot]
 
 
+async def _renew(slot, count):
+    """Restart the phone; requests that arrive meanwhile wait in using()."""
+    back = restarting[slot] = asyncio.Event()
+    try:
+        await _restart(slot, count)
+    finally:
+        del restarting[slot]
+        back.set()
+
+
+def interrupts(stat: str) -> tuple[int, int] | None:
+    """(microseconds spent in interrupts, how many there were) from STAT's answer; None when it is no such answer."""
+    fields = {line.split()[0]: line.split()[1:] for line in stat.splitlines() if line.strip()}
+    try:
+        return int(fields["cpu"][5]) * 10_000, int(fields["intr"][0])  # the kernel counts time in hundredths of a second
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
+async def check_wear(slot):
+    """Read what interrupts have cost the phone since the last question and, when it has been too much for a good
+    while and nobody uses the phone, restart it."""
+    limit = settings.phone_interrupt_us
+    if limit <= 0 or slot in pending or slot in restarting:
+        return
+    now = interrupts((await core.adb(slot, "shell", STAT, timeout=10)).decode(errors="replace"))
+    before = readings.get(slot)
+    if now is None or (before and 0 <= now[1] - before[1] < WORN_INTERRUPTS):
+        return
+    readings[slot] = now
+    if before is None or now[1] < before[1]:  # the first reading of this boot
+        worn[slot] = 0
+        return
+    cost = (now[0] - before[0]) / (now[1] - before[1])
+    if cost < limit:
+        worn[slot] = 0
+        return
+    worn[slot] += 1
+    if worn[slot] == WORN_CHECKS:
+        log.warning("%s: an interrupt costs the phone %d microseconds (limit %d): its emulator is worn out or this "
+                    "computer is overloaded; restarting the phone when nobody uses it", slot, cost, limit)
+    if worn[slot] < WORN_CHECKS or time.monotonic() - last_worn.get(slot, -WORN_GAP_SECONDS) < WORN_GAP_SECONDS:
+        return
+    if inflight[slot] or not unused(slot) or not watch.ready(slot):
+        return  # asked again with the next question
+    last_worn[slot], worn[slot] = time.monotonic(), 0
+    readings.pop(slot, None)
+    # Its own task: _restart waits for the phone to come back, which the watcher that calls this has to see.
+    pending[slot] = asyncio.create_task(_worn_out(slot))
+
+
+async def _worn_out(slot):
+    try:
+        await _renew(slot, None)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("%s: restarting the worn-out phone failed", slot)
+    finally:
+        pending.pop(slot, None)
+
+
 async def _restart(slot, count):
+    """Have the desktop app restart the phone and wait until it is back. `count`: the windows its emulator holds, None
+    when it is restarted for something else."""
     last[slot] = started = time.monotonic()
     if not (settings.desktop_control_url and settings.desktop_phone_token):
-        log.warning("%s: %d windows, and no desktop app to restart the phone", slot, count)
+        log.warning("%s: no desktop app to restart the phone (%s windows)", slot, count)
         return
     was = watch.states.get(slot, {}).get("since")
     # What apps wrote in the last seconds is still in the phone's memory: have it written out first.
@@ -241,7 +316,8 @@ async def _restart(slot, count):
     after = await asyncio.to_thread(windows, core.slots[slot])
     took = time.monotonic() - started
     if back:
-        log.warning("%s: phone restarted in %.0f s: its emulator held %d windows, now %s", slot, took, count,
+        log.warning("%s: phone restarted in %.0f s: its emulator held %s windows, now %s", slot, took,
+                    count if count is not None else "an unread number of",
                     after if after is not None else "an unknown number")
         if after is not None and after >= settings.phone_windows_soft:
             no_use.add(slot)
@@ -249,7 +325,7 @@ async def _restart(slot, count):
                         "this computer, and it is not restarted for that again", slot, after,
                         settings.phone_windows_soft)
     else:
-        log.error("%s: the phone is not back %.0f s after its emulator was restarted (%d windows before)", slot, took,
+        log.error("%s: the phone is not back %.0f s after its emulator was restarted (%s windows before)", slot, took,
                   count)
 
 
@@ -266,7 +342,7 @@ async def _back(slot, was):
             return False
 
 
-watch.alive_checks.append(check)
+watch.alive_checks.extend((check, check_wear))
 
 
 async def close():

@@ -86,8 +86,9 @@ Updates reboot the phone only when a Magisk module or the Xposed module changed 
 an ordinary app such as the home app is replaced in place.
 
 **Sleep.** When nobody holds the phone (no run, no Claude Code session, no sign-in being driven) and nothing has
-used it for 15 s (`phone_sleep_seconds`), the gateway presses Home and turns the screen off; 15 s later
-(`phone_doze_seconds`) it puts the phone in Doze. Anything that uses it wakes it first, in about 0.2 s: a lease,
+used it for 15 s (`phone_sleep_seconds`), the gateway presses Home and turns the screen off. Doze is off
+(`phone_doze_seconds`, 0), Android's own too, so the next request does not wait for apps to come out of it; set to a
+number of seconds, the phone dozes that long after. Anything that uses it wakes it first, in about 0.2 s: a lease,
 the ops lane, the bridge, the home app's search, a sign-in. The user's click on the sleeping phone only wakes it
 (the panel says "Asleep · click to wake"). The phone's own screen timeout stays off, so only the gateway turns the
 screen off and never under a task. Measured on a test phone: the emulator used about 30% of a core awake and idle,

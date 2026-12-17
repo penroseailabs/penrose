@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     fast_model: str = "deepseek-flash"
     heavy_model: str = "deepseek-v4-pro"
+    # How long DeepSeek thinks as the agent (off, low, high, max) when the user picked nothing. At "max" one decision
+    # took 22 s in the middle and up to 232 s (63,612 tokens), at "low" 4 s (flash, 136 and 23 decisions, 2026-12-16).
+    heavy_reasoning_effort: str = "low"
     subagent_model: str = "deepseek-flash"
     subagent_reasoning_effort: str = "low"
     # Chinese public holidays (Beijing dates, comma-separated YYYY-MM-DD): DeepSeek bills them off-peak all day.
@@ -109,6 +112,10 @@ class Settings(BaseSettings):
     # count and still under the second.
     phone_windows_soft: int = Field(default=900, ge=0)
     phone_windows_hard: int = Field(default=1100, ge=0)
+    # What one interrupt may cost the phone, in microseconds, before its emulator counts as worn out and the phone is
+    # restarted as soon as nobody uses it (gateway/budget.py, check_wear). A fresh emulator takes 20 to 35, also under
+    # load; one that had run for three days took 1,300 to 2,000, and look-ups timed out. 0: never read.
+    phone_interrupt_us: int = Field(default=300, ge=0)
     # Decodes the phone's H.264 screen recording into frames for the live view.
     ffmpeg_path: str = "ffmpeg"
     # The phone's adb serial (the desktop app runs its emulator on port 5570).
@@ -133,10 +140,12 @@ class Settings(BaseSettings):
     # names from bridge/ops.py PERMISSIONS, comma-separated; "" turns it off.
     auto_grant: str = "notifications,location"
     stream_fps: int = Field(default=30, ge=1, le=60)
-    # The phone's screen goes off after this long with nobody using it (no lease, no request), and it goes into
-    # Doze this long after that (gateway/sleep.py). 0: it never sleeps.
+    # The phone's screen goes off after this long with nobody using it (no lease, no request; gateway/sleep.py).
+    # 0: it never sleeps.
     phone_sleep_seconds: float = Field(default=15, ge=0)
-    phone_doze_seconds: float = Field(default=15, ge=0)
+    # It goes into Doze this long after that, and only a dozing phone hands its memory back (below). 0: never, as the
+    # user asked (2026-12-16): what they ask next must not wait for the phone to come back.
+    phone_doze_seconds: float = Field(default=0, ge=0)
     # In Doze, the emulator hands its memory back to this computer (gateway/memory.py, Windows), and again this
     # often while the phone dozes on, as it creeps back. 0: it keeps its memory.
     phone_trim_seconds: float = Field(default=300, ge=0)

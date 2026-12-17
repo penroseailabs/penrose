@@ -1,7 +1,7 @@
 """Build what penrose ships to the phone into desktop/assets/android (listed in its manifest.json):
 
     python android/build.py                  # all of it
-    python android/build.py bridge home      # only these: bridge, home, autoscope, profile
+    python android/build.py bridge home      # only these: bridge, home, autoscope, profile, graphics
 
 The desktop app brings every phone up to date with these files on its next start (backend/app/provision,
 `reconcile`): what changed is installed and the phone restarts once. The APKs are signed with penrose's release
@@ -32,7 +32,7 @@ def autoscope(dest: Path):
 
 
 def main():
-    parts = ["bridge", "home", "autoscope", "profile"]
+    parts = ["bridge", "home", "autoscope", "profile", "graphics"]
     parser = argparse.ArgumentParser()
     parser.add_argument("parts", nargs="*", choices=parts, help="what to build (default: all)")
     parser.add_argument("--sdk")
@@ -58,7 +58,11 @@ def main():
     if "profile" in wanted:
         text = (HERE / "device-profile" / "relay-device-profile.sh").read_bytes().replace(b"\r\n", b"\n")
         (ASSETS / "relay-device-profile.sh").write_bytes(text)
-    for name in ("relay-bridge.apk", "relay-home.apk", "relay-autoscope.zip", "relay-device-profile.sh"):
+    if "graphics" in wanted:
+        text = (HERE / "graphics" / "relay-graphics.sh").read_bytes().replace(b"\r\n", b"\n")
+        (ASSETS / "relay-graphics.sh").write_bytes(text)
+    for name in ("relay-bridge.apk", "relay-home.apk", "relay-autoscope.zip", "relay-device-profile.sh",
+                 "relay-graphics.sh"):
         print(f"{ASSETS / name}  {(ASSETS / name).stat().st_size:,} bytes")
 
 

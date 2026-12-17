@@ -43,11 +43,18 @@ gateway = {"connected": False, "outdated": False}
 worker = {"holding": 0, "last": 0.0, "ever": False}
 _chats_due = None
 _tasks: list[asyncio.Task] = []
+# Bumped by every change: the snapshot is read once per change and shared by every stream (the window's, each
+# phone's), off the event loop (`current`).
+_version = 0
+_shared: dict = {"version": -1, "values": {}, "texts": {}}
+_reading: asyncio.Lock | None = None
 # Told the device list whenever it changes (api/devices.py records the Google account from it).
 device_listeners: list[typing.Callable[[list], None]] = []
 
 
 def changed():
+    global _version
+    _version += 1
     news.notify()
 
 
@@ -66,9 +73,11 @@ def worker_online():
 @contextlib.asynccontextmanager
 async def worker_holding():
     """The worker's held request (api/__init__.py): while one is open, the worker runs."""
+    # Told only when it comes online: it sends a new request every few seconds, and each one is no news.
+    was = worker["ever"] and worker_online()
     worker["holding"] += 1
-    if not worker["ever"] or worker["holding"] == 1:
-        worker["ever"] = True
+    worker["ever"] = True
+    if not was:
         changed()
     try:
         yield
@@ -77,7 +86,12 @@ async def worker_holding():
         worker["last"] = time.monotonic()
         if not worker["holding"]:
             # It sends the next one at once; if none comes within the grace, it has stopped.
-            asyncio.get_running_loop().call_later(WORKER_GRACE + 0.1, changed)
+            asyncio.get_running_loop().call_later(WORKER_GRACE + 0.1, _worker_check)
+
+
+def _worker_check():
+    if not worker_online():
+        changed()
 
 
 # --- the chat list ------------------------------------------------------------------------------------------------
@@ -164,18 +178,36 @@ def companion_status():
     return {**tunnel.current.status(), "phones": tunnel.current.identity.phones()}
 
 
-def snapshot():
+def snapshot(companion=True):
+    """Everything the window is told. `companion` False: its status left as None, for the caller to fill in on the
+    event loop (the tunnel's peers change there)."""
     from ..briefings import feed as for_you
     from ..runtime import desk
     from . import chats
 
     return {
-        "health": health(), "devices": devices, "chats": chats.chats(), "companion": companion_status(),
+        "health": health(), "devices": devices, "chats": chats.chats(),
+        "companion": companion_status() if companion else None,
         # What penrose has for the user (app/briefings/feed.py): the worker rings when a briefing is sorted.
         "for_you": for_you.feed(common.store),
         # The reception desk's latest event (runtime/desk.py): the phone fetches the new ones when it moves.
         "desk": desk.latest_event_id(common.store) if settings.desk_on else 0,
     }
+
+
+async def current():
+    """The snapshot as of the latest change, with each value's JSON: read once per change, in a thread (it reads the
+    database), however many streams ask."""
+    global _reading
+    if _reading is None:
+        _reading = asyncio.Lock()
+    async with _reading:
+        version = _version
+        if _shared["version"] != version:
+            values = await asyncio.to_thread(snapshot, False)
+            values["companion"] = companion_status()
+            _shared.update(version=version, values=values, texts={k: json.dumps(v) for k, v in values.items()})
+    return _shared["values"], _shared["texts"]
 
 
 async def stream(companion=True):
@@ -184,14 +216,15 @@ async def stream(companion=True):
     sent = {}
     while True:
         listened = news.listen()
-        for key, value in snapshot().items():
+        values, texts = await current()
+        for key, value in values.items():
             if key == "companion" and not companion:
                 continue
-            text = json.dumps(value)
-            if sent.get(key) != text:
-                sent[key] = text
+            if sent.get(key) != texts[key]:
+                sent[key] = texts[key]
                 yield {key: value}
-        if not await bell.wait(listened, KEEPALIVE):
+        # Quiet: a keepalive, and wait on; nothing is read again until something changes.
+        while not await bell.wait(listened, KEEPALIVE):
             yield None
 
 

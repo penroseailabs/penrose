@@ -82,7 +82,8 @@ class Connection:
             line = await asyncio.wait_for(self.reader.readline(), timeout)
             if not line:
                 raise ConnectionError("bridge closed the connection")
-            response = json.loads(line)
+            # A screen's snapshot runs to hundreds of KB: parsed off the loop.
+            response = await asyncio.to_thread(json.loads, line) if len(line) > BIG_REPLY else json.loads(line)
             # A reply to an earlier, abandoned request (timeout, oversized line) means the
             # stream is out of step: the caller drops this connection and reconnects.
             if response.get("id") != self.next_id:
@@ -103,6 +104,7 @@ KEYS = {
 }
 
 MAX_REPLY_BYTES = 32 * 1024 * 1024
+BIG_REPLY = 64 * 1024  # a reply longer than this is parsed in a thread
 # Commands that only read: safe to send again when the first try timed out. Anything else (a tap, typed text,
 # a scroll) may already have happened in the app, and is resent only when the bridge was gone before it read
 # the request (the connection closed or broke), never after a timeout.
@@ -426,9 +428,11 @@ class XposedDevice:
         focused = next((w for w in visible if w["focused"]), visible[0] if visible else {})
         main = snapshots.get(focused.get("process"), {})
         self.chrome.ime = any(w["type"] == "INPUT_METHOD" for w in visible)
-        chrome_problems = await self.attach_chrome_page(composite)
+        # Chrome's page and other apps' WebView frames are different windows, each read over its own socket: together.
+        # (After accessibility, which can turn an unreadable Chrome window into one with a page in it.)
+        chrome_problems, frame_problems = await asyncio.gather(
+            self.attach_chrome_page(composite), self.attach_webview_frames(composite, ime=self.chrome.ime))
         web_page = chrome_problems is not None
-        frame_problems = await self.attach_webview_frames(composite, ime=self.chrome.ime)
         try:  # the words pictures show, for elements with none: a help to the look, never a reason for it to fail
             await self.pictures.add(composite, keyboard=self.chrome.ime, bars=self.bars)
         except Exception:  # noqa: BLE001

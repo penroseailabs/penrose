@@ -617,7 +617,7 @@ async def test_google_that_cannot_be_searched_says_why_and_the_phone_still_count
         if n == 0:
             return orch({"tool": "look_up", "queries": ["fridge"]})
         [found] = context["looked_up"][0]
-        assert "LG LRMVS3006S" in found["phone"] and found["web"] == "not searched: Google could not be searched: Chrome is not running."
+        assert "LG LRMVS3006S" in found["phone"] and found["web"].startswith("not searched: Google could not be searched: Chrome is not running. Other words will not")
         return orch(finish("Done."))
 
     state = make_state(store)
@@ -625,6 +625,31 @@ async def test_google_that_cannot_be_searched_says_why_and_the_phone_still_count
     assert state["status"] == "completed"
     assert any("Google not searched: Google could not be searched" in j["line"] for j in state["journal"])
     assert devices.search_email == [False]  # a look-up leaves Gmail out unless it asks for it
+
+
+async def test_google_that_stays_silent_is_left_out_of_the_next_look_ups_for_a_while(store, monkeypatch):
+    from app.runtime import orchestrator as runtime
+
+    devices = FakeDevices()
+    devices.web_error = DeviceError("Google could not be searched: Chrome did not answer.")
+
+    def orchestrator(context, n):
+        found = context["looked_up"][-1][0]["web"] if n else ""
+        if n in (1, 2):
+            assert "Chrome did not answer" in found and "answer now from what you already have" in found
+        if n == 3:  # left out: no half minute spent on it
+            assert len(devices.web_searches) == 2 and "did not answer the last 2 look-ups" in found
+            devices.web_error = None
+            devices.web_found["lighthouse 3"] = "Overview Open until five"
+            monkeypatch.setattr(runtime, "GOOGLE_REST_SECONDS", 0)  # the while is over
+        if n == 4:
+            assert found.startswith("Overview Open until five") and "google_silent" not in state
+            return orch(finish("Done."))
+        return orch({"tool": "look_up", "queries": [f"lighthouse {n}"]})
+
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=orchestrator), devices=devices).run(state)
+    assert state["status"] == "completed" and len(devices.web_searches) == 3 and len(devices.searches) == 4
 
 
 async def test_a_look_up_brings_the_users_own_browsing_that_has_its_words(store, monkeypatch):

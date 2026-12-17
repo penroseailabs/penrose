@@ -26,7 +26,7 @@ import time
 from .chrome import CHROME, OPEN_WAIT
 from .devices import KEYS, DeviceError
 from .opscatalog import CATALOG, NOTIFIER, catalog_text, is_change  # noqa: F401
-from .screen import render
+from .screen import devtools_handle, render
 
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+")
 NUMBER = re.compile(r"\+?\d{3,15}")
@@ -51,6 +51,9 @@ SHORTCUT_WAIT = 4.0  # seconds a shortcut's app has to start coming to the front
 SHORTCUT_DRAWN = 30.0  # seconds its first screen then has to show, as a plain launch gets (Amazon: 10 to 20 s, 2026-11-22)
 SHORTCUTS_SHOWN = 10
 WAIT_MAX = 5  # seconds a wait_for may hold
+# A wait for nothing in particular holds this long at most on a screen that is not loading: one that never keeps still
+# (a video, an advert, a ticker) ran it to WAIT_MAX, 55 of 240 in five days, and most were then waited for again.
+BARE_WAIT = 2.5
 CHANGE_WAIT = 1.0  # seconds a wait_for blocks on the app in front before reading the screen again regardless
 SETTLED_S = 1.5  # seconds the screen stays the same (nothing loading) before a wait concludes the app has stopped
 # The keys an op may press: the device's own, never navigation (the phone agent's) or typing.
@@ -989,20 +992,50 @@ class Ops:
                 "total": total, "shown": len(lines), "adapter": r.get("adapter"), "source": r.get("source")}
 
     async def op_read_text(self, op):
-        """The whole text of one native text view that a snapshot shows cut (bridge Dump.MAX_TEXT)."""
+        """The whole text of one native text view that a snapshot shows cut (bridge Dump.MAX_TEXT), or of a web
+        page's element: a draft in a web editor shows only its first words on Screen (2026-12-16: 31 of 35 calls were
+        for those and refused, and the agent scrolled through the draft instead)."""
         start = bounded(op, "start", 0, 0, 10_000_000)
         screen, _ = await self.screen()
         el = resolve(screen, op.get("target"))
         where = describe_element(el)
-        if el.node.get("virtual") or el.node.get("dom") or str(el.node.get("h")).startswith(("cdp:", "ua:")):
-            raise OpError(f"{where} is drawn by Compose or a web page: a web page is whole in Page text, and Screen shows the rest")
-        r = await self.device.call("text", h=el.node["h"], process=el.process, start=start, limit=LIST_CHARS)
-        if not r.get("ok", True):
-            raise OpError(f"{r.get('error')} (on {where})")
-        total, text = int(r.get("total") or 0), masked(str(r.get("text") or ""))
+        if el.node.get("dom") or devtools_handle(el.node.get("h")):
+            whole = await self.web_text(screen, el, where)
+            total, text = len(whole), masked(whole[start:start + LIST_CHARS])
+        elif el.node.get("virtual") or str(el.node.get("h")).startswith("ua:"):
+            raise OpError(f"{where} is drawn by Compose: Screen shows the text it gives")
+        else:
+            r = await self.device.call("text", h=el.node["h"], process=el.process, start=start, limit=LIST_CHARS)
+            if not r.get("ok", True):
+                raise OpError(f"{r.get('error')} (on {where})")
+            total, text = int(r.get("total") or 0), masked(str(r.get("text") or ""))
         end = start + len(text)
         more = f"; {total - end} more characters after these (start={end})" if end < total else ""
         return {"summary": f"read_text {where}: characters {start + 1}-{end} of {total}{more}:\n{text}", "total": total}
+
+    async def web_text(self, screen, el, where):
+        """The whole text of a web page's element: a field read over DevTools answers itself; anything else is found
+        in a read of the whole page, which holds far more of each text than Screen does (web.js PAGE_TEXT)."""
+        h = el.node["h"]
+        if devtools_handle(h) and "edit" in el.flags:
+            r = await self.device.call("text", h=h, process=el.process)
+            if not r.get("ok"):
+                raise OpError(f"{r.get('error') or 'the page gave no answer'} (on {where})")
+            return str(r.get("text") or "")
+
+        def walk(nodes):
+            for node in nodes:
+                yield node
+                yield from walk(node.get("c") or [])
+
+        shown = [n for w in screen.snapshot.get("windows", []) for n in walk(w.get("nodes") or []) if n.get("webview") and n.get("h")]
+        page = next((n for n in shown if any(c.get("h") == h for c in walk(n.get("c") or []))), None)
+        if page is not None:
+            r = await self.device.call("web_page", h=page["h"], process=el.process, timeout=15)
+            node = next((n for n in walk(r.get("nodes") or []) if n.get("h") == h), None) if r.get("ok") else None
+            if node is not None:
+                return "\n".join(text for n in walk([node]) if (text := str(n.get("text") or "").strip()))
+        raise OpError(f"{where} is part of a web page that did not give its text: Page text has the page")
 
     async def op_network(self, op):
         process = await self.process_for(op)
@@ -1127,7 +1160,8 @@ class Ops:
     async def wait(self, op, patient):
         """wait_for (patient) or check. A wait ends as soon as its conditions hold, or once the screen has settled
         without them (SETTLED_S with nothing changing and nothing loading): the app has stopped, so holding the
-        turn to the timeout would only cost time. With no condition, a wait is for that settling alone."""
+        turn to the timeout would only cost time. With no condition, a wait is for that settling alone, and a screen
+        that is not loading yet never keeps still is given back after BARE_WAIT, to be read as it is."""
         conditions = [c for c in self.CONDITIONS if op.get(c) not in (None, "", False)]
         if not conditions and not patient:
             raise OpError("give at least one condition: " + ", ".join(self.CONDITIONS))
@@ -1163,10 +1197,14 @@ class Ops:
                 met, missing = settled, ["the screen was still changing"]
             if met or now >= deadline or settled:
                 break
+            bare_over = not conditions and now - started >= BARE_WAIT
+            if bare_over and page is None and "loading" not in screen.text.lower():
+                break
             if page is not None:
                 # With a condition, back to the screen as soon as anything new changes on the page (and every
                 # CHANGE_WAIT at most); without one, the page's own quiet is the answer.
-                said = await page.quiet(min(deadline - now, CHANGE_WAIT) if conditions else deadline - now,
+                hold = CHANGE_WAIT if conditions else timeout if bare_over else started + BARE_WAIT - now
+                said = await page.quiet(min(deadline - now, hold),
                                         SETTLED_S, on_change=bool(conditions), fresh=page_said is None)
                 page_said = said if said is not None else False
                 if said is not None and said.get("quiet"):
@@ -1180,6 +1218,9 @@ class Ops:
                     await asyncio.sleep(min(0.4, max(deadline - time.monotonic(), 0)))
                 if said is None:
                     await self.next_change(snapshot, deadline - now)
+                elif (not conditions and said.get("ready") == "complete" and said.get("why") != "navigating"
+                      and time.monotonic() - started >= BARE_WAIT):
+                    break  # loaded, and moving by itself
             else:
                 await self.next_change(snapshot, deadline - now)
             # A read that would end past the deadline is not started: on a phone that takes seconds per read (an app
@@ -1200,6 +1241,9 @@ class Ops:
                 return {"summary": f"the page has loaded but was still changing when the wait ended ({waited}ms)"
                                    f"{moving}: read it as it is", "waited_ms": waited, "met": False, "settled": False}
             missing = ["the page was still loading" + (f" ({web['ready']})" if web.get("ready") else "")]
+        if not conditions and web is None and "loading" not in screen.text.lower():
+            return {"summary": f"the screen was still changing when the wait ended ({waited}ms), with nothing on it that "
+                               "says it is loading: read it as it is", "waited_ms": waited, "met": False, "settled": False}
         excerpt = "\n".join(screen.text.splitlines()[:12])
         how = ("not true: " if not patient else f"gave up after {waited}ms, the screen settled without it: " if settled
                else f"timed out after {waited}ms: ")

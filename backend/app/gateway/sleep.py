@@ -2,9 +2,12 @@
 
 Left on, the emulator keeps drawing whatever an app shows (a page animating in Chrome held a core for days), and
 apps keep syncing in the background. So, once nobody holds a lease on the phone and nothing has used it for
-`phone_sleep_seconds`, the gateway presses Home and turns the screen off; `phone_doze_seconds` later it puts the
-phone in Doze (Android's deep sleep: apps' background jobs, alarms and network wait for a maintenance window).
-Measured on a test phone, the emulator went from about 30% of a core awake and idle to about 3% asleep.
+`phone_sleep_seconds`, the gateway presses Home and turns the screen off. By default that is all: Android's own Doze
+is turned off as well, apps keep their network and the emulator its memory, so the next request finds them ready.
+
+With `phone_doze_seconds` set, it puts the phone in Doze that long after (Android's deep sleep: apps' background
+jobs, alarms and network wait for a maintenance window). Measured on a test phone, the emulator went from about 30%
+of a core awake and idle to about 3% asleep.
 Once it has dozed for `phone_trim_after_seconds` it also hands its memory back to this computer (gateway/memory.py):
 7 GB down to a few hundred MB. Not at once: a phone woken after that may have to read its memory back from disk.
 
@@ -39,6 +42,16 @@ from . import core, memory, watch, web
 log = logging.getLogger("gateway.sleep")
 
 AWAKE, OFF, DOZING = "awake", "off", "dozing"
+# Home first, so no app is left in front, drawing, when the screen comes back.
+SCREEN_OFF = "input keyevent KEYCODE_HOME; input keyevent KEYCODE_SLEEP"
+# The emulator counts as running on battery, so Android dozes by itself a while after the screen went off.
+NO_DOZE = "dumpsys deviceidle disable all >/dev/null"
+# Android stops an app that has been in the background for a quarter of an hour and used more than 2% of one core over
+# five minutes, to save a battery this phone does not have. Chrome, which every look-up searches with in the background,
+# crosses that after a few of them (seen three times on 2026-12-16, and Teams twice): the next look-up then waited 10 to
+# 26 s for it to start, or got nothing from it. So what Android allows in the first ten minutes (25%) holds for good,
+# which still stops an app that runs wild. Android keeps the setting over a restart.
+KEEP_WORKING = "settings put global activity_manager_constants power_check_max_cpu_3=25,power_check_max_cpu_4=25"
 # After the phone first comes up, the countdown waits this much longer: the desktop app is still bringing the
 # phone up to date (provision device-ready) and the window is still opening.
 STARTUP_GRACE_SECONDS = 120
@@ -115,14 +128,17 @@ async def _sleep_later(slot, delay):
             return
         async with locks[slot]:
             state[slot] = OFF  # first: a wake that cuts in must send its commands
-            # Home first, so no app is left in front, drawing, when the screen comes back.
-            await core.adb(slot, "shell", "input keyevent KEYCODE_HOME; input keyevent KEYCODE_SLEEP", timeout=10)
+            off = f"{SCREEN_OFF}; {KEEP_WORKING}"
+            await core.adb(slot, "shell", off if settings.phone_doze_seconds else f"{off}; {NO_DOZE}", timeout=10)
+        if not settings.phone_doze_seconds:
+            return
         await asyncio.sleep(settings.phone_doze_seconds)
         if holds[slot] or leased(slot):
             return
         async with locks[slot]:
             state[slot] = DOZING
-            await core.adb(slot, "shell", doze_pace() + "dumpsys deviceidle force-idle deep", timeout=10)
+            await core.adb(slot, "shell", "dumpsys deviceidle enable all >/dev/null; " + doze_pace() + "dumpsys deviceidle force-idle deep",
+                           timeout=10)
         # Dozing on (phone_trim_after_seconds): the emulator's memory goes back to this computer, and again now and
         # then as it creeps back. Not sooner: what was handed back may have to be read from disk at the wake, which
         # makes the phone slow just when it is wanted. A wake cancels this task, so it stops as soon as anything

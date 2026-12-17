@@ -28,8 +28,14 @@
 .companion .titlebar { -webkit-app-region: no-drag; }
 .companion .side-resize { display: none; }
 
+/* The drawer's backdrop exists only on a phone. Wider, the list is a column and the backdrop must not be drawn at all:
+   it sits inside the .body grid, so as a plain block it would take the conversation's column and push the
+   conversation into the empty phone column, out of sight. */
+.companion .side-backdrop { display: none; }
+
 /* On a phone the task list is a drawer over the conversation, opened from the title bar. */
 @media (max-width: 720px) {
+  .companion .side-backdrop { display: block; }
   .companion .toggle-side { display: inline-flex; }
   .companion .side {
     display: flex; position: fixed; top: var(--titlebar); left: 0; bottom: 0; z-index: var(--z-drawer); width: min(84vw, 320px);

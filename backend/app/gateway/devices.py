@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from ..android import TIME_ZONE, google_accounts
 from ..bridge.ops import PACKAGE, OpError
 from ..config import settings
-from . import core, history, scope, signin, sleep, watch
+from . import core, history, memory, scope, signin, sleep, watch
 
 router = APIRouter()
 
@@ -105,9 +105,11 @@ async def device_updates(request: Request):
 
 
 async def became_ready(slot):
-    """A phone has just come up (or back): the countdown to sleep allows for the desktop app's update, the computer's
-    location goes back in, and its Google accounts are read. Its sleep state is forgotten: the first wake after a
+    """A phone has just come up (or back, or this process has just started): Windows is told to keep its memory, the
+    countdown to sleep allows for the desktop app's update, the computer's location goes back in, and its Google
+    accounts are read. Its sleep state is forgotten: the first wake after a
     boot checks everything, Chrome's browser too, as for a phone just started on demand."""
+    await memory.keep(core.slots[slot])
     sleep.forget(slot)
     sleep.idle(slot, settings.phone_sleep_seconds + sleep.STARTUP_GRACE_SECONDS)
     if slot in locations:

@@ -11,13 +11,15 @@ How, measured on a test phone:
   made current while Chrome is in the background cannot be put back over DevTools.
 - The tab loads google.com/robots.txt (tiny, and on google.com), then fetches each results page from there and
   parses it without showing it (google_results.js): about 0.2 s to open and 0.5 s for the searches together.
-  When Google answers with its JavaScript check instead (now and then, a fetched page cannot pass it), the tab
-  loads one real results page, whose script passes it (about 0.75 s), and those queries are fetched again.
+  When Google answers with its JavaScript check instead (now and then, and after Chrome was stopped; a fetched page
+  cannot pass it), those queries' results pages are loaded for real, each in a hidden tab of its own, where their
+  script passes it, and read there (`loaded`): 3 s, or up to 7 when Google takes its time over the check. Chrome
+  keeps the pass in its cookies for later searches.
   A card Google draws by script (the weather, a score) is only its title in a fetched page: that query's page
   is loaded in the tab and read as shown (about 1 s more, for that query only).
-- A sleeping phone is in deep Doze (sleep.py), which cuts apps off the network, and Android's cached-app
-  freezer stops Chrome's processes, so DevTools does not answer. Each look-up first unfreezes them and gives
-  Chrome a short network pass (`deviceidle tempwhitelist`), without waking the screen. Android freezes them
+- Android's cached-app freezer stops Chrome's processes, so DevTools does not answer, and a phone in deep Doze
+  (sleep.py, when that is on) cuts apps off the network. Each look-up first unfreezes them and gives Chrome a short
+  network pass (`deviceidle tempwhitelist`), without waking the screen. Android freezes them
   again about ten seconds later on its own, so they are unfrozen again every few seconds for as long as the
   connection is used.
 - Chrome is waited for, not given up on (`reach`). After a long sleep the phone's memory is back with this
@@ -59,7 +61,10 @@ ANSWER_SECONDS = 2  # one ask of Chrome's DevTools socket
 UNFREEZE_EVERY = 4  # seconds: Android freezes a cached Chrome again about ten seconds after it was unfrozen
 AGAIN_WITHIN = 30  # seconds from its start in which a search that Chrome dropped is made again
 SEARCH_SECONDS = 10
-SHOW_SECONDS = 5  # a results page loaded in the hidden tab (Google's JavaScript check, a card drawn by script)
+SHOW_SECONDS = 5  # a results page loaded in the hidden tab, for a card drawn by script
+PAGES_SECONDS = 10  # results pages loaded for real: Google's JavaScript check can take 7 of them
+PAGES_AT_ONCE = 3  # of those: each is a whole page, scripts and all
+PAGE_SETTLES = 1.5  # seconds a page whose results are in may go on loading before it is read as it is
 CARD_SECONDS = 2.5  # for a card drawn by script to appear once the results are in
 SHOWN_CARDS = 2  # queries whose card is read from the page as shown, one after another
 
@@ -289,11 +294,43 @@ async def hidden_tab(slot, chrome, url):
         return (await chrome.call("Target.createTarget", asked))["targetId"]
 
 
+def results_page(query):
+    return f"https://www.google.com/search?q={quote_plus(query)}"
+
+
+async def loaded(slot, chrome, queries):
+    """Each query's answer read from its results page loaded for real, a hidden tab each, all at the same time; None
+    for one whose results did not come within PAGES_SECONDS."""
+    answers, tabs, came = [None] * len(queries), [], {}
+    try:
+        for query in queries:
+            target = await hidden_tab(slot, chrome, results_page(query))
+            tabs.append([target, None])
+            tabs[-1][1] = (await chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
+        deadline = time.monotonic() + PAGES_SECONDS
+        while None in answers and time.monotonic() < deadline:
+            for n, (_, session) in enumerate(tabs):
+                if answers[n] is not None:
+                    continue
+                with contextlib.suppress(WebUnavailable, TimeoutError):  # between documents nothing answers
+                    state = await chrome.evaluate(session, "document.querySelector('#rso') && document.readyState", timeout=1)
+                    if not state or (state == "loading" and time.monotonic() - came.setdefault(n, time.monotonic()) < PAGE_SETTLES):
+                        continue
+                    [answer] = await chrome.evaluate(session, f"({READER})(null, {RESULTS}, true)", timeout=3) or [None]
+                    if isinstance(answer, dict) and (answer.get("results") or state == "complete"):
+                        answers[n] = answer
+            await asyncio.sleep(0.1)
+    finally:
+        for target, _ in tabs:
+            with contextlib.suppress(Exception):
+                await chrome.call("Target.closeTarget", {"targetId": target}, timeout=2)
+    return answers
+
+
 async def show(chrome, session, query):
-    """Load the query's results page in the hidden tab, scripts and all, until its results are there. That passes
-    Google's JavaScript check, which a fetched page never runs (the pass stays in Chrome's cookies), and draws the
+    """Load the query's results page in the hidden tab, scripts and all, until its results are there: that draws the
     cards Google draws by script (the weather). About 0.75 s."""
-    await chrome.call("Page.navigate", {"url": f"https://www.google.com/search?q={quote_plus(query)}"}, session=session)
+    await chrome.call("Page.navigate", {"url": results_page(query)}, session=session)
     deadline = time.monotonic() + SHOW_SECONDS
     while time.monotonic() < deadline:
         with contextlib.suppress(WebUnavailable, TimeoutError):  # between documents nothing answers
@@ -346,12 +383,9 @@ async def google(slot, queries):
                                             timeout=SEARCH_SECONDS) or []
             answers = await refetched(chrome, session, READER, RESULTS, queries, answers)
             checked = [n for n, a in enumerate(answers) if isinstance(a, dict) and a.get("check")]
-            if checked:
-                await show(chrome, session, queries[checked[0]])
-                again = await chrome.evaluate(session, f"({READER})({json.dumps([queries[n] for n in checked])}, {RESULTS})",
-                                              timeout=SEARCH_SECONDS) or []
-                for n, answer in zip(checked, again):
-                    answers[n] = answer
+            for some in (checked[at:at + PAGES_AT_ONCE] for at in range(0, len(checked), PAGES_AT_ONCE)):
+                for n, answer in zip(some, await loaded(slot, chrome, [queries[n] for n in some]), strict=True):
+                    answers[n] = answer or answers[n]
             # A card Google draws by script (the weather) is only its title in a fetched page: read it as shown.
             for n in [n for n, a in enumerate(answers) if isinstance(a, dict) and a.get("drawn")][:SHOWN_CARDS]:
                 if (shown := await read_shown(chrome, session, queries[n])) and not shown.get("error"):

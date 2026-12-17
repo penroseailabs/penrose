@@ -317,6 +317,29 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 /* A surface's own text is drawn as rich text inside it: no second set of margins. */
 .relay .surface-card p, .relay .surface-card h1, .relay .surface-card h2, .relay .surface-card h3, .relay .surface-card h4 { margin: 0; }
 .relay .surface-card[inert] { opacity: 0.72; }
+/* A borderless button opens a page (`openUrl`). Around a row or column it is the card's own tap: the whole width, its
+   content as laid out, no box of its own. Around a few words it is a link, coloured as the reply's links are. */
+.relay .surface-card .a2ui-button.a2ui-button-borderless { box-shadow: none; background: none; text-align: left; border-radius: var(--r-3); }
+.relay .surface-card .a2ui-button.a2ui-button-borderless:has(> a2ui-basic-row, > a2ui-basic-column) { display: block; width: 100%; }
+.relay .surface-card .a2ui-button.a2ui-button-borderless:has(> a2ui-basic-row, > a2ui-basic-column):hover { background: color-mix(in oklab, var(--accent) 7%, transparent); }
+.relay .surface-card .a2ui-button.a2ui-button-borderless:has(> a2ui-basic-text) {
+  --_a2ui-text-color: var(--accent-ink); font-size: var(--fs-2); padding: 2px 8px; border-radius: 7px;
+  background: var(--accent-soft); transition: background 0.15s, box-shadow 0.15s;
+}
+.relay .surface-card .a2ui-button.a2ui-button-borderless:has(> a2ui-basic-text):hover {
+  background: color-mix(in oklab, var(--accent) 18%, var(--elevated));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 28%, transparent);
+}
+/* A surface's picture (components/SurfaceImage.tsx): a box of its variant's shape, filled while it loads. */
+.relay .simg { display: block; flex: none; overflow: hidden; border-radius: var(--r-3); background: var(--fill); }
+.relay .simg img { display: block; width: 100%; height: 100%; }
+.relay .simg.loading { animation: surface-wait 1.2s ease-in-out infinite alternate; }
+.relay .simg-icon { width: 24px; height: 24px; border-radius: var(--r-1); }
+.relay .simg-avatar { width: 40px; height: 40px; border-radius: 50%; }
+.relay .simg-smallFeature { width: 96px; aspect-ratio: 4 / 3; }
+.relay .simg-mediumFeature { width: 100%; aspect-ratio: 16 / 9; max-height: 200px; }
+.relay .simg-largeFeature { width: 100%; aspect-ratio: 16 / 9; max-height: 320px; }
+.relay .simg-header { width: 100%; height: 160px; }
 /* A surface still being written, before its first component is known. */
 .relay .surface-wait { height: 54px; margin: 6px 0 10px; border-radius: var(--r-4); background: var(--fill); animation: surface-wait 1.2s ease-in-out infinite alternate; }
 @keyframes surface-wait { from { opacity: 0.45; } to { opacity: 1; } }

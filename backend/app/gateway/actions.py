@@ -1,11 +1,15 @@
 """Acting on a leased phone: the bridge inside its apps, the ops lane, and plain input (taps, keys, text, adb)."""
 
+import asyncio
 import contextlib
+import json
 import re
 import shlex
 import typing
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ..bridge.devices import DeviceError
@@ -76,7 +80,14 @@ async def bridge(slot: str, body: BridgeRequest):
     except DeviceError as exc:
         raise HTTPException(502, str(exc)) from None
     secrets = core.redactions[slot]
-    return core.scrub(result, secrets) if secrets else result
+    # Read here: values are added on this loop. A Redactions, or plain values (as core.scrub takes them).
+    found = (list(secrets.patterns()) if isinstance(secrets, core.Redactions) else [(s, None) for s in secrets]) if secrets else []
+
+    def encoded():
+        return json.dumps(core._scrub(result, found) if found else result, default=jsonable_encoder)
+
+    # A look is a few hundred KB: scrubbed and encoded in a thread, not on the loop every other request shares.
+    return Response(await asyncio.to_thread(encoded), media_type="application/json")
 
 
 @router.get("/notifications/events")

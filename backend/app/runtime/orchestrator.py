@@ -17,6 +17,7 @@ message). What may not share a turn follows from what each call needs to have re
 import asyncio
 import contextlib
 import time
+from pathlib import Path
 
 import httpx
 
@@ -37,6 +38,7 @@ from ..tools.orchestrator import (
     RememberFindings,
     RunStep,
     SetPlan,
+    WriteFile,
     gmail_search,
 )
 from ..tools.recall import searched
@@ -66,6 +68,13 @@ REPORTED = {"completed": "done", "failed": "failed", "needs_input": "needs_input
 
 
 MAX_RESTARTS = 2  # decisions started over in a row for the user's new messages
+# Google that does not answer costs each look-up half a minute, and an agent that only reads "not searched" words the
+# same question anew: seven look-ups and four minutes on 2026-12-17, for what the first had already found. So it is told
+# what to do instead, and after GOOGLE_TRIES look-ups without an answer Google is left out of the next ones for a while.
+GOOGLE_TRIES = 2
+GOOGLE_REST_SECONDS = 120
+GOOGLE_SILENT = ("Other words will not change that: answer now from what you already have and name what is missing, or, "
+                 "if the answer turns on it, read the page itself in a step.")
 LOOKUP_CHARS = 3000  # of one query's phone results, and of its Google results: the best matches come first
 # Gmail was asked for a query and its servers gave no answer (the home app's `mail`): what the look-up says then,
 # in a field of its own, so "no such email" and "could not look" are never read as the same thing.
@@ -385,14 +394,25 @@ class Orchestrator:
         plain = [q for q in queries if q not in mail_only]
         email = email or bool(mail_only)
         phone, web, play, browsed, problem, web_problem, play_problem, history_problem = {}, {}, {}, {}, None, None, None, None
+        kept, chat_id = self.runner.store, state["chat_id"]
+
+        def local():
+            """Earlier conversations and the phone's notifications, per query (a Gmail search has neither)."""
+            return {q: (kept.search_history(q, limit=5, exclude_chat=chat_id),
+                        notifications.search(kept, q, exclude_chat=chat_id)) for q in plain}
+
+        # The database's searches run in a thread while the phone's go out: they wait for nothing the phone finds.
+        local_found = asyncio.ensure_future(asyncio.to_thread(local))
         if not (slot := await self.runner.search_slot(state)):
             problem = web_problem = play_problem = "no phone is running"
         else:
             devices = self.runner.devices
             store = [devices.play_search(slot, plain)] if apps and plain else []
+            silent = state.get("google_silent") or {"times": 0, "at": 0}
+            resting = silent["times"] >= GOOGLE_TRIES and time.time() - silent["at"] < GOOGLE_REST_SECONDS
             home, google, visited, *store = await asyncio.gather(
                 devices.home_search(slot, queries, email=email),
-                devices.web_search(slot, plain) if plain else asyncio.sleep(0, []),
+                devices.web_search(slot, plain) if plain and not resting else asyncio.sleep(0, []),
                 devices.history_search(slot, plain) if settings.history_lookup and plain else asyncio.sleep(0, []),
                 *store, return_exceptions=True)
             if store and isinstance(store[0], BaseException):
@@ -416,9 +436,15 @@ class Orchestrator:
             if isinstance(google, BaseException):
                 if not isinstance(google, DeviceError):
                     raise google
-                web_problem = safe_error(google)
+                state["google_silent"] = {"times": silent["times"] + 1, "at": time.time()}
+                web_problem = f"{safe_error(google)} {GOOGLE_SILENT}"
+            elif resting:
+                web_problem = f"Google did not answer the last {silent['times']} look-ups. {GOOGLE_SILENT}"
             else:
                 web = {r["query"]: r for r in google}
+                if plain:
+                    state.pop("google_silent", None)
+        here = await local_found
         results, chats, unseen = [], {}, []
         for query in queries:
             result = {"query": query}
@@ -453,12 +479,12 @@ class Orchestrator:
                 result["history"] = lines
             # A conversation is listed once, under the first query that found it: the queries of one look-up are
             # mostly wordings of the same thing, and found the same conversations again.
-            earlier = [c for c in self.runner.store.search_history(query, limit=5, exclude_chat=state["chat_id"])
-                       if c["chat_id"] not in chats]
+            found_earlier, leads = here[query]
+            earlier = [c for c in found_earlier if c["chat_id"] not in chats]
             if earlier:
                 result["earlier_conversations"] = earlier
                 chats.update({c["chat_id"]: c for c in earlier})
-            if leads := notifications.search(self.runner.store, query, exclude_chat=state["chat_id"]):
+            if leads:
                 result["notifications"] = leads
             results.append(result)
         state.setdefault("looked_up", []).append(results)
@@ -529,19 +555,72 @@ class Orchestrator:
         """Keep a file the orchestrator wrote as a file of the chat, and show it there at once: a message of its
         own that carries it, as a call's recording has (runtime/call.py). The journal gives its ref, so a later turn
         can put it on the phone for a step that sends it. A .pdf is its page, printed (attachments.pdf_of); when
-        that cannot be done the journal says why, and nothing is kept."""
+        that cannot be done the journal says why, and nothing is kept. A page shows pictures by ref (`image:N`,
+        `file:N`), put in it here (attachments.with_pictures). An .html page is first looked at on the phone
+        (`look_at_page`): the first time a name shows problems there it is not kept, and the journal lists them so
+        the next turn writes it again with them fixed; the second time it is kept, with what is left said. A file
+        that is not kept prepared nothing, so writing it again is no repeat (decide)."""
         state, store = self.state, self.runner.store
+        ext = attachments.extension(name)
         try:
-            printed = await attachments.pdf_of(content) if attachments.extension(name) in attachments.PRINTED else None
+            page = attachments.with_pictures(content, self.picture_bytes) if ext in attachments.PAGES else content
+            seen = await self.look_at_page(page) if ext in attachments.PAGES - attachments.PRINTED else None
+            looked = state.setdefault("pages_looked_at", [])
+            if seen and seen["problems"] and name not in looked:
+                looked.append(name)
+                self.prepared.discard(WriteFile)
+                log(state, f"did not keep {name}: looked at on the phone, {seen['seen']}, and a reader would trip on "
+                           f"this: {' | '.join(seen['problems'])}. Write it again, whole, under the same name, with "
+                           "these fixed.")
+                return
+            if ext in attachments.PRINTED:
+                printed = await attachments.pdf_of(page)
+            else:
+                printed = page.encode("utf-8") if page != content else None
             row = attachments.write(store, state["chat_id"], name, content, printed)
         except (OSError, attachments.Rejected) as exc:
+            self.prepared.discard(WriteFile)
             log(state, f"could not write {name}: {safe_error(exc)}")
             return
         message = store.message(state["chat_id"], "assistant", row["name"], source=attachments.WRITTEN_SOURCE,
                                 attachments=[row["id"]])
         store.event(state["id"], "file_written", {"message": message})
+        looked_line = ""
+        if seen:
+            left = seen["problems"] + seen["notes"]
+            looked_line = f" Looked at on the phone: {seen['seen']}" + (f"; still: {' | '.join(left)}" if left else ".")
         log(state, f"wrote {attachments.ref(row)} ({row['name']}, {attachments.size_text(row['size'])}): "
-                   "the user has it as a card in the chat")
+                   "the user has it as a card in the chat." + looked_line)
+
+    async def look_at_page(self, page):
+        """The page drawn at a phone's size in a hidden tab of the phone's Chrome and measured (gateway/pages.py
+        check_page): {"problems", "notes", "seen"}, or None when no phone is up or Chrome does not answer, in which
+        case the page is kept as it is."""
+        devices = self.runner.devices
+        slot = self.state.get("slot") or next((p["id"] for p in await devices.phones() if p.get("connected")), None)
+        if not slot:
+            return None
+        try:
+            return await devices.check_page(slot, page)
+        except DeviceError:
+            return None
+
+    def picture_bytes(self, ref):
+        """A picture a page may show, as image bytes, or None: one a subagent clipped in this chat (`image:N`: in
+        `pictures` for this task, or kept by an earlier one, so a page written again keeps its pictures), or a photo
+        of this chat (`file:N`)."""
+        state, store = self.state, self.runner.store
+        kind, n = ref.split(":")
+        if kind == "image":
+            rows = store.rows("SELECT jpeg FROM images WHERE id=? AND kind='clip' AND run_id IN "
+                              "(SELECT id FROM runs WHERE chat_id=?)", (int(n), state["chat_id"]))
+            return rows[0]["jpeg"] if rows else None
+        rows = store.rows("SELECT path FROM attachments WHERE id=? AND chat_id=? AND kind='image' AND done=1",
+                          (int(n), state["chat_id"]))
+        try:
+            return Path(rows[0]["path"]).read_bytes() if rows else None
+        except OSError:
+            return None
 
     async def put_on_phone(self, refs):
         """Put files of this chat (`file:N`) and pictures the subagents clipped (`image:N`) on the phone, by the route
@@ -841,6 +920,13 @@ class Orchestrator:
     async def subagent_brief(self, session):
         """The stable part of every subagent turn: the step, the shared context, the facts, the orchestrator's note."""
         runner, state, step = self.runner, self.state, session.step
+        # What a session reads from the phone once (its first turn, or after an install changed the apps): each its
+        # own call to the gateway, so together.
+        fix, signed_in, packages = await asyncio.gather(
+            runner.devices.location(state["slot"]) if session.location is None else _nothing(),
+            session.devices.accounts(session.slot, session.owner) if session.google is None else _nothing(),
+            runner.installed_apps(state) if session.packages is None else _nothing(),
+        )
         brief = {
             "task": state.get("context") or state["request"],
             "step": {k: step[k] for k in ("id", "goal", "app", "kind", "instructions", "done_when") if step.get(k)},
@@ -848,7 +934,6 @@ class Orchestrator:
         if state.get("facts"):
             brief["facts"] = state["facts"]
         if session.location is None:  # read once per session: the fix the phone was given
-            fix = await runner.devices.location(state["slot"])
             session.location = (
                 f"GPS at lat {fix['lat']:.4f}, lng {fix['lng']:.4f} (the user's computer's position, set on the "
                 "phone's GPS). This is where the user is: \"near me\", \"here\" and distances mean this point. "
@@ -887,10 +972,10 @@ class Orchestrator:
         if on_phone := attachments.phone_files(runner.store, state["chat_id"]):  # the user's files in the phone's folder
             brief["phone_files"] = on_phone
         if session.google is None:  # read once per session: the user signed in before the task
-            session.google = {"signed_in": await session.devices.accounts(session.slot, session.owner)}
+            session.google = {"signed_in": signed_in}
         brief["google_account"] = session.google
         if session.packages is None:  # first turn, or an install or ADB command may have changed them
-            session.packages = await runner.installed_apps(state)
+            session.packages = packages
             brief["installed_apps"] = installed_lines(session.packages) or "unavailable; check with adb shell pm list packages"
         if (app := step.get("app")) and app.get("package"):
             mine = next((a for a in session.packages if a["package"] == app["package"]), None)
@@ -900,3 +985,8 @@ class Orchestrator:
         if uncertain := [t["summary"] for t in step["turns"] if t.get("status") == "uncertain"]:
             brief["uncertain_actions"] = uncertain[-5:]
         return brief
+
+
+async def _nothing():
+    """In place of a read that is not needed this time (asyncio.gather above)."""
+    return None

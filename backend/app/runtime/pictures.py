@@ -156,11 +156,22 @@ def url_of(run_id, image_id, size=""):
     return f"/api/runs/{run_id}/images/{image_id}" + (f"#{found[1]}x{found[2]}" if found else "")
 
 
+SURFACE = re.compile(r"(<a2ui>\n.*?(?:\n</a2ui>|$))", re.S)
+
+
 def resolve(text, run_id, pictures):
     """The orchestrator's markdown with every `image:N` reference turned into the run's image URL. A bare
     reference becomes an image with its caption; a reference to a picture this run does not hold is dropped,
-    so the user never sees a broken image."""
+    so the user never sees a broken image. Inside a card (an `<a2ui>` block) a reference is an `Image`'s
+    address, so it becomes the URL alone, or nothing."""
     held = {int(REF.search(p["ref"]).group(1)): p for p in pictures if REF.search(p.get("ref", ""))}
+    if "<a2ui>" in text:
+        def address(match):
+            n = int(match.group(1))
+            return url_of(run_id, n, held[n].get("size", "")) if n in held else ""
+
+        parts = SURFACE.split(text)
+        return "".join(REF.sub(address, part) if i % 2 else resolve(part, run_id, pictures) for i, part in enumerate(parts))
 
     def image(match):
         caption, n = match.group(1), int(match.group(2))

@@ -12,7 +12,7 @@ from app.bridge.opscatalog import CATALOG, is_change
 from app.bridge.screen import options, render
 from app.device.driver import Driver
 from app.store import Store
-from phone import FakePhone, element, label, screen_of, snapshot
+from phone import FakePhone, element, field, label, screen_of, snapshot
 
 # --- a device whose adb answers from a script -------------------------------------------------------
 
@@ -525,6 +525,48 @@ async def test_read_text_reads_the_whole_text_in_parts():
     assert f"more characters after these (start={ops_module.LIST_CHARS})" in first["summary"]
     rest = await ops.run({"op": "read_text", "target": {"n": 1}, "start": ops_module.LIST_CHARS})
     assert rest["summary"].rstrip().endswith("preparationTime: 1 hrs") and "more characters" not in rest["summary"]
+
+
+async def test_read_text_reads_a_draft_in_a_web_editor_whole():
+    """Screen shows a web field's first words only; the page hands over the rest (a private field's never)."""
+    draft = "Dear team, the desk arrived with a broken leg. " * 200
+    body = {**field(2, "Message body"), "h": "cdp:e1:7", "dom": True, "text": draft[:300] + "…"}
+    ops, phone = lane(snapshot(body))
+
+    async def call(cmd, process=None, timeout=10, **args):
+        phone.calls.append((cmd, args["h"]))
+        return {"ok": True, "text": draft}
+
+    phone.call = call
+    first = await ops.run({"op": "read_text", "target": {"n": 1}})
+    assert first["ok"] and phone.calls == [("text", "cdp:e1:7")]
+    assert f"characters 1-{ops_module.LIST_CHARS} of {len(draft)}" in first["summary"]
+    rest = await ops.run({"op": "read_text", "target": {"n": 1}, "start": ops_module.LIST_CHARS})
+    assert "broken leg" in rest["summary"] and "more characters" not in rest["summary"]
+
+
+async def test_read_text_finds_an_apps_own_web_element_in_a_read_of_its_page():
+    """The bridge has no read of one element in an app's WebView: the page's own read holds its text."""
+    shown = {**field(2, "Compose email"), "h": 21, "dom": True, "text": "Dear team…"}
+    view = {"h": 9, "cls": "WebView", "webview": True, "b": [0, 0, 1080, 2000], "f": [], "c": [shown]}
+    ops, phone = lane(snapshot(view))
+
+    async def call(cmd, process=None, timeout=10, **args):
+        phone.calls.append((cmd, args["h"]))
+        return {"ok": True, "nodes": [{"h": 20, "c": [{**shown, "text": "Dear team, the whole draft."}]}]}
+
+    phone.call = call
+    result = await ops.run({"op": "read_text", "target": {"n": 1}})
+    assert result["ok"] and "Dear team, the whole draft." in result["summary"] and phone.calls == [("web_page", 9)]
+
+
+async def test_a_wait_for_nothing_gives_a_screen_that_never_keeps_still_back_to_be_read(monkeypatch):
+    monkeypatch.setattr(ops_module, "BARE_WAIT", 0.4)
+    ops, phone = lane(lambda done: screen_of(f"Frame {phone.reads}"))
+    started = ops_module.time.monotonic()
+    result = await ops.run({"op": "wait_for", "timeout": 5})
+    assert ops_module.time.monotonic() - started < 3
+    assert result["ok"] and not result["met"] and "read it as it is" in result["summary"]
 
 
 def http(url, body, kind="application/json"):

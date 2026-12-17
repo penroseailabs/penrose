@@ -523,6 +523,17 @@ function phoneSize() {
 // goes to qemu itself, so these stay last.
 const FAST_CLOCK_ARGS = process.platform === "win32" ? ["-qemu", "-append", "tsc=nowatchdog"] : [];
 
+// Windows: the phone's disks are read and written with Windows' own asynchronous I/O, not by the emulator's worker
+// threads. A worker ends after about ten seconds without work and the next disk access starts new ones, and the
+// emulator (37.3.10) keeps an event loop for every thread it ever started: 110,000 of them after three days. Its main
+// loop walks all of them on every turn while the phone's interrupts wait for it: 1,700 microseconds each where a fresh
+// emulator takes 20, so everything on the phone crawled, worse by the day, until searches in Chrome timed out
+// (2026-12-17). With native I/O there are no workers: the count stands still under the same disk load. The names are
+// the drives the emulator defines itself. These follow FAST_CLOCK_ARGS, whose -qemu hands them to qemu.
+const DISK_ARGS = process.platform === "win32"
+  ? ["system", "cache", "userdata", "encrypt", "vendor"].flatMap((drive) => ["-set", `drive.${drive}.aio=native`])
+  : [];
+
 // Windows: the emulator runs on a desktop of its own, never shown. The computer's OpenGL driver keeps a hidden
 // window for each of the phone's drawing surfaces, in a pool that grows as Android kills app processes, and on the
 // desktop the user works on each of those windows took 57 to 121 ms to make: the phone stopped drawing for 9 s to
@@ -590,7 +601,7 @@ async function startEmulator() {
   const args = ["-avd", androidStatus.avd, "-port", port, display, "-audio", "none", "-no-boot-anim", "-gpu", "host",
     ...graphics, "-memory", String(memory), "-cores", String(cores), "-dns-server", "1.1.1.1",
     "-grpc", String(Number(port) + 3000), "-grpc-use-token", "-crash-report-mode", "never", "-log-detailed",
-    ...FAST_CLOCK_ARGS];
+    ...FAST_CLOCK_ARGS, ...DISK_ARGS];
   const startLine = `\n--- ${new Date().toISOString()} emulator ---\n`;
   const env = { ...process.env, ANDROID_AVD_HOME: androidStatus.avd_home, ANDROID_HOME: androidStatus.sdk,
     ANDROID_SDK_ROOT: androidStatus.sdk };

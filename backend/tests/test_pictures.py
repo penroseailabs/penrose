@@ -84,6 +84,16 @@ def test_references_become_the_runs_image_urls_and_unknown_ones_are_dropped():
     assert pictures.resolve("no pictures here", "run1", []) == "no pictures here"
 
 
+def test_a_reference_inside_a_card_becomes_the_bare_url():
+    """In an <a2ui> block a reference is an Image's address: the URL alone, or nothing; the markdown around it as before."""
+    held = [{"ref": "image:3", "caption": "Poster", "size": "540×800"}]
+    text = 'See image:3\n\n<a2ui>\nroot = Card(Row([Image("image:3", "Poster"), Image("image:9")]))\n</a2ui>\n\nDone.'
+    out = pictures.resolve(text, "r1", held)
+    assert 'Image("/api/runs/r1/images/3#540x800", "Poster"), Image("")' in out
+    assert "See ![Poster](/api/runs/r1/images/3#540x800)" in out
+    assert "![" not in out.split("<a2ui>")[1].split("</a2ui>")[0]
+
+
 def test_a_line_of_pictures_becomes_a_paragraph_of_its_own():
     held = [{"ref": "image:1", "caption": "a"}, {"ref": "image:2", "caption": "b"}]
     text = "Two colours:\n![Black](image:1) ![Grey](image:2)\nNothing was ordered.\n- a list item with ![inline](image:1)"

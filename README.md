@@ -1,14 +1,14 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.webp">
-    <img src="docs/readme/hero-light.webp" alt="penrose. Give your agent a phone." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.avif">
+    <img src="docs/readme/hero-light.avif" alt="penrose. Give your agent a phone." width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/button-download-dark.webp"><img src="docs/readme/button-download-light.webp" alt="Download penrose" height="50"></picture></a>
-  <a href="#how-it-works"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/button-how-dark.webp"><img src="docs/readme/button-how-light.webp" alt="How it works" height="50"></picture></a>
-  <a href="#bring-your-own-agent"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/button-agent-dark.webp"><img src="docs/readme/button-agent-light.webp" alt="Use it from Claude Code" height="50"></picture></a>
+  <a href="../../releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/button-download-dark.avif"><img src="docs/readme/button-download-light.avif" alt="Download penrose" height="50"></picture></a>
+  <a href="#how-it-works"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/button-how-dark.avif"><img src="docs/readme/button-how-light.avif" alt="How it works" height="50"></picture></a>
+  <a href="#bring-your-own-agent"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/button-agent-dark.avif"><img src="docs/readme/button-agent-light.avif" alt="Use it from Claude Code" height="50"></picture></a>
 </p>
 
 <p align="center"><sub>Free and open source&nbsp;&nbsp;·&nbsp;&nbsp;No extra phone to buy&nbsp;&nbsp;·&nbsp;&nbsp;Windows and macOS, with Linux in preview</sub></p>
@@ -25,8 +25,8 @@ beside the AI that uses it.<br>No second device, no cables, nothing to buy: the 
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/setup-dark.webp">
-    <img src="docs/readme/setup-light.webp" alt="Where penrose runs. On the left, your own phone, iPhone or Android, with the penrose app: you type or talk to it from anywhere. In the middle, an end-to-end encrypted link that only your phone and your computer can read. On the right, your computer at home, where penrose's agents and their own Android phone run side by side; the agent is tapping Reserve in a restaurant app. Below: no extra phone to buy; no penrose servers, no account with us; only the AI model you chose sees a task, on your own key." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/setup-dark.avif">
+    <img src="docs/readme/setup-light.avif" alt="Where penrose runs. On the left, your own phone, iPhone or Android, with the penrose app: you type or talk to it from anywhere. In the middle, an end-to-end encrypted link that only your phone and your computer can read. On the right, your computer at home, where penrose's agents and their own Android phone run side by side; the agent is tapping Reserve in a restaurant app. Below: no extra phone to buy; no penrose servers, no account with us; only the AI model you chose sees a task, on your own key." width="100%">
   </picture>
 </p>
 
@@ -65,8 +65,8 @@ already have: say it once, the way you’d say it to a friend, and get on with y
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/day-dark.webp">
-    <img src="docs/readme/day-light.webp" alt="Four moments in a day. 7:40 am, over coffee: 'What did I miss?' and a three-line catch-up. 12:15 pm, between meetings: the usual groceries reordered for Saturday, with a question about the oat milk. 5:40 pm, in the pickup line: a table for six booked for Friday and the group chat told. 9:10 pm, on the couch: a return started for a cracked blender." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/day-dark.avif">
+    <img src="docs/readme/day-light.avif" alt="Four moments in a day. 7:40 am, over coffee: 'What did I miss?' and a three-line catch-up. 12:15 pm, between meetings: the usual groceries reordered for Saturday, with a question about the oat milk. 5:40 pm, in the pickup line: a table for six booked for Friday and the group chat told. 9:10 pm, on the couch: a return started for a cracked blender." width="100%">
   </picture>
 </p>
 
@@ -79,8 +79,8 @@ accounts you already have: your order history, your saved addresses, your points
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/ask-dark.webp">
-    <img src="docs/readme/ask-light.webp" alt="A conversation in penrose: asked to reorder last week's groceries, penrose opens the order, adds 10 of 11 items, picks the Saturday slot, then stops to ask before swapping the out-of-stock oat milk." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/ask-dark.avif">
+    <img src="docs/readme/ask-light.avif" alt="A conversation in penrose: asked to reorder last week's groceries, penrose opens the order, adds 10 of 11 items, picks the Saturday slot, then stops to ask before swapping the out-of-stock oat milk." width="100%">
   </picture>
 </p>
 
@@ -158,8 +158,8 @@ Google Play, the way you always have, and penrose uses them.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/call-dark.webp">
-    <img src="docs/readme/call-light.webp" alt="Asked to call a restaurant on WhatsApp about a table for six on Friday, penrose calls, says it is penrose calling for Alex, asks, repeats the answer back, and reports: they can seat six at 6:45 or 8:15." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/call-dark.avif">
+    <img src="docs/readme/call-light.avif" alt="Asked to call a restaurant on WhatsApp about a table for six on Friday, penrose calls, says it is penrose calling for Alex, asks, repeats the answer back, and reports: they can seat six at 6:45 or 8:15." width="100%">
   </picture>
 </p>
 
@@ -181,8 +181,8 @@ back to you. When it hangs up, you get the answer and the conversation, word for
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/features-dark.webp">
-    <img src="docs/readme/features-light.webp" alt="Six promises: asks before it spends; never sees your passwords; can't do what you'd regret; checks its own work; hands the phone back; stays in your house." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/features-dark.avif">
+    <img src="docs/readme/features-light.avif" alt="Six promises: asks before it spends; never sees your passwords; can't do what you'd regret; checks its own work; hands the phone back; stays in your house." width="100%">
   </picture>
 </p>
 
@@ -206,8 +206,8 @@ tapping a half-loaded one, and where you’d tap five times, it jumps straight t
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/sees-dark.webp">
-    <img src="docs/readme/sees-light.webp" alt="Side by side: a grocery app on the phone, and the same screen as the agent reads it, as numbered elements, followed by 'relay phone tap 14' and what changed." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/sees-dark.avif">
+    <img src="docs/readme/sees-light.avif" alt="Side by side: a grocery app on the phone, and the same screen as the agent reads it, as numbered elements, followed by 'relay phone tap 14' and what changed." width="100%">
   </picture>
 </p>
 
@@ -217,8 +217,8 @@ tapping a half-loaded one, and where you’d tap five times, it jumps straight t
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-dark.webp">
-    <img src="docs/readme/how-light.webp" alt="You ask in plain words. A front desk answers simple questions at once or hands on to your agent, which plans the steps and gives each one to a fresh pair of hands on the phone. A verifier checks every claim on the phone, and a memory keeps notes you can read." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-dark.avif">
+    <img src="docs/readme/how-light.avif" alt="You ask in plain words. A front desk answers simple questions at once or hands on to your agent, which plans the steps and gives each one to a fresh pair of hands on the phone. A verifier checks every claim on the phone, and a memory keeps notes you can read." width="100%">
   </picture>
 </p>
 
@@ -232,8 +232,8 @@ remembering: your usual order, your people, how you write. Memories are plain no
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/pocket-dark.webp">
-    <img src="docs/readme/pocket-light.webp" alt="The penrose phone app in a voice conversation: 'What did I miss this morning?' and a spoken summary. It rings when it needs you, and links to your computer with one QR code, end-to-end encrypted." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/pocket-dark.avif">
+    <img src="docs/readme/pocket-light.avif" alt="The penrose phone app in a voice conversation: 'What did I miss this morning?' and a spoken summary. It rings when it needs you, and links to your computer with one QR code, end-to-end encrypted." width="100%">
   </picture>
 </p>
 

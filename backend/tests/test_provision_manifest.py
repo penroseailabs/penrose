@@ -13,6 +13,7 @@ def assets(tmp_path):
     (tmp_path / "relay-autoscope.zip").write_bytes(b"zip v1")
     (tmp_path / "relay-home.apk").write_bytes(b"home v1")
     (tmp_path / "relay-device-profile.sh").write_bytes(b"#!/system/bin/sh\n")
+    (tmp_path / "relay-graphics.sh").write_bytes(b"#!/system/bin/sh\n")
     return tmp_path
 
 
@@ -28,7 +29,7 @@ def test_the_shipped_manifest_lists_what_the_desktop_app_bundles(assets):
     (assets / "manifest.json").write_text(json.dumps(shipped))
     expected = manifest.expected(assets)
     assert {a["file"] for a in expected["artifacts"]} == {
-        "relay-bridge.apk", "relay-autoscope.zip", "relay-home.apk", "relay-device-profile.sh",
+        "relay-bridge.apk", "relay-autoscope.zip", "relay-home.apk", "relay-device-profile.sh", "relay-graphics.sh",
     }
     assert [a["id"] for a in expected["artifacts"] if a.get("home")] == ["relay-home"]
     for artifact in expected["artifacts"]:  # each one is actually bundled

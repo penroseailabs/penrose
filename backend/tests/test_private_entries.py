@@ -2,6 +2,8 @@
 see their number and label only; the runtime types a value where an agent writes {private:N}, and the gateway
 hides it from every read after, also when the app shows it regrouped."""
 
+import json
+
 from app import gateway
 from app.gateway.core import Redactions, scrub
 from app.models import PRIVATE_MARK
@@ -117,7 +119,7 @@ async def test_the_gateway_hides_a_privately_typed_text_from_then_on(monkeypatch
                                          args={"h": 4, "text": CARD}, private=True)
     await gateway.actions.bridge("device-1", body)
     assert phone.seen == [("set_text", "com.x", {"h": 4, "text": CARD})]
-    read = await gateway.actions.bridge("device-1", gateway.actions.BridgeRequest(owner="o", method="snapshot_display"))
+    read = json.loads((await gateway.actions.bridge("device-1", gateway.actions.BridgeRequest(owner="o", method="snapshot_display"))).body)
     assert read["windows"][0]["nodes"][0]["text"] == PRIVATE_MARK
 
 

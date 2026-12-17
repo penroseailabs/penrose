@@ -12,6 +12,7 @@
  */
 
 import { Handshake, HandshakeError, Session, unb64 } from "./crypto";
+import { keep as keepOffline, kept as keptOffline, keeps as offlineKeeps, sync as syncOffline } from "./offline";
 
 export type TunnelState =
   | "connecting" // to the coordinator
@@ -443,6 +444,10 @@ async function kept(): Promise<Cache | null> {
 /** Route the app's `/api` traffic through the tunnel. */
 export function installShims(tunnel: Tunnel) {
   const realFetch = window.fetch.bind(window);
+  // Each time the link comes up, the conversations kept on this phone catch up with the computer.
+  const catchUp = () => tunnel.state === "linked" && void syncOffline(tunnel);
+  tunnel.addEventListener("change", catchUp);
+  catchUp();
   window.fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (!url.startsWith("/api/")) return realFetch(input, init);
@@ -457,13 +462,20 @@ export function installShims(tunnel: Tunnel) {
         body = init.body;
       }
     }
+    const method = (init?.method || "GET").toUpperCase();
+    // A conversation kept on this phone (offline.ts): without the link it is read from there at once.
+    const offline = method === "GET" && offlineKeeps(url);
     try {
-      const method = (init?.method || "GET").toUpperCase();
+      if (offline && tunnel.state !== "linked") {
+        const stored = await keptOffline(url).catch(() => null);
+        if (stored) return stored;
+      }
       const store = method === "GET" ? await kept().catch(() => null) : null;
       const hit = await store?.match(url);
       if (hit && Number(hit.headers.get(KEPT_UNTIL)) > Date.now()) return hit;
       const result = await tunnel.request(method, path, body);
       const json = typeof result.body === "string" ? result.body : JSON.stringify(result.body);
+      if (offline && result.status === 200) keepOffline(url, json).catch(() => {});
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       const age = Number(/max-age=(\d+)/.exec(result.cache || "")?.[1]);
       if (store && age > 0 && (result.status === 200 || result.status === 404)) {
@@ -472,6 +484,10 @@ export function installShims(tunnel: Tunnel) {
       }
       return new Response(json, { status: result.status, headers });
     } catch (error) {
+      if (offline) {
+        const stored = await keptOffline(url).catch(() => null);
+        if (stored) return stored;
+      }
       const detail = error instanceof Error ? error.message : WAITING;
       return new Response(JSON.stringify({ detail }), { status: 503, headers: { "Content-Type": "application/json" } });
     }

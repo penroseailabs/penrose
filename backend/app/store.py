@@ -441,7 +441,9 @@ class Store:
             else:
                 db.close()
             if (took := time.monotonic() - began) >= SLOW_SECONDS:
-                log.warning("A database transaction took %.1f s (%s)", took, caller())
+                # With the time (the services' logs carry none), to match a slow spell with what else ran then.
+                log.warning("%s A database transaction took %.1f s (%s)", datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            took, caller())
 
     def close(self):
         """Close this thread's idle connection."""

@@ -5,6 +5,7 @@ import { MessageProcessor, type SurfaceModel } from "@a2ui/web_core";
 import { surfaceCatalog } from "../lib/surfaceCatalog";
 import Rich from "./Rich";
 import { Source, SurfaceActions } from "./Surface";
+import { surfaceImage } from "./SurfaceImage";
 
 /**
  * Draws one A2UI surface from its A2UI Express source (components/Surface.tsx loads this on demand).
@@ -16,6 +17,11 @@ import { Source, SurfaceActions } from "./Surface";
  */
 const generator = new A2uiGenerator([new CatalogConfig(surfaceCatalog)], undefined, new ExpressFormatFactory());
 const reader = generator.createProcessor({ "1.0": { supportedCatalogIds: [surfaceCatalog.id] } });
+// What draws it: the same catalog (and id), with `Image` drawn by the app (SurfaceImage.tsx), never from the address
+// the model wrote.
+const drawn = surfaceCatalog.copyWith({
+  components: [...surfaceCatalog.components.values()].map((component) => (component.name === "Image" ? surfaceImage : component)),
+});
 
 type Action = { name: string; context?: Record<string, unknown>; userMessage?: string };
 
@@ -34,7 +40,7 @@ export function actionMessage({ name, context, userMessage }: Action): string {
 type Drawing = { renderer: MessageProcessor; answer: StreamedAnswer; fed: string; closed: boolean };
 
 function begin(onAction: (action: Action) => void): Drawing {
-  const renderer = new MessageProcessor([surfaceCatalog], (action) => onAction(action as Action));
+  const renderer = new MessageProcessor([drawn], (action) => onAction(action as Action));
   return { renderer, answer: new StreamedAnswer(reader, { renderer }), fed: "", closed: false };
 }
 

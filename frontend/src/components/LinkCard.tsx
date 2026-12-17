@@ -45,7 +45,7 @@ export function SiteMark({
 // One read per address for as long as the window lives; a link with nothing to show is remembered too.
 const previews = new Map<string, Promise<Preview | null>>();
 
-function loadPreview(href: string): Promise<Preview | null> {
+export function loadPreview(href: string): Promise<Preview | null> {
   let found = previews.get(href);
   if (!found) {
     found = fetch(`/api/link-preview?url=${encodeURIComponent(href)}`)

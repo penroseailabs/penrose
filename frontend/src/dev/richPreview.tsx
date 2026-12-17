@@ -34,7 +34,9 @@ window.fetch = async (input, init) => {
 function fakePreview(path: string) {
   const href = new URLSearchParams(path.split("?")[1] || "").get("url") || "";
   const host = new URL(href).hostname.replace(/^www\./, "");
-  return { url: href, host, site: null, title: `A page on ${host}`, description: "What the page says about itself.", image: null };
+  const hue = [...host].reduce((sum, c) => sum + c.charCodeAt(0), 0) % 360;
+  const image = `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="hsl(${hue} 30% 55%)"/><text x="160" y="250" font-family="sans-serif" font-size="34" fill="white" text-anchor="middle">${host}</text></svg>`)}`;
+  return { url: href, host, site: null, title: `A page on ${host}`, description: "What the page says about itself.", image };
 }
 
 /** A flat picture with its number on it, in the shape its address asks for (`?w=…&h=…`). */
@@ -74,6 +76,19 @@ bookUnited = Button(Text("Book United"), _, Event("book", userMessage="Book the 
 </a2ui>
 
 Prices are from the airline apps a minute ago and can change.`,
+  },
+  {
+    id: "surface-links",
+    title: "A surface: findings that open their pages, with pictures",
+    text: `Both are streaming now. *The Quiet Harbor* is the one to start with.
+
+<a2ui>
+root = Column([first, second])
+first = Card(Column([openFirst, Row([Button(Text("Rotten Tomatoes"), "borderless", openUrl("https://www.rottentomatoes.com/m/the_quiet_harbor"))])]))
+openFirst = Button(Row([Image("https://www.netflix.com/title/81234567", "The Quiet Harbor", "cover", "smallFeature"), Column([Text("**The Quiet Harbor**"), Text("2023 · Netflix, included with every plan", "caption")], weight=1)]), "borderless", openUrl("https://www.netflix.com/title/81234567"))
+second = Card(Column([openSecond, Row([Button(Text("Rotten Tomatoes"), "borderless", openUrl("https://www.rottentomatoes.com/m/north_of_nowhere"))])]))
+openSecond = Button(Row([Image("/api/runs/demo/images/7?w=320&h=480#320x480", "North of Nowhere", "cover", "smallFeature"), Column([Text("**North of Nowhere**"), Text("2021 · Hulu, or $3.99 to rent on Apple TV", "caption")], weight=1)]), "borderless", openUrl("https://www.hulu.com/movie/north-of-nowhere-5f1c2e"))
+</a2ui>`,
   },
   {
     id: "surface-form",

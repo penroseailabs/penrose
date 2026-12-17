@@ -353,3 +353,21 @@ def test_the_pages_of_a_turn_share_its_room_and_a_long_one_is_cut_at_a_line():
     assert cut_at_line("one\ntwo\nthree", 9) == ("one\ntwo", 6)
     assert cut_at_line("short", 9) == ("short", 0)
     assert describe_call({"name": "read_pages", "arguments": {"links": ["3", "4"]}}) == "Reading 2 pages at once"
+
+
+async def test_a_page_named_again_is_given_again_from_memory(store):
+    """Its text is in the agent's state for one turn; the web is not asked again for what was read minutes ago."""
+    from fakes import FakeDevices
+    guide = "https://blog.example/tea-guide"
+    devices = FakeDevices(shop())
+    devices.web_pages = {guide: {"title": "A guide to tea", "text": "Loose leaf is best."}}
+    seen = {}
+
+    def decide(text):
+        n = turn_no(text)
+        seen[n] = text
+        return phone(read(guide)) if n < 3 else phone(report())
+
+    end, s = await run(store, decide, devices=devices)
+    assert end.status == "completed" and devices.pages_read == [[guide]]
+    assert "Loose leaf is best." in seen[2] and "Loose leaf is best." in seen[3]

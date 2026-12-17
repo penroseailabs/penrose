@@ -44,6 +44,8 @@ def test_every_default_is_a_pick_the_catalog_accepts():
     for provider in catalog.EFFORTS:
         picks = catalog.defaults(provider)
         assert catalog.Models(**picks)
+    # "max" took a minute and more on many decisions: it is there to pick, never what a task gets unasked.
+    assert catalog.defaults("deepseek")["agent"]["effort"] == "low"
 
 
 def test_the_picker_offers_two_models_on_each_side_of_claude_and_deepseek_and_the_latest_gpt():
@@ -111,7 +113,7 @@ def test_deepseek_effort_off_runs_without_thinking_and_a_level_turns_it_on():
     high = LLM.payload(GATE, [], "deepseek", "deepseek-v4-pro", "high")
     assert high["model"] == "deepseek-v4-pro" and high["thinking"] == {"type": "enabled"} and high["reasoning_effort"] == "high"
     default = LLM.payload(ORCHESTRATOR, [], "deepseek")
-    assert default["model"] == settings.heavy_model and default["reasoning_effort"] == "max"
+    assert default["model"] == settings.heavy_model and default["reasoning_effort"] == "low"
 
 
 def test_deepseek_phone_turns_use_the_picked_model_and_effort():

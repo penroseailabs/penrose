@@ -1,5 +1,6 @@
 """The screen driver: looks, events, checked actions, stale handles; and the gateway's bridge."""
 
+import json
 import httpx
 import pytest
 from app import gateway
@@ -191,7 +192,7 @@ async def test_gateway_bridge_checks_the_lease_and_scrubs_private_values(monkeyp
     monkeypatch.setitem(gateway.core.redactions, "device-1", {"482913"})
     monkeypatch.setattr(gateway.core, "check_owner", lambda slot, owner: None)
     body = gateway.actions.BridgeRequest(owner="o", method="snapshot_display")
-    assert (await gateway.actions.bridge("device-1", body))["windows"][0]["nodes"][0]["text"] == "Code [private] sent"
+    assert json.loads((await gateway.actions.bridge("device-1", body)).body)["windows"][0]["nodes"][0]["text"] == "Code [private] sent"
     body = gateway.actions.BridgeRequest(owner="o", method="call", cmd="click", process="com.x", args={"h": 4})
     await gateway.actions.bridge("device-1", body)
     assert phone.seen == [("click", "com.x", {"h": 4})]

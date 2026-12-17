@@ -104,6 +104,12 @@ Use these exact positional signatures to instantiate components. Do not output p
 • Divider(axis? (static), weight? (static))
   - axis: The orientation of the divider. Must be one of: 'horizontal', 'vertical'
   - weight: The relative weight of this component within a Row or Column. This is similar to the CSS 'flex-grow' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column.
+• Image(url, description?, fit? (static), variant? (static), weight? (static))
+  - url: The URL of the image to display.
+  - description: Accessibility text for the image.
+  - fit: Specifies how the image should be resized to fit its container. This corresponds to the CSS 'object-fit' property. Must be one of: 'contain', 'cover', 'fill', 'none', 'scaleDown'
+  - variant: A hint for the image size and style. Must be one of: 'icon', 'avatar', 'smallFeature', 'mediumFeature', 'largeFeature', 'header'
+  - weight: The relative weight of this component within a Row or Column. This is similar to the CSS 'flex-grow' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column.
 • List(children, direction? (static), align? (static), weight? (static))
   - children: Defines the children. Use an array of strings for a fixed set of children, or a template object to generate children from a data list.
   - direction: The direction in which the list items are laid out. Must be one of: 'vertical', 'horizontal'
@@ -195,6 +201,9 @@ Examples:
   - Description: Checks numeric range constraints.
   - min: The minimum allowed value.
   - max: The maximum allowed value.
+• openUrl(url)
+  - Description: Opens the specified URL in a browser or handler (requires user activation). This function has no return value.
+  - url: The URL to open.
 • or(values)
   - Description: Performs a logical OR operation on a list of boolean values.
   - values: The list of boolean values to evaluate.

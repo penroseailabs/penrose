@@ -70,18 +70,30 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# The sessions this process has checked, with when each expires: every API request passes the guard, and asking the
+# database each time put a read (and now and then a write) on the event loop. Only this process makes sessions.
+_sessions: dict[str, float] = {}
+
+
 def session_valid(request):
     """A known, unexpired session. Use keeps it alive, so a window left open for days stays signed in."""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return False
     key = token_hash(token)
-    rows = common.store.rows("SELECT expires FROM web_sessions WHERE token_hash=?", (key,))
     now = time.time()
+    expires = _sessions.get(key)
+    if expires is not None and expires - now >= SESSION_SECONDS / 2:
+        return True
+    rows = common.store.rows("SELECT expires FROM web_sessions WHERE token_hash=?", (key,))
     if not rows or rows[0]["expires"] <= now:
+        _sessions.pop(key, None)
         return False
-    if rows[0]["expires"] - now < SESSION_SECONDS / 2:
-        common.store.execute("UPDATE web_sessions SET expires=? WHERE token_hash=?", (now + SESSION_SECONDS, key))
+    expires = rows[0]["expires"]
+    if expires - now < SESSION_SECONDS / 2:
+        expires = now + SESSION_SECONDS
+        common.store.execute("UPDATE web_sessions SET expires=? WHERE token_hash=?", (expires, key))
+    _sessions[key] = expires
     return True
 
 

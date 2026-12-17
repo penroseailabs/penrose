@@ -366,6 +366,9 @@ class NoteToSelf(Tool):
 
 NOTE_LENGTH = 1800  # a turn's note in all (what its six lines of 300 came to as a list); the rest is cut, never refused
 BULLET = re.compile(r"^\s*(?:[-*•–—]|\d{1,2}[.)])\s+")
+# A model that escapes a line break twice writes the two characters \n. Before a small letter they are left as they
+# are: a path (C:\new) has them too.
+ESCAPED_BREAK = re.compile(r"\\n(?![a-z])")
 
 
 def note_lines(text):
@@ -373,7 +376,7 @@ def note_lines(text):
     the model wrote, without its bullet or number. Also reads a note still being written, and a list."""
     if isinstance(text, (list, tuple)):
         text = "\n".join(str(item) for item in text)
-    lines = (" ".join(BULLET.sub("", line).split()) for line in str(text or "")[:NOTE_LENGTH].splitlines())
+    lines = (" ".join(BULLET.sub("", line).split()) for line in ESCAPED_BREAK.sub("\n", str(text or ""))[:NOTE_LENGTH].splitlines())
     return [line for line in lines if line]
 
 PHONE_REF = re.compile(r"(file|image):\d+")
@@ -406,8 +409,9 @@ class WriteFile(Tool):
     entry, a document to print or hand in. The user gets it at once as a card in the chat that saves it; the journal
     gives its ref (`file:N`), which `put_on_phone` takes when a step is to send, share or upload it. An .html file
     is one page that stands on its own: its styles in one <style>, no scripts, nothing loaded from elsewhere
-    (fonts, stylesheets, pictures), laid out to read well on a phone and on a computer, each link worded as what it
-    opens. A .pdf is written the same way, as that one .html page, and kept as its print: lay it out for paper
+    (fonts, stylesheets, pictures from the web), laid out to read well on a phone and on a computer, each link worded
+    as what it opens. It shows pictures by ref: `<img src="image:17" alt="...">` for one in `pictures`, `file:12` for a
+    photo of the chat; each is put in the page itself. A .pdf is written the same way, as that one .html page, and kept as its print: lay it out for paper
     (`@page` sets the paper, letter unless the user's country uses A4, and its margins; sizes in points; nothing
     that needs a tap or a wide screen). To change a file, write it again, whole, under the same name."""
 

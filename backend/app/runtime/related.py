@@ -28,6 +28,7 @@ NAMED, the shares): what is wrongly brought is read on every turn of the task, w
 there to find: the memory's line is in the index and read by name, the rest is found by the agent's own search.
 """
 
+import asyncio
 import logging
 import sqlite3
 from collections import defaultdict
@@ -71,18 +72,35 @@ async def to(store, request, chat_id=None, devices=None):
         return {}
     found = {}
     try:
-        weights = telling(store, words, chat_id)
-        if memories := memories_about(store, words, chat_id, weights):
-            found["memories"] = memories
-        if chats := store.search_history(" ".join(words), limit=CONVERSATIONS, exclude_chat=chat_id, coverage=COVERAGE, excerpts=1):
-            found["earlier_conversations"] = [
-                {"title": c["title"], "date": c["date"], "matches": [m["excerpt"] for m in c["matches"]]} for c in chats
-            ]
-        if lines := notifications.about(store, weights, least(weights, NOTIFICATION_SHARE), chat_id, NOTIFICATIONS):
-            found["notifications"] = lines
-        if weights and devices and settings.history_lookup:
-            if lines := await devices.history_related(weights, least(weights, PAGE_SHARE), PHONE_WAIT):
-                found["history"] = lines
+        # The database's searches in a thread (they would hold up the loop the gate and the orchestrator start on),
+        # while the phone looks through its browsing history: neither waits for the other.
+        weights = await asyncio.to_thread(telling, store, words, chat_id)
+
+        def local():
+            here = {}
+            if memories := memories_about(store, words, chat_id, weights):
+                here["memories"] = memories
+            if chats := store.search_history(" ".join(words), limit=CONVERSATIONS, exclude_chat=chat_id, coverage=COVERAGE, excerpts=1):
+                here["earlier_conversations"] = [
+                    {"title": c["title"], "date": c["date"], "matches": [m["excerpt"] for m in c["matches"]]} for c in chats
+                ]
+            if lines := notifications.about(store, weights, least(weights, NOTIFICATION_SHARE), chat_id, NOTIFICATIONS):
+                here["notifications"] = lines
+            return here
+
+        async def history():
+            if weights and devices and settings.history_lookup:
+                return await devices.history_related(weights, least(weights, PAGE_SHARE), PHONE_WAIT)
+            return None
+
+        here, pages = await asyncio.gather(asyncio.to_thread(local), history(), return_exceptions=True)
+        for part in (here, pages):
+            if isinstance(part, Exception):
+                log.warning("not everything was brought to mind: %s", safe_error(part))
+        if isinstance(here, dict):
+            found.update(here)
+        if pages and not isinstance(pages, BaseException):
+            found["history"] = pages
     except Exception as exc:  # never the reason a task does not start: what was found until then is kept
         log.warning("not everything was brought to mind: %s", safe_error(exc))
     return found

@@ -20,7 +20,8 @@ def phone(monkeypatch):
     monkeypatch.setattr(watch, "_news", None)  # made in another test's event loop
     for name in ("inflight", "paths", "_quiet"):
         getattr(budget, name).clear()
-    for name in ("pending", "restarting", "last", "_driver"):
+    budget.worn.clear()
+    for name in ("pending", "restarting", "last", "last_worn", "readings", "_driver"):
         monkeypatch.setattr(budget, name, {})
     monkeypatch.setattr(budget, "no_use", set())
     monkeypatch.setattr(budget, "QUIET_POLL_SECONDS", 0.01)
@@ -214,6 +215,75 @@ async def test_the_desktop_app_is_asked_and_the_phone_waited_for(phone, monkeypa
     assert budget.no_use == {slot} and len(asked) == 2
     await budget.check(slot)
     assert not budget.pending
+
+
+class Interrupts:
+    """The phone's /proc/stat, as STAT prints it: each reading adds `count` interrupts of `cost` microseconds."""
+
+    def __init__(self, cost, count=30_000):
+        self.cost, self.count, self.ticks, self.total = cost, count, 1000, 500_000
+
+    async def adb(self, slot, *args, **kwargs):
+        self.ticks += self.cost * self.count // 10_000
+        self.total += self.count
+        return f"cpu 3218 721 37694 1025795 5255 {self.ticks} 7309 0 0 0\nintr {self.total} 75 13 0\n".encode()
+
+
+async def wear(budget, slot, times):
+    for _ in range(times):
+        await budget.check_wear(slot)
+
+
+async def test_a_phone_whose_interrupts_became_slow_is_restarted_once_nobody_uses_it(phone, monkeypatch):
+    budget, emulator, slot = phone
+    stat = Interrupts(cost=1700)
+    monkeypatch.setattr(budget.core, "adb", stat.adb)
+    emulator.leased = True
+    await wear(budget, slot, 1 + budget.WORN_CHECKS + 3)  # the first reading only starts the count
+    assert not emulator.restarted and not budget.pending  # a task holds the phone
+    emulator.leased = False
+    await wear(budget, slot, 1)
+    await settle(lambda: emulator.restarted and not budget.pending)
+    # Slow again after the restart: the computer, not the emulator. Not again for hours.
+    await wear(budget, slot, 3 * budget.WORN_CHECKS)
+    await asyncio.sleep(0.02)
+    assert len(emulator.restarted) == 1
+
+
+async def test_a_request_waits_for_the_restart_of_a_worn_out_phone(phone, monkeypatch):
+    budget, emulator, slot = phone
+    monkeypatch.setattr(budget.core, "adb", Interrupts(cost=1700).adb)
+    await wear(budget, slot, 1 + budget.WORN_CHECKS)
+    await settle(lambda: slot in budget.restarting)
+    async with budget.using(slot, "look-up"):
+        assert slot not in budget.restarting and emulator.restarted
+
+
+async def test_a_healthy_or_briefly_busy_phone_is_not_restarted_for_its_interrupts(phone, monkeypatch):
+    budget, emulator, slot = phone
+    stat = Interrupts(cost=35)
+    monkeypatch.setattr(budget.core, "adb", stat.adb)
+    await wear(budget, slot, 2 * budget.WORN_CHECKS)
+    stat.cost = 1700
+    await wear(budget, slot, budget.WORN_CHECKS - 1)  # some bad minutes
+    stat.cost = 35
+    await wear(budget, slot, 1)
+    stat.cost = 1700
+    await wear(budget, slot, budget.WORN_CHECKS - 1)
+    stat.ticks, stat.total = 10, 1000  # the phone was started again by someone else: its counters begin anew
+    await wear(budget, slot, budget.WORN_CHECKS)
+    assert not emulator.restarted and not budget.pending
+
+
+async def test_no_answer_about_interrupts_is_no_reading(phone, monkeypatch):
+    budget, emulator, slot = phone
+
+    async def adb(s, *args, **kwargs):
+        return b"grep: /proc/stat: Permission denied\n"
+
+    monkeypatch.setattr(budget.core, "adb", adb)
+    await wear(budget, slot, 2 * budget.WORN_CHECKS)
+    assert not budget.readings and not emulator.restarted
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the count is read from Windows")

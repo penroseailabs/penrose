@@ -23,12 +23,14 @@ def test_surfaces_and_their_generated_signatures_are_in_the_prompt_while_the_set
     monkeypatch.setattr(settings, "reply_surfaces", True)
     prompt = prompts.load(agent)
     assert "<a2ui>" in prompt and "Positional Component Signatures" in prompt and "{{" not in prompt
-    # No picture, video or sound component, and nothing that opens an address: the window's catalog has none
+    # A picture and a page to open, but no video, sound or icon: the window's catalog has none
     # (frontend/src/lib/surfaceCatalog.ts), and the text is generated from it.
     added = prompt
     for part in off.split("\n\n"):
         added = added.replace(part, "")
-    for name in ("• Image(", "• Video(", "• AudioPlayer(", "• Icon(", "• openUrl("):
+    for name in ("• Image(", "• openUrl("):
+        assert name in added
+    for name in ("• Video(", "• AudioPlayer(", "• Icon("):
         assert name not in added
 
 

@@ -78,12 +78,22 @@ async def test_idle_phone_goes_home_screen_off_then_doze(phone, trims):
     sleep.idle("device-1")
     # In Doze its memory goes back to the computer, and again as it dozes on.
     await until(lambda: sleep.state.get("device-1") == sleep.DOZING and len(trims) >= 2)
-    assert commands == ["shell input keyevent KEYCODE_HOME; input keyevent KEYCODE_SLEEP",
+    assert commands == [f"shell {sleep.SCREEN_OFF}; {sleep.KEEP_WORKING}",
                         # Doze, with its maintenance window at penrose's pace (what Google holds back arrives in it).
-                        "shell " + sleep.doze_pace() + "dumpsys deviceidle force-idle deep"]
+                        "shell dumpsys deviceidle enable all >/dev/null; " + sleep.doze_pace() + "dumpsys deviceidle force-idle deep"]
     assert set(trims) == {"emulator-5600"}
     async with client(gateway) as c:
         assert (await c.get("/devices")).json()[0]["asleep"] is True
+
+
+async def test_without_doze_only_the_screen_goes_off_and_android_does_not_doze_by_itself(phone, trims, monkeypatch):
+    gateway, sleep, commands = phone
+    monkeypatch.setattr(settings, "phone_doze_seconds", 0)
+    sleep.idle("device-1")
+    await until(lambda: commands and "device-1" not in sleep.timers)
+    assert commands == [f"shell {sleep.SCREEN_OFF}; {sleep.KEEP_WORKING}; {sleep.NO_DOZE}"]
+    assert sleep.asleep("device-1") and trims == []  # it keeps its memory too
+    assert await sleep.wake("device-1") is True
 
 
 async def test_waking_stops_the_memory_trims(phone, trims):

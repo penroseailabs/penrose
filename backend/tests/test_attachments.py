@@ -562,6 +562,148 @@ async def test_a_file_written_again_with_no_move_between_is_told_to_move(store):
     assert len(store.rows("SELECT id FROM attachments WHERE purpose='written'")) == 1
 
 
+def a_jpeg(colour="navy", size=(1600, 900)):
+    import io as _io
+
+    from PIL import Image
+
+    out = _io.BytesIO()
+    Image.new("RGB", size, colour).save(out, "JPEG")
+    return out.getvalue()
+
+
+async def test_a_page_shows_pictures_by_ref_and_the_file_holds_them_while_its_text_keeps_the_refs(store, monkeypatch):
+    import io as _io
+    from pathlib import Path
+
+    from fakes import Script, finish, make_state, orch, runner_for
+    from PIL import Image
+
+    state = make_state(store)
+    clipped = store.image("run", "s1", a_jpeg(), kind="clip", caption="Half Dome from Glacier Point")
+    page = PAGE.replace("<h1>", f'<img src="image:{clipped}" alt="Half Dome"><h1>')
+    write = {"tool": "write_file", "name": "Yosemite weekend.html", "content": page}
+    await runner_for(store, Script(Orchestrator=[orch(write), orch(finish("Here is the page."))])).run(state)
+
+    row = store.rows("SELECT * FROM attachments WHERE purpose='written'")[0]
+    kept = Path(row["path"]).read_text(encoding="utf-8")
+    assert f"image:{clipped}" not in kept and 'src="data:image/jpeg;base64,' in kept
+    # The picture is made small enough for a page, and the text the agents read again keeps the short ref.
+    data = base64.b64decode(kept.split("base64,")[1].split('"')[0])
+    assert max(Image.open(_io.BytesIO(data)).size) == attachments.PAGE_PICTURE_SIDE
+    assert row["text"] == page and row["size"] == len(kept.encode("utf-8"))
+    with api_client(store, monkeypatch) as client:
+        assert client.get(f"/api/uploads/{row['id']}/text").json()["text"] == kept
+
+
+async def test_a_page_written_again_in_a_later_task_keeps_the_pictures_of_the_earlier_one(store):
+    from pathlib import Path
+
+    from fakes import Script, finish, make_state, orch, runner_for
+
+    make_state(store)
+    clipped = store.image("run", "s1", a_jpeg(), kind="clip", caption="Half Dome")
+    state = make_state(store, id="later")
+    page = PAGE.replace("<h1>", f"<img src='image:{clipped}'><h1>")
+    write = {"tool": "write_file", "name": "Yosemite weekend.html", "content": page}
+    await runner_for(store, Script(Orchestrator=[orch(write), orch(finish("Updated."))])).run(state)
+    row = store.rows("SELECT * FROM attachments WHERE purpose='written'")[0]
+    assert "src='data:image/jpeg;base64," in Path(row["path"]).read_text(encoding="utf-8")
+
+
+async def test_a_page_with_a_picture_the_chat_does_not_hold_is_not_kept_and_the_journal_says_why(store):
+    from fakes import Script, finish, make_state, orch, runner_for
+
+    state = make_state(store)
+    store.execute("INSERT OR REPLACE INTO runs VALUES (?,?,?,?,?)", ("elsewhere", "other-chat", "completed", "{}", 0))
+    theirs = store.image("elsewhere", "s1", a_jpeg(), kind="clip", caption="not this chat's")
+    page = PAGE.replace("<h1>", f'<img src="image:{theirs}"><img src="file:77"><h1>')
+    write = {"tool": "write_file", "name": "Yosemite weekend.html", "content": page}
+    await runner_for(store, Script(Orchestrator=[orch(write), orch(finish("I could not write it."))])).run(state)
+
+    assert store.rows("SELECT id FROM attachments WHERE purpose='written'") == []
+    line = next(j["line"] for j in store.load(state["id"])["journal"] if j["line"].startswith("could not write"))
+    assert f"image:{theirs}, file:77" in line and "no picture for" in line
+
+
+async def test_a_page_the_phone_shows_problems_in_is_written_again_and_then_kept(store):
+    from fakes import FakeDevices, Script, finish, make_state, orch, runner_for
+
+    devices = FakeDevices(None)
+    wide = "1 part(s) stick out past the right edge of a 412 px phone screen: table 640 px wide"
+    devices.page_looks = [{"problems": [wide], "notes": []},
+                          {"problems": [], "notes": ["it is 6 screens long with no jump links to its parts"]}]
+    write = {"tool": "write_file", "name": "Austin trip plan.html", "content": PAGE}
+
+    def orchestrator(context, n):
+        assert "rejected_decision" not in context  # writing it again after it was not kept is no repeat
+        if n == 1:
+            assert "did not keep Austin trip plan.html" in str(context["journal"]) and "640 px wide" in str(context["journal"])
+        return orch(write) if n < 2 else orch(finish("Here is the page."))
+
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=orchestrator), devices=devices).run(state)
+    assert state["status"] == "completed" and len(devices.pages_looked_at) == 2
+    rows = store.rows("SELECT id FROM attachments WHERE purpose='written'")
+    assert len(rows) == 1
+    kept = next(j["line"] for j in store.load(state["id"])["journal"] if j["line"].startswith("wrote file:"))
+    assert "Looked at on the phone: on a phone (412 px wide) it is 2 screens long; still: it is 6 screens long" in kept
+
+
+async def test_a_page_that_shows_problems_twice_is_kept_the_second_time_with_them_said(store):
+    from fakes import FakeDevices, Script, finish, make_state, orch, runner_for
+
+    devices = FakeDevices(None)
+    devices.page_looks = [{"problems": ["2 picture(s) did not show: Half Dome"], "notes": []}] * 2
+    write = {"tool": "write_file", "name": "Austin trip plan.html", "content": PAGE}
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=[orch(write), orch(write), orch(finish("Here it is."))]),
+                     devices=devices).run(state)
+    assert len(store.rows("SELECT id FROM attachments WHERE purpose='written'")) == 1
+    kept = next(j["line"] for j in store.load(state["id"])["journal"] if j["line"].startswith("wrote file:"))
+    assert "still: 2 picture(s) did not show: Half Dome" in kept
+
+
+async def test_a_page_is_kept_unlooked_at_when_the_phone_cannot_draw_it(store):
+    from app.errors import DeviceError
+    from fakes import FakeDevices, Script, finish, make_state, orch, runner_for
+
+    devices = FakeDevices(None)
+    devices.page_looks = [DeviceError("Chrome could not be started on the phone")]
+    write = {"tool": "write_file", "name": "Austin trip plan.html", "content": PAGE}
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=[orch(write), orch(finish("Here it is."))]), devices=devices).run(state)
+    kept = next(j["line"] for j in store.load(state["id"])["journal"] if j["line"].startswith("wrote file:"))
+    assert kept.endswith("the user has it as a card in the chat.")
+
+
+def test_what_the_phone_measured_reads_as_problems_and_notes():
+    from app.gateway.pages import findings
+
+    found = findings({"viewport": True, "width": 412, "screens": 7.5, "wide": ["table.flights 640 px wide"],
+                      "wide_count": 1, "small": ["9 px: \"Prepared by penrose\""], "small_count": 1, "pictures": 2,
+                      "cramped": ["table: 4 columns, 8 of 16 cells wrapped to 3+ lines"],
+                      "missing": ["Half Dome"], "web": [], "jumps": 0, "nowhere": ["day-9"], "links": 4})
+    assert len(found["problems"]) == 5 and found["notes"] == ["it is 7.5 screens long with no jump links to its parts"]
+    assert found["seen"] == "on a phone (412 px wide) it is 7.5 screens long, with 2 picture(s) and 4 link(s) to the web"
+    clean = findings({"viewport": True, "width": 412, "screens": 2, "wide": [], "small": [], "pictures": 0,
+                      "missing": [], "web": [], "jumps": 0, "nowhere": [], "links": 0})
+    assert clean["problems"] == [] and clean["notes"] == []
+
+
+def test_a_page_with_too_many_pictures_is_refused():
+    import io as _io
+
+    from PIL import Image
+
+    page = "".join(f'<img src="image:{n}">' for n in range(40))
+    noise = bytes(range(256)) * 4000  # does not shrink: each picture stays big
+    out = _io.BytesIO()
+    Image.frombytes("RGB", (1200, 800), (noise * 3)[: 1200 * 800 * 3]).save(out, "JPEG", quality=95)
+    with pytest.raises(attachments.Rejected, match="Show fewer pictures"):
+        attachments.with_pictures(page, lambda ref: out.getvalue())
+
+
 def test_only_a_file_penrose_wrote_is_read_back_whole(store, monkeypatch):
     chat(store)
     with api_client(store, monkeypatch) as client:

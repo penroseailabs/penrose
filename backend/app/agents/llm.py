@@ -291,7 +291,7 @@ def model_for(tier):
     if tier == "phone":
         return settings.subagent_model, True, settings.subagent_reasoning_effort
     if tier == "heavy":
-        return settings.heavy_model, True, "max"
+        return settings.heavy_model, True, settings.heavy_reasoning_effort
     return settings.fast_model, False, None
 
 

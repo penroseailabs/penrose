@@ -61,6 +61,7 @@ def chrome(tmp_path, monkeypatch):
     monkeypatch.setattr(app_data, "sh", preferences)
     monkeypatch.setattr(history, "recorded", set())
     monkeypatch.setattr(history, "syncing", {})
+    monkeypatch.setattr(history, "showed", {})
     monkeypatch.setattr(history, "unsynced", {})
     monkeypatch.setattr(history.watch, "ready", lambda slot: False)  # no phone to sync here: `syncs` below has one
     return chrome
@@ -289,8 +290,33 @@ async def test_a_sync_that_brought_nothing_is_not_waited_for(syncs):
     syncs["page"] = SyncPage(answers=[0])
     assert await history.sync("device-1") == "synced" and syncs["looks"] == 1
     # Unless Chrome still holds what an earlier sync brought: Android froze it before it wrote.
-    syncs["page"], syncs["journal"], syncs["looks"] = SyncPage(answers=[0]), ["8720", "8720", "0"], 0
+    syncs["page"], syncs["journal"], syncs["looks"] = SyncPage(answers=[0]), ["66176", "66176", "0"], 0
     assert await history.sync("device-1") == "synced" and syncs["looks"] == 3
+
+
+async def test_chromes_own_note_of_the_sync_is_not_waited_for(syncs, monkeypatch):
+    """It is written with every sync, and on the same slow timer as visits."""
+    monkeypatch.setattr(history, "APPLY_SECONDS", 0)
+    syncs["journal"] = ["8720"]
+    assert await history.sync("device-1") == "synced" and syncs["looks"] == 1
+
+
+def test_a_visit_waiting_to_be_written_always_fills_the_journal_past_the_mark(tmp_path):
+    """On Chrome's own tables for visits: SQLite keeps every page a write changes, each index's among them."""
+    db = sqlite3.connect(tmp_path / "History", isolation_level=None)
+    db.executescript("""PRAGMA journal_mode = TRUNCATE;
+        CREATE TABLE visits(id INTEGER PRIMARY KEY AUTOINCREMENT, url INTEGER, visit_time INTEGER, from_visit INTEGER,
+                            originator_visit_id INTEGER);
+        CREATE INDEX visits_url_index ON visits (url);
+        CREATE INDEX visits_from_index ON visits (from_visit);
+        CREATE INDEX visits_time_index ON visits (visit_time);
+        CREATE INDEX visits_originator_id_index ON visits (originator_visit_id);
+        INSERT INTO visits(url, visit_time) VALUES (1, 1);""")
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("INSERT INTO visits(url, visit_time) VALUES (2, 2)")
+    assert (tmp_path / "History-journal").stat().st_size >= history.VISIT_JOURNAL
+    db.execute("ROLLBACK")
+    db.close()
 
 
 async def test_a_chrome_whose_sync_is_off_is_not_asked_again_for_a_while(syncs):
@@ -320,21 +346,63 @@ async def test_a_look_up_reads_the_history_after_chrome_synced(chrome, syncs):
     history.sync, kept = sync, history.sync
     app_data.query, kept_query = query, app_data.query
     try:
+        # The user starts typing, and asks before the sync is over: the look-up waits for it, then reads.
+        history.showed_up("device-1")
         assert (await found(["osprey"]))["osprey"] == [
             "rei.com · 1 visit on 1 day: Osprey Atmos AG 65 Backpack (20 Nov) https://www.rei.com/product/1"]
-        # A second look-up seconds later takes the same sync; the user showing up starts none within the minute.
+        assert order[:3] == ["sync began", "synced", "read"]
+        # The look-ups after it read what it brought; the user showing up starts none within the minute.
         await found(["osprey"])
         history.showed_up("device-1")
-        assert order[:3] == ["sync began", "synced", "read"] and order.count("sync began") == 1
-        # Later, each look-up syncs again; and the wake of a sleeping phone starts one before any look-up.
-        began, task = history.syncing["device-1"]
-        history.syncing["device-1"] = (began - history.RECENT_SECONDS - 1, task)
-        await found(["osprey"])
-        assert order.count("sync began") == 2
-        assert history.showed_up in history.sleep.woken
+        await asyncio.sleep(0.05)
+        assert order.count("sync began") == 1
+        # What it brought stands for a while only, and not once the user has shown up again: they may have looked at
+        # something since. Then the look-up has a new one made.
+        for showed_up in (False, True):
+            began, task = history.syncing["device-1"]
+            history.syncing["device-1"] = (began - (history.PRESENCE_SECONDS if showed_up else history.KEPT_SECONDS) - 1, task)
+            if showed_up:
+                history.showed_up("device-1")
+            order.clear()
+            await found(["osprey"])
+            assert order[:3] == ["sync began", "synced", "read"]
+        assert history.showed_up in history.sleep.woken  # the wake of a sleeping phone starts one too
     finally:
         history.sync, app_data.query = kept, kept_query
         await behind()
+
+
+async def test_a_slow_sync_does_not_hold_the_look_up_and_goes_on_behind_it(chrome, syncs, monkeypatch):
+    monkeypatch.setattr(history, "FRESH_WAIT", 0.05)
+    written = asyncio.Event()
+
+    async def sync(slot):
+        await written.wait()
+        return "synced"
+
+    monkeypatch.setattr(history, "sync", sync)
+    history.showed_up("device-1")
+    assert "osprey" in await asyncio.wait_for(found(["osprey"]), 2)
+    _, task = history.syncing["device-1"]
+    assert not task.done()
+    written.set()
+    assert await task is True
+
+
+async def test_a_sync_that_failed_is_tried_again_by_the_next_look_up(chrome, syncs, monkeypatch):
+    tried = []
+
+    async def sync(slot):
+        tried.append(slot)
+        raise web.WebUnavailable("Google did not answer Chrome's sync")
+
+    monkeypatch.setattr(history, "sync", sync)
+    history.showed_up("device-1")
+    await found(["osprey"])
+    began, task = history.syncing["device-1"]
+    history.syncing["device-1"] = (began - history.RECENT_SECONDS - 1, task)
+    await found(["osprey"])
+    assert len(tried) == 2
 
 
 async def test_a_sync_that_fails_never_fails_the_look_up(chrome, syncs, monkeypatch):

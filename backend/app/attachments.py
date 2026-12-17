@@ -11,6 +11,7 @@ Photos and every app's picker find it.
 """
 
 import asyncio
+import base64
 import io
 import json
 import re
@@ -60,6 +61,13 @@ WRITTEN_CHARS = 400_000
 PRINTED = {".pdf"}
 PAGE_BYTES = 1_400_000  # of a page to print: what the desktop app takes (desktop/src/pdf.js MAX_HTML)
 PDF_BYTES = 2_500_000  # of its PDF: the card that saves it gets it whole, as base64 in one frame of the phone app's tunnel
+# A page (.html, or the page a .pdf is printed from) shows pictures by ref: `<img src="image:17">` for one a subagent
+# clipped, `file:12` for a photo of the chat. `with_pictures` puts each in the page as a data: URL, so the page stays
+# one file that loads nothing, and the file kept holds them; its text keeps the refs, short, for writing it again.
+PAGES = {".html", ".htm", *PRINTED}
+PAGE_PICTURE = re.compile(r"""(\bsrc\s*=\s*["']?|\burl\(\s*["']?)(image|file):(\d+)""", re.IGNORECASE)
+PAGE_PICTURE_SIDE = 1200  # a picture in a page: sharp on a phone and on a laptop, about 100-200 KB
+PAGE_WITH_PICTURES_BYTES = PDF_BYTES  # the card that saves a page gets it whole, in one frame of the phone app's tunnel
 
 # What an agent is told once a message puts files on the phone: where the folder is in Files.
 FILES_HINT = (
@@ -155,10 +163,41 @@ def keep(store, chat_id, path, name, mime, kind, purpose, note=""):
     return get(store, row_id)
 
 
+def page_pictures(page):
+    """The refs of the pictures a page shows ("image:17", "file:12"), in order, each once."""
+    return list(dict.fromkeys(f"{m.group(2).lower()}:{m.group(3)}" for m in PAGE_PICTURE.finditer(page)))
+
+
+def with_pictures(page, jpeg_of):
+    """The page with each picture it shows by ref put in it as a data: URL (PAGE_PICTURE). `jpeg_of(ref)` gives
+    the picture as image bytes, or None when there is no such picture. Raises Rejected, in words the orchestrator
+    reads, for refs it has no picture for and for a page that grows too big to hand over whole."""
+    refs = page_pictures(page)
+    if not refs:
+        return page
+    urls, missing = {}, []
+    for ref in refs:
+        data = jpeg_of(ref)
+        if not data:
+            missing.append(ref)
+            continue
+        jpeg = thumb(io.BytesIO(data), PAGE_PICTURE_SIDE)
+        urls[ref] = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+    if missing:
+        raise Rejected(f"The page shows {', '.join(missing)}, which this task has no picture for. A page shows the "
+                       "pictures in `pictures` (image:N) and the chat's photos (file:N), by those refs.")
+    out = PAGE_PICTURE.sub(lambda m: m.group(1) + urls[f"{m.group(2).lower()}:{m.group(3)}"], page)
+    if len(out.encode("utf-8")) > PAGE_WITH_PICTURES_BYTES:
+        raise Rejected(f"With its pictures the page comes to {size_text(len(out.encode('utf-8')))}; the most is "
+                       f"{size_text(PAGE_WITH_PICTURES_BYTES)}. Show fewer pictures.")
+    return out
+
+
 def write(store, chat_id, name, text, printed=None):
     """A file penrose wrote for the chat (the orchestrator's write_file): kept like any file of the chat
     (`keep`), with its text, which the agents read again when the user wants it changed (`sent_documents`).
-    `printed`: the bytes to keep in place of the text, for a page that was printed to a PDF (`pdf_of`)."""
+    `printed`: the bytes to keep in place of the text: a page's print as a PDF (`pdf_of`), or the page with its
+    pictures in it (`with_pictures`)."""
     name = safe_name(name)
     path = folder(chat_id) / WRITTEN / f"{time.time_ns()}-{name}"
     path.parent.mkdir(parents=True, exist_ok=True)

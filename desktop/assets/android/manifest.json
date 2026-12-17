@@ -7,6 +7,11 @@
       "file": "relay-device-profile.sh"
     },
     {
+      "id": "relay-graphics",
+      "kind": "boot-script",
+      "file": "relay-graphics.sh"
+    },
+    {
       "id": "relay-bridge",
       "kind": "apk",
       "file": "relay-bridge.apk",

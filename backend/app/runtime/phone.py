@@ -66,6 +66,13 @@ from .reading import page_on_screen, reading
 
 # The same actions on the same screen this many times is circling: warn, then stop.
 REPEAT_WARN, REPEAT_STOP = 2, 4
+# The same link or the same pages opened this many times in a session, whatever was done in between: warn, then stop.
+# Each time the screen before it is another one, so the check above never saw it (one search was opened eight times in
+# a step, 2026-12-16). An app is opened again for good reasons (work that goes back and forth): warned about only.
+REOPEN_WARN, REOPEN_STOP = 3, 6
+# Seconds a page read_pages read is given again from memory when it is named again: its text is in the agent's state
+# for one turn, and reading it once more from the web took 5 s each time.
+PAGES_KEPT_SECONDS = 600
 # A repeat brings a checkpoint only this many turns after the last one: one look back per stretch of work.
 CHECKPOINT_GAP = 4
 # Turns in a row whose calls could not run at all (as in the harness).
@@ -475,6 +482,9 @@ class PhoneAgent:
         self.no_shot = ""  # why the screenshot the agent asked for was not taken
         self.seen = Counter()
         self.outcomes = defaultdict(list)  # what each repeated (screen, actions) did, for the warning
+        self.opened = defaultdict(list)  # what each link, set of pages or app opened came to, each time
+        self.pages_read = {}  # address -> (when, the page) as read_pages got it
+        self.bare_wait = False  # the last thing done on the phone was a wait for nothing in particular
         self.repeated = []  # the outcomes of the last screen turn's actions on that screen, oldest first
         self.solo_last, self.solo_run = None, []  # the last tool call and its answer, and its unbroken repeats
         self.notices = []
@@ -841,7 +851,14 @@ class PhoneAgent:
 
         async def work():
             nonlocal text
-            pages = await self.devices.read_pages(self.slot, urls)
+            now = time.monotonic()
+            had = {u: self.pages_read[u][1] for u in urls
+                   if u in self.pages_read and now - self.pages_read[u][0] < PAGES_KEPT_SECONDS}
+            ask = [u for u in urls if u not in had]
+            came = {p["url"]: p for p in (await self.devices.read_pages(self.slot, ask) if ask else [])}
+            # Kept only when it came whole: one that failed or was still loading is worth asking for again.
+            self.pages_read.update({u: (now, p) for u, p in came.items() if not p.get("error") and not p.get("loading")})
+            pages = [p for u in urls if (p := had.get(u) or came.get(u))]
             got = [p for p in pages if not p.get("error")]
             room = shares([len(p["text"]) for p in got], PAGES_CHARS)
             blocks, read, unread = [], [], []
@@ -1113,9 +1130,11 @@ class PhoneAgent:
         parts.append(f"Turn: {closing or n}. Clock: {self.elapsed()}.")
         events = self.driver.take_events()
         parts.append("Events:\n" + ("\n".join(f"- {e}" for e in events) or "(none)"))
-        if not closing and (signins := await self.saved_signins()):
+        # Both are reads about the screen in front, each its own call to the phone: together.
+        signins, data = await asyncio.gather(self.saved_signins(), highways.block(self)) if not closing else ("", "")
+        if signins:
             parts.append(f"Saved sign-ins: {signins}")
-        if not closing and (data := await highways.block(self)):
+        if data:
             parts.append(data)
         parts.append(f"Screen:\n{self.screen_text}")
         if not closing:
@@ -1352,6 +1371,24 @@ class PhoneAgent:
             )
         return None
 
+    def reopened(self, what, key, outcome, ends=True):
+        """The same for a link, pages or an app opened again at any point of the session (REOPEN_WARN, REOPEN_STOP):
+        a reason to end it, or None with a notice queued. `ends`: whether it ever ends the session."""
+        times = self.opened[key]
+        times.append(clip_words(outcome, 120))
+        if len(times) < REOPEN_WARN:
+            return None
+        if ends and len(times) >= REOPEN_STOP:
+            return f"The runtime ended the session: {what} was opened {len(times)} times."
+        self.checkpoint_due = len(times) == REOPEN_WARN
+        self.notices.append(
+            f"You have now opened {what} {len(times)} times in this session. It shows what it showed before: write what "
+            "you need from it in your log now, and go on from there. If it does not have what you need, take another "
+            "source or report what you found."
+            + (f" The runtime ends your session if you open it {REOPEN_STOP - len(times)} more "
+               f"time{'s' if REOPEN_STOP - len(times) > 1 else ''}." if ends else ""))
+        return None
+
     async def journal_ui_action(self, kind, description, perform):
         """Journal one screen action around `perform`. One whose outcome is unknown is marked uncertain,
         so it is never replayed blindly."""
@@ -1428,9 +1465,9 @@ class PhoneAgent:
             self.listen()
             if self.wants_checkpoint() and not self.last_turn(n):
                 self.notices.append(CHECKPOINT_NOTICE)  # the summary rides with this turn's action
-            await self.snap()
+            # Both read the screen just looked at, each over its own call: together.
+            await asyncio.gather(self.snap(), self.read_page())
             menu = options(self.driver.screen or NO_SCREEN, [])
-            await self.read_page()
             text = await self.state_text(n, self.last_turn(n), menu)
             content, calls, thought = await runner.act(state, self.agent, text, node_id=self.node_id,
                                                        images=[self.image] if self.image else None)
@@ -1553,6 +1590,13 @@ class PhoneAgent:
             line, pages = await self.read_links(reads)
             results.append(line)
             self.done(line)
+            asked_for = [(c.get("arguments") or {}).get("links") or [] for c in reads]
+            named = sorted({str(x).strip() for links in asked_for for x in (links if isinstance(links, (list, tuple)) else [links])})
+            if pages and not any(LINK_NUMBER.fullmatch(x) for x in named):  # a number names another link each turn
+                if reason := self.reopened("the same page" + ("s" if len(named) > 1 else ""), ("read_pages", *named), line):
+                    record.update(goal="read_pages", result={"status": "failed", "reason": reason})
+                    mem["last"] = f"{line}\n\n{pages}"
+                    return await self.end(reason)
             if kind is None:  # a turn that only reads: its outcome, and the same pages read again and again
                 if pages:
                     mem["incident"] = None
@@ -1600,8 +1644,22 @@ class PhoneAgent:
                 return await self.end(reason)
         if kind in ("screen", "op"):  # an action in between breaks the run; a note or a screenshot does not
             self.solo_last, self.solo_run = None, []
+        bare, self.bare_wait = self.bare_wait, False
         if kind == "op":
             results.append(await self.op_turn(n, *items))
+            name, args = rest[0].get("name"), rest[0].get("arguments") or {}
+            if name in ("open_link", "open_app"):
+                what = "the same link" if name == "open_link" else str(args.get("app") or "this app")
+                key = (name, json.dumps(args, sort_keys=True, default=str))
+                if reason := self.reopened(what, key, results[-1], ends=name == "open_link"):
+                    record.update(goal=items[0], result={"status": "failed", "reason": reason})
+                    mem["last"] = "; ".join(results)
+                    return await self.end(reason)
+            elif name == "wait_for" and not any(args.get(k) for k in ("text", "gone", "activity")):
+                self.bare_wait = True
+                if bare:
+                    self.notices.append("That was a second wait in a row for nothing in particular: the screen is as ready "
+                                        "as it gets. Act on what it shows, or wait_for the text you expect.")
         elif kind == "screen":
             repeats = await self.screen_turn(n, items, results, wait=wait)
             if reason := self.circling(repeats):

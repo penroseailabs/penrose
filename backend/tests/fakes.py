@@ -201,6 +201,8 @@ class FakeDevices:
         self.web_pages = {}  # pages read in hidden tabs: address -> {"title", "text"} or {"error"}
         self.pages_error = None  # a DeviceError reading them raises instead
         self.pages_read = []  # the addresses of each read_pages
+        self.page_looks = []  # what a page penrose wrote showed on the phone: one answer per look, then a clean one
+        self.pages_looked_at = []  # the html of each page looked at
         self.history_found = {}  # the user's browsing on their other devices: query -> its lines
         self.history_error = None  # a DeviceError reading Chrome's history raises instead
         self.history_searches = []
@@ -279,6 +281,13 @@ class FakeDevices:
         if self.pages_error:
             raise self.pages_error
         return [{"url": u, **self.web_pages.get(u, {"error": "it did not load (ERR_NAME_NOT_RESOLVED)"})} for u in urls]
+
+    async def check_page(self, slot, html):
+        self.pages_looked_at.append(html)
+        look = self.page_looks.pop(0) if self.page_looks else {"problems": [], "notes": []}
+        if isinstance(look, Exception):
+            raise look
+        return {"seen": "on a phone (412 px wide) it is 2 screens long", **look}
 
     async def play_search(self, slot, queries):
         self.play_searches.append((slot, list(queries)))

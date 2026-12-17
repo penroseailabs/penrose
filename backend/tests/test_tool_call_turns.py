@@ -144,7 +144,7 @@ async def test_the_orchestrator_is_sent_its_tools_and_its_calls_become_the_turn(
     assert [type(a) for a in turn.actions] == [SetPlan, RunStep] and turn.reply == "Looking for gloves now."
     payload = seen[0]
     assert payload["tool_choice"] == "auto" and "response_format" not in payload
-    assert payload["thinking"] == {"type": "enabled"} and payload["reasoning_effort"] == "max"
+    assert payload["thinking"] == {"type": "enabled"} and payload["reasoning_effort"] == "low"
     tools = {t["function"]["name"]: t["function"]["parameters"] for t in payload["tools"]}
     assert set(tools) == {"set_plan", "remember", "write_file", "put_on_phone", "note", "run_step", "verify_step", "ask_user",
                           "finish", "look_up", "read_memory", "youtube"}

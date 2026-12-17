@@ -100,7 +100,7 @@ REQUEST_KINDS = {"XHR", "Fetch"}  # what a script sends; a document is a navigat
 DUMP = "dump({{scope:{scope!r},listeners:typeof getEventListeners==='function'?getEventListeners:null}})"
 MAX_TABS = 5  # tabs kept open; older ones are closed whenever Chrome is on screen (nothing else closes them)
 # Bridge commands that act on one DOM element (Server.WEB_COMMANDS).
-READS = {"web_page", "capture", "where", "read_text", "link"}  # commands that change nothing on the page
+READS = {"web_page", "capture", "where", "text", "link"}  # commands that change nothing on the page
 WEB_COMMANDS = {"click", "long_click", "set_text", "insert_text", "select", "scroll", "ime_action", "focus", "web_page"}
 KEYS_MAX = 40  # characters typed key by key; longer text goes in as one insertText (each key is two round trips)
 FRAME_LOAD_WAIT = 4.0  # seconds the look after an action waits for a document the action loads into a frame
@@ -1343,6 +1343,9 @@ class ChromePages:
             return await self.set_value(h, str(args.get("value", "")))
         if cmd == "where":
             return await self.act(h, "where")
+        if cmd == "text":  # a field's whole value (a private one's never: web.js readBack); ops.op_read_text cuts it
+            r = await self.act(h, "readback")
+            return {"ok": True, "text": str(r.get("now") or "")} if r.get("ok") else r
         if cmd == "link":
             return await self.link(h, str(args.get("cut") or ""))
         if cmd == "ime_action":

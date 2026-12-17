@@ -1,5 +1,6 @@
 """Conversations (the sidebar's tasks) and the messages that start or continue their runs."""
 
+import asyncio
 import json
 import time
 import typing
@@ -12,6 +13,7 @@ from ..agents.catalog import Models
 from ..briefings import actions as briefing_actions
 from ..plan import log
 from ..store import put_state, read_state, run_states, uid
+from ..tools.orchestrator import note_lines
 from . import common
 
 router = APIRouter(prefix="/api/chats")
@@ -67,6 +69,13 @@ def new_chat():
 
 @router.delete("/{chat_id}")
 async def delete_chat(chat_id: str):
+    # The database work in a thread (one long write); only freeing the phone is awaited here.
+    node_owners = await asyncio.to_thread(_delete_chat, chat_id)
+    await common.release(node_owners)
+    return {"deleted": True}
+
+
+def _delete_chat(chat_id):
     with common.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         chat = db.execute("SELECT id FROM chats WHERE id=?", (chat_id,)).fetchone()
@@ -101,8 +110,7 @@ async def delete_chat(chat_id: str):
         )
 
         desk.forget(db, chat_id)
-    await common.release(node_owners)
-    return {"deleted": True}
+    return node_owners
 
 
 # What belongs to a run besides its row: dropped with it.
@@ -151,7 +159,7 @@ def thoughts(db, chat_id):
     rows = db.execute(
         "SELECT payload,created FROM events WHERE kind='turn_thought' AND run_id IN (SELECT id FROM runs WHERE chat_id=?) "
         "ORDER BY id", (chat_id,))
-    return [{"id": p.get("call_id"), "created": row["created"], "thinking": p.get("thinking") or "", "notes": p.get("notes") or []}
+    return [{"id": p.get("call_id"), "created": row["created"], "thinking": p.get("thinking") or "", "notes": note_lines(p.get("notes"))}
             for row in rows for p in [json.loads(row["payload"])]]
 
 

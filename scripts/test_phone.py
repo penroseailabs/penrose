@@ -103,6 +103,9 @@ def start(data: Path, window: bool, memory: int, grpc: int | None = None):
         # As penrose starts its own phone (desktop/src/main.js): without it a test phone can drop to its slow clock
         # (hpet) within minutes and everything measured on it is 1.5 to 2 times slower. Last: the rest goes to qemu.
         args += ["-qemu", "-append", "tsc=nowatchdog"]
+        # Windows' own disk I/O (desktop/src/main.js, DISK_ARGS): the emulator's worker threads slow it down for good.
+        for drive in ("system", "cache", "userdata", "encrypt", "vendor"):
+            args += ["-set", f"drive.{drive}.aio=native"]
     log_path = logs / f"test-phone-{port}.log"
     launcher = Path(__file__).resolve().parent.parent / "backend" / "app" / "phone_desktop.py"
     if WINDOWS and not window and launcher.exists():
