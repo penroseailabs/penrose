@@ -74,7 +74,7 @@
   if (live) return [parse(document.cloneNode(true))];
   const one = async q => {
     const r = await fetch('/search?q=' + encodeURIComponent(q), {credentials: 'include'});
-    if (/\/sorry\//.test(r.url)) return {error: 'Google asked to prove this is not a robot'};
+    if (/\/sorry\//.test(r.url)) return {error: 'Google asked to prove this is not a robot', refused: true};
     if (!r.ok) return {error: 'Google answered HTTP ' + r.status};
     const html = await r.text();
     const d = new DOMParser().parseFromString(html, 'text/html');

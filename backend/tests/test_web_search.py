@@ -97,6 +97,7 @@ def chrome(monkeypatch):
     monkeypatch.setattr(web.core, "adb", adb)
     monkeypatch.setattr(web, "browser_path", browser_path)
     monkeypatch.setattr(web.websockets, "connect", connect)
+    monkeypatch.setattr(web, "refused", {})
     return state
 
 
@@ -176,6 +177,32 @@ async def test_a_results_page_that_never_comes_costs_only_its_own_query(chrome, 
     order = [m["params"].get("targetId", "open") for m in fake.sent
              if m["method"] == "Target.closeTarget" or (m["method"] == "Target.createTarget" and "/search?" in m["params"]["url"])]
     assert order == ["open", "open", "open", "page0", "page1", "page2", "open", "page3", "T1"]
+
+
+async def test_google_that_refuses_every_query_is_left_alone_longer_each_time(chrome, monkeypatch):
+    monkeypatch.setattr(web, "PAGES_SECONDS", 0.2)
+    clock = [1000.0]
+    now = web.time.monotonic
+    monkeypatch.setattr(web.time, "monotonic", lambda: now() + clock[0])
+    queries = ["sky blue", "fridge", "oven", "kettle"]
+    chrome["chrome"] = fake = Checks([{"check": True}] * 4, never=("sky", "fridge", "oven", "kettle"))
+    with pytest.raises(web.WebUnavailable, match="left alone for 2 minutes") as refused:
+        await web.google("device-1", queries)
+    assert not refused.value.again  # not made again at once
+    # The fourth page was not waited for: none of the first three came.
+    assert sum("/search?" in m["params"].get("url", "") for m in fake.sent) == 3
+    sent = len(fake.sent)
+    with pytest.raises(web.WebUnavailable, match="another 2 minutes"):
+        await web.google("device-1", ["iron"])
+    assert len(fake.sent) == sent  # nothing was asked of Chrome
+    clock[0] += 121
+    chrome["chrome"] = FakeChrome([{"error": "Google asked to prove this is not a robot", "refused": True}])
+    with pytest.raises(web.WebUnavailable, match="left alone for 4 minutes"):
+        await web.google("device-1", ["iron"])
+    clock[0] += 241
+    chrome["chrome"] = FakeChrome([{"overview": "Rayleigh.", "answer": None, "results": []}])
+    assert await web.google("device-1", ["sky blue"]) == [{"query": "sky blue", "found": "Overview Rayleigh."}]
+    assert not web.refused
 
 
 async def test_the_hidden_tab_is_closed_when_the_reader_fails(chrome):

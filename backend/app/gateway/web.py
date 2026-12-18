@@ -14,7 +14,8 @@ How, measured on a test phone:
   When Google answers with its JavaScript check instead (now and then, and after Chrome was stopped; a fetched page
   cannot pass it), those queries' results pages are loaded for real, each in a hidden tab of its own, where their
   script passes it, and read there (`loaded`): 3 s, or up to 7 when Google takes its time over the check. Chrome
-  keeps the pass in its cookies for later searches.
+  keeps the pass in its cookies for later searches. When Google refuses every query all the same, it is left alone for
+  a while (`refuse`) and the look-up says so at once: nothing here answers a robot check.
   A card Google draws by script (the weather, a score) is only its title in a fetched page: that query's page
   is loaded in the tab and read as shown (about 1 s more, for that query only).
 - Android's cached-app freezer stops Chrome's processes, so DevTools does not answer, and a phone in deep Doze
@@ -66,10 +67,13 @@ PAGES_SECONDS = 10  # results pages loaded for real: Google's JavaScript check c
 PAGES_AT_ONCE = 3  # of those: each is a whole page, scripts and all
 PAGE_SETTLES = 1.5  # seconds a page whose results are in may go on loading before it is read as it is
 CARD_SECONDS = 2.5  # for a card drawn by script to appear once the results are in
+REFUSED_REST = 120  # seconds Google is left alone once it refused every query of a look-up; doubled each time it still does
+REFUSED_REST_MOST = 3600
 SHOWN_CARDS = 2  # queries whose card is read from the page as shown, one after another
 
 ports: dict[str, int] = {}  # slot -> the local port forwarded to Chrome's DevTools socket
 forwarding = defaultdict(asyncio.Lock)  # per slot: Google and Play (play.py) are searched at the same time
+refused: dict[str, tuple[float, float]] = {}  # slot -> (until when Google is left alone, for how many seconds)
 opening = defaultdict(asyncio.Lock)  # per slot: one of the two opens Chrome's first tab, the other finds it open
 
 # Chrome's browser up, as each wake leaves it (sleep.wake). Chrome started by a push message (Firebase, after the
@@ -368,8 +372,21 @@ async def refetched(chrome, session, reader, limit, queries, answers):
     return answers
 
 
+def refuse(slot):
+    """Google refused every query of a look-up: the exception that says so. It is left alone for a while, longer each
+    time. On 2026-12-17 it refused 29 searches in 25 minutes, and each look-up spent 10 to 20 seconds and more requests
+    on finding that out again."""
+    rest = min(refused[slot][1] * 2, REFUSED_REST_MOST) if slot in refused else REFUSED_REST
+    refused[slot] = (time.monotonic() + rest, rest)
+    return WebUnavailable(f"Google asks for proof that this is not a robot, so it is left alone for {rest // 60} minutes")
+
+
 async def google(slot, queries):
-    """[{"query", "found"} or {"query", "error"}] for each query, from Google in a hidden tab of the phone's Chrome."""
+    """[{"query", "found"} or {"query", "error"}] for each query, from Google in a hidden tab of the phone's Chrome.
+    Raises WebUnavailable when Google refuses them all, and at once while it is left alone for that (`refuse`)."""
+    if slot in refused and (left := refused[slot][0] - time.monotonic()) > 0:
+        raise WebUnavailable("Google asks for proof that this is not a robot, so it is left alone for another "
+                             f"{max(1, round(left / 60))} minutes")
     async with browser(slot) as chrome:
         target = await hidden_tab(slot, chrome, TAB_URL)
         try:
@@ -384,8 +401,11 @@ async def google(slot, queries):
             answers = await refetched(chrome, session, READER, RESULTS, queries, answers)
             checked = [n for n, a in enumerate(answers) if isinstance(a, dict) and a.get("check")]
             for some in (checked[at:at + PAGES_AT_ONCE] for at in range(0, len(checked), PAGES_AT_ONCE)):
-                for n, answer in zip(some, await loaded(slot, chrome, [queries[n] for n in some]), strict=True):
+                pages = await loaded(slot, chrome, [queries[n] for n in some])
+                for n, answer in zip(some, pages, strict=True):
                     answers[n] = answer or answers[n]
+                if not any(pages):  # Google lets none through: the rest would wait as long for the same
+                    break
             # A card Google draws by script (the weather) is only its title in a fetched page: read it as shown.
             for n in [n for n, a in enumerate(answers) if isinstance(a, dict) and a.get("drawn")][:SHOWN_CARDS]:
                 if (shown := await read_shown(chrome, session, queries[n])) and not shown.get("error"):
@@ -393,6 +413,9 @@ async def google(slot, queries):
         finally:
             with contextlib.suppress(Exception):
                 await chrome.call("Target.closeTarget", {"targetId": target}, timeout=2)
+    if answers and all(isinstance(a, dict) and (a.get("check") or a.get("refused")) for a in answers):
+        raise refuse(slot)
+    refused.pop(slot, None)
     out = []
     for query, answer in zip(queries, answers):
         if isinstance(answer, dict) and answer.get("check"):
