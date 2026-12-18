@@ -10,7 +10,7 @@ import pytest
 from app.agents.llm import LLM, schema_text
 from app.agents.registry import AGENTS, GATE, ORCHESTRATOR, SUBAGENT, VERIFIER
 from app.config import settings
-from app.errors import ProviderError
+from app.errors import ProviderError, ReplyCut
 from app.store import Store
 from fakes import Script, finish, make_state, orch, runner_for
 
@@ -89,7 +89,7 @@ async def test_a_phone_agent_answers_with_native_tool_calls_and_no_thinking(monk
     payload = seen[0]
     assert payload["model"] == settings.subagent_model and payload["thinking"] == {"type": "disabled"}
     assert payload["tool_choice"] == "required" and payload["temperature"] == 0
-    assert payload["max_tokens"] == settings.phone_max_tokens and "reasoning_effort" not in payload
+    assert "max_tokens" not in payload and "reasoning_effort" not in payload  # no cap of ours on a turn's reply
     assert payload["messages"][0]["content"].startswith(SUBAGENT.instructions)
     user = payload["messages"][1]["content"]
     assert user[0] == {"type": "text", "text": "Screen:\n[4] Button"}
@@ -375,3 +375,43 @@ def test_an_existing_message_database_migrates_idempotently(tmp_path):
     Store(tmp_path)
     assert store.rows("SELECT * FROM messages")[0]["content"] == "Previous answer"
     assert store.message("chat", "assistant", "New", source="Fast response")["source"] == "Fast response"
+
+
+def test_call_arguments_are_read_as_meant_or_kept_raw_to_be_refused(caplog):
+    def call(name, arguments):
+        return {"function": {"name": name, "arguments": arguments}}
+
+    from app.agents.llm import parse_calls
+    calls = parse_calls({"tool_calls": [
+        call("log", '{"text": "Line one\nline two"}'),  # a line break written as itself
+        call("log", json.dumps('{"text": "Price $61"}')),  # the object once more as a JSON string
+        call("log", '["Price $61"]'),  # not an object
+        call("checkpoint", '{"found": ["Price $61" "Price $7'),
+        call("wait_for", ""),
+    ]})
+    assert calls[0] == {"name": "log", "arguments": {"text": "Line one\nline two"}}
+    assert calls[1] == {"name": "log", "arguments": {"text": "Price $61"}}
+    assert calls[2] == {"name": "log", "arguments": {}, "invalid_json": '["Price $61"]'}
+    assert calls[3]["invalid_json"].startswith('{"found"') and calls[4] == {"name": "wait_for", "arguments": {}}
+    said = [r.getMessage() for r in caplog.records]
+    assert len(said) == 2 and "Price" not in " ".join(said) and "a checkpoint call could not be read" in said[1]
+
+
+async def test_a_phone_turn_cut_at_its_length_limit_is_no_reply(monkeypatch):
+    """Its last call is half there (a checkpoint, 2026-12-18): the complete ones before it are not used either."""
+    monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    monkeypatch.setattr(settings, "openai_api_key", "test")
+
+    def respond(request):
+        if request.url.path.endswith("/responses"):
+            return httpx.Response(200, json={"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                                             "output": [{"type": "function_call", "name": "log", "arguments": '{"text": "Pri'}]})
+        calls = [{"id": "0", "type": "function", "function": {"name": "log", "arguments": '{"text": "Price $61"}'}},
+                 {"id": "1", "type": "function", "function": {"name": "checkpoint", "arguments": '{"found": ["Price'}}]
+        return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": "", "tool_calls": calls}}]})
+
+    llm = LLM(httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    for provider in ("deepseek", "openai"):
+        with pytest.raises(ReplyCut):
+            await llm.act(SUBAGENT, "state", provider=provider)
+    assert issubclass(ReplyCut, ProviderError)  # where nothing treats it apart, it fails the call as before

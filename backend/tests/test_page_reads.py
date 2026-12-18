@@ -18,7 +18,8 @@ from test_phone_agent import last_result, number, run, section, turn_no
 
 class FakeTab:
     """Chrome's browser DevTools socket for one connection: a hidden tab that loads what `site` holds for an
-    address ({"title", "nodes"}; `loads` False: its load event never comes) and answers the page script."""
+    address ({"title", "nodes"}; `loads` False: its load event never comes; `answers`: seconds the site takes
+    to answer, None for never) and answers the page script."""
 
     def __init__(self, site):
         self.site, self.inbox, self.sent, self.page, self.url = site, asyncio.Queue(), [], None, ""
@@ -49,9 +50,16 @@ class FakeTab:
             page = self.page or {}
             result = {"result": {"value": {"url": page.get("at") or self.url, "title": page.get("title", ""),
                                            "nodes": page.get("nodes", []), "truncated": page.get("truncated", False)}}}
-        self.inbox.put_nowait(json.dumps({"id": m["id"], "result": result}))
-        for event in events:
-            self.inbox.put_nowait(json.dumps(event))
+        def answer():
+            self.inbox.put_nowait(json.dumps({"id": m["id"], "result": result}))
+            for event in events:
+                self.inbox.put_nowait(json.dumps(event))
+
+        late = (self.page or {}).get("answers", 0) if method == "Page.navigate" else 0
+        if late:
+            asyncio.get_running_loop().call_later(late, answer)
+        elif late is not None:
+            answer()
 
     async def recv(self):
         return await self.inbox.get()
@@ -136,6 +144,20 @@ async def test_a_page_whose_load_never_ends_is_read_as_far_as_it_got(chrome):
     chrome["site"] = {"https://slow.example/": {"title": "Slow", "nodes": words("The first part"), "loads": False}}
     [page] = await pages.read_all("device-1", ["https://slow.example/"])
     assert page == {"url": "https://slow.example/", "title": "Slow", "text": "The first part", "loading": True}
+
+
+async def test_a_page_has_one_wait_for_the_sites_answer_and_its_load_together(chrome, monkeypatch):
+    """Each had a wait of its own, so one slow site held a request of four for 20 to 33 s (2026-12-18)."""
+    monkeypatch.setattr(pages, "LOAD_SECONDS", 0.5)
+    chrome["site"] = {"https://a.example/": {"title": "A", "nodes": words("Alpha")},
+                      "https://slow.example/": {"title": "Slow", "nodes": words("The first part"), "loads": False, "answers": 0.3},
+                      "https://silent.example/": {"title": "", "nodes": [], "answers": None}}
+    began = asyncio.get_running_loop().time()
+    read = await pages.read_all("device-1", ["https://slow.example/", "https://a.example/", "https://silent.example/"])
+    assert asyncio.get_running_loop().time() - began < 0.5 + 0.3  # not the answer's wait and then the load's
+    assert read == [{"url": "https://slow.example/", "title": "Slow", "text": "The first part", "loading": True},
+                    {"url": "https://a.example/", "title": "A", "text": "Alpha"},
+                    {"url": "https://silent.example/", "error": "it did not load in time"}]
 
 
 async def test_the_networks_quiet_is_waited_for_only_after_the_load_and_only_the_pages_own(chrome):

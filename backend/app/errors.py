@@ -7,6 +7,14 @@ class ProviderError(RuntimeError):
     """The model provider failed or answered with something unusable."""
 
 
+class ReplyCut(ProviderError):
+    """The model's reply stopped at its length limit before it was whole. None of it is used: its last tool call
+    may be half there, and the calls before it are not all of what the model decided."""
+
+    def __init__(self):
+        super().__init__("Model response exceeded its token limit. Reduce the task scope or increase the configured limit.")
+
+
 class DeviceError(RuntimeError):
     """The device gateway or the bridge could not do what was asked; the action may or may not have happened."""
 

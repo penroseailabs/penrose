@@ -45,6 +45,7 @@ import re
 import time
 from collections import Counter, defaultdict
 from types import SimpleNamespace
+from typing import get_origin
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
@@ -57,7 +58,7 @@ from ..bridge.screen import clip_middle, clip_words, options, render, selected_l
 from ..bridge.tools import MAX_BURST, interactions_text, resolve
 from ..config import settings
 from ..device.driver import Driver, fingerprint
-from ..errors import DeviceError, NeedUser, PhoneSetupError, ProviderError, safe_error
+from ..errors import DeviceError, NeedUser, PhoneSetupError, ProviderError, ReplyCut, safe_error
 from ..models import PRIVATE_MARK, PRIVATE_REF
 from ..tools.base import FinalTool, TurnTool
 from ..tools.screen import MAX_PAGES
@@ -73,10 +74,18 @@ REOPEN_WARN, REOPEN_STOP = 3, 6
 # Seconds a page read_pages read is given again from memory when it is named again: its text is in the agent's state
 # for one turn, and reading it once more from the web took 5 s each time.
 PAGES_KEPT_SECONDS = 600
-# A repeat brings a checkpoint only this many turns after the last one: one look back per stretch of work.
-CHECKPOINT_GAP = 4
+# A repeat brings a checkpoint only this many turns after the last one: one look back per stretch of work. At 4,
+# an agent going from item to item of one page, where some tap is a repeat every few turns, wrote a checkpoint of
+# about 900 tokens every four turns, each summing up the same things again (2026-12-18).
+CHECKPOINT_GAP = 12
 # Turns in a row whose calls could not run at all (as in the harness).
 REFUSED_STOP = 3
+# Said of a checkpoint that would have replaced a log with findings by nothing.
+CHECKPOINT_EMPTY = ("checkpoint NOT kept: it has nothing under found, and it would have replaced your log, which has "
+                    "what you found: write a checkpoint with those under found")
+# A reply that stopped at its length limit (errors.ReplyCut): the agent is told, as for any turn that could not run.
+CUT_REPLY = ("it reached the model's length limit before it ended, so none of it was used: write it again in fewer "
+             "words (shorter lines, fewer calls in the one reply)")
 NOTES_KEPT, NOTE_LENGTH = 20, 300
 # Log lines kept since the last checkpoint: a line for each screen, then up to two a turn (what the agent wrote,
 # what it did), so a checkpoint (every phone_checkpoint_turns) comes first.
@@ -1155,8 +1164,6 @@ class PhoneAgent:
         """One tool call as something to run: ("final" | "solo", tool), ("screen", (description, action,
         element)) or ("op", (label, run)). Raises Refused with the reason it cannot run."""
         name, args = call.get("name"), call.get("arguments") or {}
-        if call.get("invalid_json") is not None:
-            raise Refused(f"the arguments of {name} were not valid JSON")
         if cls := self.agent.classes.get(name):
             try:
                 tool = cls.model_validate({**args, "tool": name})
@@ -1164,9 +1171,7 @@ class PhoneAgent:
                 # A report that says too much is still the report: cut to fit rather than cost a turn.
                 tool = fitted(cls, {**args, "tool": name}) if issubclass(cls, FinalTool) else None
                 if tool is None:
-                    problem = exc.errors()[0]
-                    where = ".".join(map(str, problem.get("loc", ()))) or name
-                    raise Refused(f"{name}: {where}: {problem.get('msg')}") from None
+                    raise Refused(misfit(name, exc)) from None
             if isinstance(tool, FinalTool):
                 return "final", tool
             if isinstance(tool, TurnTool):
@@ -1469,10 +1474,18 @@ class PhoneAgent:
             await asyncio.gather(self.snap(), self.read_page())
             menu = options(self.driver.screen or NO_SCREEN, [])
             text = await self.state_text(n, self.last_turn(n), menu)
-            content, calls, thought = await runner.act(state, self.agent, text, node_id=self.node_id,
-                                                       images=[self.image] if self.image else None)
-            mem["thought"] = tail(thought, THOUGHT_KEPT) if thought else ""
-            end = await self.turn(n, content, calls, menu)
+            try:
+                content, calls, thought = await runner.act(state, self.agent, text, node_id=self.node_id,
+                                                           images=[self.image] if self.image else None)
+            except ReplyCut:
+                # Half a reply is not what the agent decided: nothing of it runs, and it reads why.
+                record = {"step": True, "summary": "(a reply cut at its length limit)", "kind": "act", "at": time.time()}
+                self.step["turns"].append(record)
+                mem["thought"] = ""
+                end = await self.refuse(n, [], CUT_REPLY, record, label="your reply")
+            else:
+                mem["thought"] = tail(thought, THOUGHT_KEPT) if thought else ""
+                end = await self.turn(n, content, calls, menu)
             if end is not None:
                 return end
 
@@ -1521,6 +1534,11 @@ class PhoneAgent:
         record = {"step": True, "summary": self.summary[:300], "kind": "act", "at": time.time()}
         step["turns"].append(record)
         results, notes = [], []
+        # A call whose arguments could not be read is no call, and its reply is not run in part: the agent reads
+        # which call it was and writes the reply again. This was said only of an action: a log line or a checkpoint
+        # like that was dropped without a word, and the agent went on as if it had been kept (2026-12-18).
+        if unread := next((c for c in calls if c.get("invalid_json") is not None), None):
+            return await self.refuse(n, calls, f"the arguments of {unread.get('name')} were not valid JSON", record)
         place = self.place()  # the screen this turn was decided on, which its log lines are under
         # Log lines, notes, progress, a checkpoint and a screenshot request may join any turn and cost no phone
         # action; the picture is taken after the turn's actions. A checkpoint is taken first, wherever it stands in
@@ -1533,8 +1551,13 @@ class PhoneAgent:
                 if text and PRIVATE_MARK not in text:
                     self.log_line(place, wrote=" ".join(text.split()))
             elif name == "checkpoint" and self.checkpoints:
-                if (tool := own_tool(self.agent, "checkpoint", [call])) and self.apply_checkpoint(tool):
-                    results.append("checkpoint kept")
+                # Kept, or the agent reads why not: one with its plan as a list of lines was dropped without a
+                # word, and so was one with nothing under found (2026-12-18).
+                try:
+                    tool = own_tool(self.agent, "checkpoint", [call], strict=True)
+                except ValidationError as exc:
+                    return await self.refuse(n, calls, misfit("checkpoint", exc), record)
+                results.append("checkpoint kept" if self.apply_checkpoint(tool) else CHECKPOINT_EMPTY)
             elif name == "note" and "note" in self.agent.classes:
                 text = str((call.get("arguments") or {}).get("text", "")).strip()[:NOTE_LENGTH]
                 if text and PRIVATE_MARK not in text:
@@ -1692,10 +1715,11 @@ class PhoneAgent:
         runner.emit(state, "node_progress", {"node_id": self.node_id, "description": (content or mem["last"])[:300]})
         return end
 
-    async def refuse(self, n, calls, why, record):
-        """None of the turn's calls can run: the agent is told why; three such turns in a row end the session."""
+    async def refuse(self, n, calls, why, record, label=None):
+        """None of the turn's calls can run: the agent is told why; three such turns in a row end the session.
+        `label`: what was refused, where it is not the calls."""
         mem = self.mem
-        label = "; ".join(call_line(c) for c in calls) or "(no tool call)"
+        label = label or "; ".join(call_line(c) for c in calls) or "(no tool call)"
         mem["refused"] += 1
         mem["last"] = f"(refused {label}: {why.rstrip('.')}. Nothing was done.)"
         self.incident(n, "refused", why, label)
@@ -1772,15 +1796,18 @@ class PhoneAgent:
         previous = mem.get("checkpoint") or {}
         if not found and (mem["notes"] or mem.get("log") or previous.get("found")):
             return False  # a summary that lost everything found is worse than none
-        # Nothing new since the last checkpoint is a session going round: it hands over instead.
-        mem["stalls"] = mem.get("stalls", 0) + 1 if previous and previous.get("found") == found else 0
-        limit = settings.phone_stalled_checkpoints
-        if limit and mem["stalls"] >= limit - 1:
-            self.stalled = (f"The runtime ended the session: your last {limit} checkpoints found the same things, so "
-                            f"the {mem['turns'] - previous.get('turn', 0)} turns since turn {previous.get('turn', 0)} "
-                            "brought nothing new.")
+        # Nothing new found over a whole stretch of work is a session going round: it hands over instead. The
+        # stretch is counted in turns since these things were first found, not in checkpoints: two that come
+        # close together find the same because little was done between them, and a session was ended four turns
+        # after a checkpoint, in the middle of a form (2026-12-18).
+        same = bool(previous) and previous.get("found") == found
+        since = previous.get("since", previous.get("turn", 0)) if same else mem["turns"]
+        stretch = settings.phone_checkpoint_turns * (settings.phone_stalled_checkpoints - 1)
+        if same and stretch > 0 and mem["turns"] - since >= stretch:
+            self.stalled = (f"The runtime ended the session: your checkpoints have found the same things since turn "
+                            f"{since}, so the {mem['turns'] - since} turns after it brought nothing new.")
         mem["checkpoint"] = {
-            "turn": mem["turns"], "at": self.elapsed(), "found": found,
+            "turn": mem["turns"], "since": since, "at": self.elapsed(), "found": found,
             "tried": [line.strip()[:NOTE_LENGTH] for line in tool.tried if line.strip() and PRIVATE_MARK not in line],
             "where": "" if PRIVATE_MARK in tool.where else " ".join(tool.where.split()),
         }
@@ -1838,10 +1865,10 @@ def web_states(screen):
     return found
 
 
-def own_tool(agent, name, calls):
-    """The agent's own tool `name` from a reply's calls (a handover, a checkpoint), validated, or None. Text or
-    lists longer than a field allows are cut to fit rather than thrown away: a summary that says too much is
-    still the summary."""
+def own_tool(agent, name, calls, strict=False):
+    """The agent's own tool `name` from a reply's calls (a handover, a checkpoint), validated, or None. What it
+    says is made to fit rather than thrown away (fit): a summary that says too much is still the summary.
+    `strict`: one that does not fit even so raises its ValidationError, for the agent to be told."""
     cls = agent.classes.get(name)
     call = next((c for c in calls if c.get("name") == name and c.get("invalid_json") is None), None)
     if cls is None or call is None:
@@ -1850,14 +1877,29 @@ def own_tool(agent, name, calls):
     try:
         return cls.model_validate(args)
     except ValidationError:
+        if strict:
+            return cls.model_validate(fit(cls, args))
         return fitted(cls, args)
 
 
+def misfit(name, exc):
+    """Why a call does not fit its tool, as the agent is told: the first field that is wrong."""
+    problem = exc.errors()[0]
+    where = ".".join(map(str, problem.get("loc", ()))) or name
+    return f"{name}: {where}: {problem.get('msg')}"
+
+
 def fit(cls, args):
-    """`args` with each string and list cut to its field's max_length."""
+    """`args` as the tool's fields take them where the meaning is plain: lines given as a list for a field of
+    text are joined, text given for a field of lines is its lines, and each string and list is cut to its
+    field's max_length."""
     fitted = dict(args)
     for key, info in cls.model_fields.items():
         value, limit = fitted.get(key), next((m.max_length for m in info.metadata if hasattr(m, "max_length")), None)
+        if isinstance(value, list) and info.annotation is str:
+            value = fitted[key] = "\n".join(str(line) for line in value)
+        elif isinstance(value, str) and get_origin(info.annotation) is list:
+            value = fitted[key] = [line for line in value.splitlines() if line.strip()]
         if isinstance(value, str) and limit:
             fitted[key] = value[:limit]
         elif isinstance(value, list):

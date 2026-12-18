@@ -180,15 +180,14 @@ class Settings(BaseSettings):
     # not count as an attempt at its step. Checkpoints keep a long session short to read, and the repeat and
     # stall checks end one that is stuck.
     subagent_max_turns: int = Field(default=60, ge=1, le=1000)
-    # A subagent whose checkpoint finds nothing new since the one before it is not getting anywhere: its
-    # session ends with a handover. 0: never.
+    # A subagent whose checkpoints find nothing new is not getting anywhere: its session ends with a handover.
+    # Counted in turns: this many checkpoints at their usual distance (phone_checkpoint_turns) with the same
+    # things found, so 2 is one whole stretch of work that brought nothing. 0: never.
     phone_stalled_checkpoints: int = Field(default=2, ge=0, le=10)
     verifier_max_turns: int = Field(default=20, ge=1, le=100)
     # Phone agents answer with native tool calls. Thinking is on at subagent_reasoning_effort (low);
     # turn it off for one short tool call per turn, which is faster and cheaper.
     phone_thinking: bool = True
-    # The most tokens one phone-agent turn may write (a report with facts and lessons fits).
-    phone_max_tokens: int = Field(default=1500, ge=200, le=8000)
     # Actions a phone agent reads back each turn, newest last, with what each did. Each turn is a fresh model
     # call, so this (with its notes, the screens so far and its last thinking) is all it knows of earlier turns.
     phone_recent_actions: int = Field(default=15, ge=1, le=50)

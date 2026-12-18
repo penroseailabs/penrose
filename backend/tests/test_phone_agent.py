@@ -995,8 +995,7 @@ async def test_two_checkpoints_that_find_the_same_things_end_the_session(store, 
     # the model was a checkpoint's alone.
     assert len(s.checkpoints) == 2 and len(s.calls) == 5
     assert end.status == "unfinished"
-    assert end.summary.startswith("The runtime ended the session: your last 2 checkpoints found the same things, so the 2 turns since turn 2 brought nothing new.")
-    assert s.mem["stalls"] == 1
+    assert end.summary.startswith("The runtime ended the session: your checkpoints have found the same things since turn 2, so the 2 turns after it brought nothing new.")
 
 
 async def test_a_checkpoint_that_finds_something_new_resets_the_stall_count(store, monkeypatch):
@@ -1013,7 +1012,7 @@ async def test_a_checkpoint_that_finds_something_new_resets_the_stall_count(stor
 
     s = Session(store, decide, phone=FakePhone(lambda done: screen_of(f"Screen {done}")), handover=HANDOVER)
     end = await s.run()
-    assert end.status == "completed" and len(s.checkpoints) == 3 and s.mem["stalls"] == 0
+    assert end.status == "completed" and len(s.checkpoints) == 3
 
 
 async def test_a_report_with_too_many_issues_is_cut_to_fit_instead_of_costing_a_turn(store):
@@ -1317,3 +1316,21 @@ async def test_the_turn_is_in_pieces_with_what_stays_the_same_first(store):
     assert brief.cache and page.cache and not rest.cache and brief + page + rest == second
     assert page.startswith("\n\n" + PAGE_TEXT) and "Last result:" in rest and rest.rstrip().endswith(section(second, "Interactions"))
     assert third.pieces[:2] == [brief, page]
+
+
+async def test_checkpoints_close_together_that_find_the_same_are_no_stall_until_a_whole_stretch_has_passed(store, monkeypatch):
+    """A repeat warning brings a checkpoint ahead of its time, and it finds what the last one found because
+    little was done since: that ended sessions four turns after a checkpoint, in the middle of a form
+    (2026-12-18). Only a whole stretch of turns with nothing new is a session going round."""
+    monkeypatch.setattr(settings, "phone_checkpoint_turns", 10)
+    same = checkpoint(found=("Boots Chorlton open until 22:00",), plan="[now] find a second one")
+
+    def decide(text):
+        if section(text, "Turn").startswith("handover"):
+            return phone(handover("Boots Chorlton open until 22:00", "on_track"))
+        return phone(click(1), *([same] if turn_no(text) % 2 == 0 else []))
+
+    s = Session(store, decide, phone=FakePhone(lambda done: screen_of(f"Screen {done}")), handover=HANDOVER)
+    end = await s.run()
+    assert end.status == "unfinished" and len(s.checkpoints) == 6  # at turns 2 to 12, the same each time
+    assert "have found the same things since turn 2, so the 10 turns after it brought nothing new" in end.summary

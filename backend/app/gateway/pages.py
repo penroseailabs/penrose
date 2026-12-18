@@ -21,6 +21,12 @@ How, measured on the user's phone (Chrome 156, 2026-12-11):
   took 3 s. So at most AT_ONCE load together and the rest wait their turn (eight pages: about 8 s in all).
 - A link to a file would download it to the user's phone: downloads are denied in these tabs, and such a link
   says it is not a page.
+- The pages of a request come back together, so the slowest sets the time of all. A site's answer and the
+  page's load each had 20 s of their own: one slow site made a request of four take 20 to 33 s where the other
+  three were in after 3 to 6 (2026-12-18, thirteen such requests in one task). A page's text was whole when its
+  document was parsed in every case measured, well before its load event. So a page has LOAD_SECONDS in all,
+  from asking for it: a site that has not answered by then says so, and a page still loading is read as far as
+  it got.
 - What a page keeps in a closed `<details>` is not drawn, so the page script does not read it, and nobody can
   tap here to open it: UNFOLD opens them before the page is read. (`hidden="until-found"` is read as it is.)
 
@@ -50,10 +56,10 @@ MAX_PAGES = 8  # pages in one request
 AT_ONCE = 4  # tabs loading together
 BLANK = "about:blank"
 VIEW = {"width": 820, "height": 4000, "deviceScaleFactor": 1, "mobile": True}
-LOAD_SECONDS = 20  # for the page's load event; one that has not fired by then is read as far as it got
+LOAD_SECONDS = 12  # from asking for a page to its load event, the site's answer included
 IDLE_SECONDS = 3  # after the load event, for the page's own requests to end
 READ_SECONDS = 10  # for the page script's answer
-PAGE_SECONDS = 45  # one page in all, its wait for a free tab not counted
+PAGE_SECONDS = 30  # one page in all, its wait for a free tab not counted
 
 # Opens what the page keeps folded: a tab nobody sees or taps has no other way to that text.
 UNFOLD = "document.querySelectorAll('details:not([open])').forEach(d => { d.open = true; })"
@@ -138,14 +144,14 @@ async def read_one(slot, path, url):
             if consent := _script.consent_source():  # cookie banners are refused, as in the tab on screen
                 with contextlib.suppress(web.WebUnavailable):
                     await chrome.call("Page.addScriptToEvaluateOnNewDocument", {"source": consent}, session=session)
-            began = len(chrome.events)
+            began, asked = len(chrome.events), time.monotonic()
             went = await chrome.call("Page.navigate", {"url": url}, session=session, timeout=LOAD_SECONDS)
             if why := went.get("errorText"):
                 if "ERR_ABORTED" in why:
                     return {"url": url, "error": "not a web page (a file to download, or the site ended the load)"}
                 return {"url": url, "error": f"it did not load ({why.removeprefix('net::')})"}
             frame = went.get("frameId")
-            loaded = await chrome.event(named("Page.loadEventFired"), LOAD_SECONDS, began)
+            loaded = await chrome.event(named("Page.loadEventFired"), LOAD_SECONDS - (time.monotonic() - asked), began)
             if loaded is not None:
                 await chrome.event(named("Page.lifecycleEvent", name="networkIdle", frameId=frame), IDLE_SECONDS, loaded)
             with contextlib.suppress(web.WebUnavailable):

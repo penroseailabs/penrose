@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from pydantic_core import from_json
 
 from ..config import settings
-from ..errors import ProviderError
+from ..errors import ProviderError, ReplyCut
 from . import capture
 
 logger = logging.getLogger(__name__)
@@ -263,17 +263,26 @@ def function_def(cls):
 
 
 def parse_calls(message):
-    """A reply's tool calls as [{"name", "arguments"}]; a call whose arguments are not JSON keeps them raw
-    under "invalid_json"."""
+    """A reply's tool calls as [{"name", "arguments"}]; a call whose arguments are not a JSON object keeps them
+    raw under "invalid_json", for the caller to refuse, and the log says what was wrong with them (never what they
+    held: that can be the user's data). Two slips are read as they were meant: a line break or a tab written as
+    itself inside a string, and the object written once more as a JSON string."""
     calls = []
     for raw in message.get("tool_calls") or []:
         function = raw.get("function") or {}
+        name, text = function.get("name"), function.get("arguments") or "{}"
         try:
-            arguments = json.loads(function.get("arguments") or "{}")
-        except json.JSONDecodeError:
-            calls.append({"name": function.get("name"), "arguments": {}, "invalid_json": function.get("arguments")})
+            arguments = json.loads(text, strict=False)
+            if isinstance(arguments, str):
+                arguments = json.loads(arguments, strict=False)
+            if not isinstance(arguments, dict):
+                raise ValueError(f"a JSON {type(arguments).__name__}, not an object")
+        except ValueError as exc:  # a JSONDecodeError is one
+            logger.warning("The arguments of a %s call could not be read (%s); %d chars, starts %r, ends %r",
+                           name, exc, len(text), text[:1], text[-1:])
+            calls.append({"name": name, "arguments": {}, "invalid_json": text})
             continue
-        calls.append({"name": function.get("name"), "arguments": arguments if isinstance(arguments, dict) else {}})
+        calls.append({"name": name, "arguments": arguments})
     return calls
 
 
@@ -391,11 +400,13 @@ class LLM:
             # DeepSeek's thinking mode does not take "required"; its prompt asks for tool calls anyway.
             "tool_choice": "auto" if thinking else "required",
         }
+        # No limit of our own on the reply: what a turn may write is set by its tools' own fields. A turn was one
+        # short tool call when this had a cap of 1,500 tokens; a checkpoint beside an action did not fit in it,
+        # was cut off and dropped, and the agent wrote it again 35 turns running (2026-12-18).
         if thinking:
             payload["reasoning_effort"] = effort or settings.subagent_reasoning_effort
         else:
             payload["temperature"] = 0
-            payload["max_tokens"] = settings.phone_max_tokens
         return payload
 
     @staticmethod
@@ -441,7 +452,8 @@ class LLM:
 
     async def act(self, agent, text, images=None, provider="deepseek", on_usage=None, model=None, effort=None):
         """One turn of a phone agent: (what it wrote besides its calls, its tool calls, its reasoning, its token
-        usage). A reply without a tool call is an empty list, for the runtime to refuse. The reasoning
+        usage). A reply without a tool call is an empty list, for the runtime to refuse, and one that stopped at
+        its length limit raises ReplyCut, whichever provider wrote it. The reasoning
         (DeepSeek's thinking, OpenAI's reasoning summary) is "" when the model gives none; the usage is the
         provider's, or {}. OpenAI goes through its Responses API, the only one that takes tools with reasoning.
         `on_usage(provider, model, usage, created)` hears each request's usage, for its cost. `model` and `effort`
@@ -458,12 +470,17 @@ class LLM:
             data = await post_json(self.client, base_url.rstrip("/") + "/responses", api_key, payload)
             if on_usage and data.get("usage"):
                 on_usage("openai", payload["model"], data["usage"], data.get("created_at"))
+            if data.get("status") == "incomplete":
+                raise ReplyCut
             return self.parse_response(data)
         payload = self.tool_payload(agent, text, images, provider, model, effort)
         data = await post_json(self.client, base_url.rstrip("/") + "/chat/completions", api_key, payload)
         if on_usage and data.get("usage"):
             on_usage("deepseek", payload["model"], data["usage"], data.get("created"))
-        message = (data.get("choices") or [{}])[0].get("message") or {}
+        choice = (data.get("choices") or [{}])[0]
+        if choice.get("finish_reason") == "length":
+            raise ReplyCut
+        message = choice.get("message") or {}
         reasoning = message.get("reasoning_content")
         usage = {k: v for k, v in (data.get("usage") or {}).items() if isinstance(v, int)}
         return ((message.get("content") or "").strip(), parse_calls(message),
@@ -500,7 +517,7 @@ class LLM:
                 on_usage(provider, payload["model"], data["usage"], data.get("created"))
             choice = data["choices"][0]
             if choice.get("finish_reason") == "length":
-                raise ProviderError("Model response exceeded its token limit. Reduce the task scope or increase the configured limit.")
+                raise ReplyCut
             content = choice["message"]["content"]
             try:
                 return parse_turn(agent.schema, content)
@@ -602,7 +619,7 @@ class LLM:
             on_usage(provider, payload["model"], data["usage"], data.get("created"))
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
-            raise ProviderError("Model response exceeded its token limit. Reduce the task scope or increase the configured limit.")
+            raise ReplyCut
         message = choice.get("message") or {}
         return (message.get("content") or "").strip(), parse_calls(message)
 
@@ -637,7 +654,7 @@ class LLM:
         if on_usage and data.get("usage"):
             on_usage("openai", model, data["usage"], data.get("created_at"))
         if data.get("status") == "incomplete":
-            raise ProviderError("Model response exceeded its token limit. Reduce the task scope or increase the configured limit.")
+            raise ReplyCut
         text, calls, _, _ = self.parse_response(data)
         return text, calls
 
@@ -761,9 +778,7 @@ class LLM:
                             continue
                         choice = choices[0]
                         if choice.get("finish_reason") == "length":
-                            raise ProviderError(
-                                "Model response exceeded its token limit. Reduce the task scope or increase the configured limit."
-                            )
+                            raise ReplyCut
                         if choice.get("finish_reason") and choice["finish_reason"] not in (
                                 ("stop", "tool_calls") if on_calls else ("stop",)):
                             raise ProviderError("Provider could not complete the model response.")

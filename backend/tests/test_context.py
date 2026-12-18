@@ -5,8 +5,10 @@ report that rests on a list's first rows, and checkpoints (the agent's own compa
 from app.agents.registry import SUBAGENT
 from app.bridge.screen import changes, options, render
 from app.config import settings
+from app.errors import ReplyCut
 from app.plan import unreported
 from app.runtime.orchestrator import previous_attempt
+from app.runtime.phone import CHECKPOINT_GAP
 from fakes import checkpoint, click, log, phone, report
 from phone import FakePhone, element, field, label, screen_of, snapshot
 from test_phone_agent import BACK_TO, LOG, Session, asked_checkpoint, section, titled
@@ -158,9 +160,9 @@ async def test_repeating_itself_brings_a_checkpoint_with_the_warning(store, monk
             return phone(checkpoint(found=["The list shows two items"], tried=["Continue does nothing here"]), click(1))
         return phone(click(1))
 
-    # Four turns of progress, then the same tap on the same screen: the second time brings the warning, and
+    # A stretch of progress, then the same tap on the same screen: the second time brings the warning, and
     # with it the ask for a checkpoint, in the next turn's Notices.
-    s = Session(store, decide, phone=FakePhone(lambda done: moving(done) if done < 4 else screen_of("Same")))
+    s = Session(store, decide, phone=FakePhone(lambda done: moving(done) if done < CHECKPOINT_GAP else screen_of("Same")))
     await s.run()
     asked = [text for text in seen if asked_checkpoint(text)]
     assert len(asked) == 1 and "2 times" in section(asked[0], "Notices")
@@ -274,3 +276,78 @@ def test_a_web_field_submits_through_its_page_and_every_field_offers_submit():
     for menu in (web, options(render(snapshot(field(3, virtual=True))), []), options(render(snapshot(field(3))), [])):
         assert index(menu)[(1, "submit", None)] == "submit_1"
         assert "submit" in interactions_text(menu)
+
+
+async def test_a_reply_cut_at_its_length_limit_is_a_refused_turn_and_the_agent_reads_why(store):
+    """A checkpoint cut off inside its arguments was dropped without a word, and the agent wrote it again 35
+    turns running (2026-12-18)."""
+    seen = []
+
+    def decide(text):
+        seen.append(text)
+        if len(seen) == 2:
+            raise ReplyCut
+        return phone(click(1), log(f"Price {len(seen)} is $6{len(seen)}")) if len(seen) < 4 else phone(report())
+
+    s = Session(store, decide, phone=FakePhone(moving))
+    end = await s.run()
+    assert end.status == "completed" and s.phone.done == 2  # the cut turn did nothing on the phone
+    said = section(seen[2], "Last result")
+    assert said.startswith("(refused your reply: it reached the model's length limit before it ended") and "Nothing was done" in said
+    assert "Price 1 is $61" in section(seen[2], LOG)  # what was kept before it stays
+
+
+async def test_a_checkpoint_that_could_not_be_read_is_never_dropped_without_a_word(store, monkeypatch):
+    monkeypatch.setattr(settings, "phone_checkpoint_turns", 2)
+    seen = []
+    unread = {"name": "checkpoint", "arguments": {}, "invalid_json": '{"found": ["Price 1 is $61" "Price 2'}
+
+    def decide(text):
+        seen.append(text)
+        if len(seen) > 4:
+            return phone(report())
+        if asked_checkpoint(text):
+            return phone(click(1), unread if len(seen) == 2 else checkpoint(found=["Price 1 is $61"]))
+        return phone(click(1), log(f"Price {len(seen)} is $6{len(seen)}"))
+
+    s = Session(store, decide, phone=FakePhone(moving))
+    await s.run()
+    # The whole reply is refused, tap included; the agent reads why, is asked again, and its next one is kept.
+    assert "the arguments of checkpoint were not valid JSON. Nothing was done" in section(seen[2], "Last result")
+    assert asked_checkpoint(seen[2]) and s.mem["checkpoint"]["found"] == ["Price 1 is $61"]
+
+
+async def test_a_checkpoint_is_kept_as_it_was_meant_or_the_agent_reads_why_not(store, monkeypatch):
+    monkeypatch.setattr(settings, "phone_checkpoint_turns", 2)
+    seen = []
+    as_lines = {**checkpoint(found=["Price 1 is $61"]), "plan": ["[done] Read the first price", "[now] Read the second"]}
+    no_place = {"tool": "checkpoint", "found": ["Price 1 is $61"], "plan": "[now] Read the second"}
+    nothing = checkpoint(found=[])
+
+    def decide(text):
+        seen.append(text)
+        if len(seen) > 5:
+            return phone(report())
+        if asked_checkpoint(text):
+            return phone(click(1), {2: no_place, 3: nothing}.get(len(seen), as_lines))
+        return phone(click(1), log(f"Price {len(seen)} is $6{len(seen)}"))
+
+    s = Session(store, decide, phone=FakePhone(moving))
+    await s.run()
+    # A field left out: the reply is refused and says which. Nothing found: not kept, and said. Asked again each time.
+    assert "refused" in section(seen[2], "Last result") and "checkpoint: where: Field required" in section(seen[2], "Last result")
+    assert "checkpoint NOT kept: it has nothing under found" in section(seen[3], "Last result")
+    assert asked_checkpoint(seen[2]) and asked_checkpoint(seen[3]) and "Price 1 is $61" in section(seen[3], LOG)
+    # The plan as a list of lines is the plan.
+    assert s.mem["checkpoint"]["found"] == ["Price 1 is $61"]
+    assert s.mem["progress"] == "[done] Read the first price\n[now] Read the second"
+
+
+async def test_three_cut_replies_in_a_row_end_the_session(store):
+    def decide(text):
+        raise ReplyCut
+
+    s = Session(store, decide, phone=FakePhone(moving))
+    end = await s.run()
+    assert end.status == "failed" and "3 turns in a row had no call that could run" in end.summary
+    assert len(s.calls) == 3 and s.phone.done == 0

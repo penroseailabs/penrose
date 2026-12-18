@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from pydantic_core import from_json
 
 from ..config import settings
-from ..errors import ProviderError
+from ..errors import ProviderError, ReplyCut
 from . import capture
 from .llm import partial_arguments
 
@@ -132,12 +132,15 @@ def parse_problem(exc):
     return type(exc).__name__ + (f" at char {exc.pos}" if isinstance(exc, json.JSONDecodeError) else "")
 
 
+PHONE_ROOM = 16000  # the most tokens of one phone-agent turn, its thinking included: as a light agent's reply
+
+
 def check_stop(message):
     if message.stop_reason == "refusal":
         category = getattr(getattr(message, "stop_details", None), "category", None)
         raise ProviderError(f"Claude declined this request{f' ({category})' if category else ''}.")
     if message.stop_reason == "max_tokens":
-        raise ProviderError("Model response exceeded its token limit. Reduce the task scope or increase the configured limit.")
+        raise ReplyCut
 
 
 def text_blocks(parts):
@@ -373,15 +376,16 @@ class Claude:
             "tools": [tool_def(f) for f in agent.functions],
             "output_config": {"effort": effort},
         }
+        # Claude's API wants a limit on every reply. This one is room, not a budget: what a turn may write is
+        # set by its tools' own fields, and a reply that reaches a limit is refused whole (errors.ReplyCut).
+        request["max_tokens"] = PHONE_ROOM
         if thinking_off:
-            request |= {"thinking": {"type": "disabled"}, "tool_choice": {"type": "any"},
-                        "max_tokens": settings.phone_max_tokens}
+            request |= {"thinking": {"type": "disabled"}, "tool_choice": {"type": "any"}}
         else:
-            # Thinking counts toward max_tokens; the prompt asks for tool calls only.
-            request |= {"thinking": {"type": "adaptive"}, "tool_choice": {"type": "auto"},
-                        "max_tokens": max(4 * settings.phone_max_tokens, 8000)}
+            request |= {"thinking": {"type": "adaptive"}, "tool_choice": {"type": "auto"}}
         message = await self.run(model, on_usage=on_usage, **request)
         content = "".join(b.text for b in message.content if b.type == "text").strip()
-        calls = [{"name": b.name, "arguments": b.input if isinstance(b.input, dict) else {}}
+        calls = [{"name": b.name, **({"arguments": b.input} if isinstance(b.input, dict) else
+                                     {"arguments": {}, "invalid_json": str(b.input)})}
                  for b in message.content if b.type == "tool_use"]
         return content, calls
