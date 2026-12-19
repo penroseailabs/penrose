@@ -46,7 +46,7 @@ RETRY_LEAST = 5
 
 
 class SearchRequest(BaseModel):
-    queries: list[str] = Field(min_length=1, max_length=6)
+    queries: list[str] = Field(min_length=1)
     # Gmail's server search takes a second or two per query; without it the home app answers at once.
     email: bool = True
 

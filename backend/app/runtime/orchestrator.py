@@ -62,7 +62,7 @@ MEMORIES_READ = 16  # memories read in full that a task keeps before it; a later
 # Of what every agent that talks to the user knows (runner.base_context), what changes while a task runs: the
 # conversation gains a line with every reply, a step puts a file on the phone, the user gives a value privately.
 # The orchestrator reads these after what stays the same for the whole task (decide).
-CHANGING = ("conversation", "request", "related", "phone_files", "private_entries")
+CHANGING = ("conversation", "request", "qr_opened", "related", "phone_files", "private_entries")
 # A report's status -> the step's. unfinished: the runtime ended the session and the subagent handed over.
 REPORTED = {"completed": "done", "failed": "failed", "needs_input": "needs_input", "unfinished": "unfinished"}
 
@@ -176,8 +176,14 @@ class Orchestrator:
             # ends in a look-up or a step, and a phone that slept meanwhile is slow for its first searches.
             async with self.runner.awake(state):
                 turn = await self.decide()
+            # What a turn looks up and reads waits for nothing else in the turn: all of it runs at once,
+            # where the first of it stands, and the rest of the turn in the order written.
+            gathering = [a for a in turn.actions if isinstance(a, GATHER)]
             for action in turn.actions:
-                await action.run(self)
+                if action not in gathering:
+                    await action.run(self)
+                elif action is gathering[0]:
+                    await asyncio.gather(*(a.run(self) for a in gathering))
             if self.done:
                 return
 
@@ -187,6 +193,7 @@ class Orchestrator:
         state.pop("options", None)  # and so are the answers it offered
         state.pop("needs", None)  # and the line it waited in the user's list with
         self.hear()  # what the user wrote while the last step worked
+        await self.runner.open_codes(state)  # a QR code that came with it: opened before this decision reads it
         trigger = state.pop("trigger", None) or ("user_message" if state.get("inbox") else "step_reported")
         if state.get("inbox"):
             state.pop("looked_up", None)  # and fresh look-ups: what it found is in the context and facts by now
@@ -254,6 +261,7 @@ class Orchestrator:
             **({"new_notifications": state["notifications"]} if state.get("notifications") else {}),
             "latest": self.latest,
             "phone_location": await self.runner.phone_location(state),
+            "phone_camera": await self.runner.phone_camera(state),
             "must_conclude": must_conclude,
             **({"reminder": self.reminder} if self.reminder else {}),
             **clock,
@@ -278,9 +286,6 @@ class Orchestrator:
             # ending is a turn like any other: it is done, and the next decision reads what came of it.
             if len(plans) > 1:
                 raise Rejected("At most one set_plan in a turn.")
-            if any(sum(isinstance(a, kind) for a in actions) > 1 for kind in GATHER):
-                raise Rejected("One look_up, one youtube and one read_memory at most in a turn: put every "
-                               "query in the one look_up and every video in the one youtube.")
             if sum(isinstance(a, STEPS) for a in actions) > 1:
                 raise Rejected("One run_step or verify_step in a turn: what comes after it is decided from its report.")
             endings = [a for a in actions if isinstance(a, ENDINGS)]
@@ -943,6 +948,7 @@ class Orchestrator:
                 "not set on this phone (no fix was given). Apps may show no position; ask nothing and move nothing."
             )
         brief["phone_location"] = session.location
+        brief["phone_camera"] = await runner.phone_camera(state)  # read each turn: the user changes it as the step runs
         if skill := for_app(step.get("app")):  # authored, before what earlier visits learned
             brief["app_skill"] = skill
         if memories := for_step(runner.store, step.get("app"), step.get("memories")):

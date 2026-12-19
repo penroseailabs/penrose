@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, File, FileText, Smartphone, RotateCw, X } from "lucide-react";
+import { Download, File, FileText, QrCode, Smartphone, RotateCw, X } from "lucide-react";
 import type { Attachment, Message } from "../api";
 import { formatSize, type Purpose } from "../lib/uploads";
 import { usePicture } from "./Rich";
@@ -36,6 +36,7 @@ export function AttachPills({
     <div className="attach-row" role="list" aria-label="Files to send">
       {items.map((item) => {
         const phone = item.purpose === "phone";
+        const qr = item.purpose === "qr";
         const where = item.attachment?.phone_path;
         const title =
           item.state === "failed"
@@ -44,7 +45,11 @@ export function AttachPills({
               ? where
                 ? `On the phone: ${where}`
                 : "Going to the phone"
-              : `${item.name} · for penrose to read`;
+              : qr
+                ? item.attachment
+                  ? `${item.attachment.detail} · opens on the phone when you send`
+                  : "Reading the QR code"
+                : `${item.name} · for penrose to read`;
         return (
           <span
             key={item.key}
@@ -57,12 +62,18 @@ export function AttachPills({
               <img src={item.preview} alt="" className="attach-thumb" />
             ) : phone ? (
               <Smartphone size={13} />
+            ) : qr ? (
+              <QrCode size={13} />
             ) : (
               <FileText size={13} />
             )}
-            <span className="attach-name">{item.name}</span>
+            {/* A QR code is named by what it reads once it is read: that is what opens on the phone. */}
+            <span className="attach-name">
+              {qr && item.attachment ? item.attachment.detail.replace(/^QR code: /, "") : item.name}
+            </span>
             {item.state === "uploading" && <span className="attach-meta">{Math.round(item.progress * 100)}%</span>}
             {item.state === "done" && phone && <span className="attach-meta">on phone</span>}
+            {item.state === "done" && qr && <span className="attach-meta">QR</span>}
             {item.state === "failed" && (
               <button
                 type="button"
@@ -107,9 +118,18 @@ function Photo({ file }: { file: Attachment }) {
 
 function FileChip({ file }: { file: Attachment }) {
   const phone = file.purpose === "phone";
+  const qr = file.purpose === "qr";
   return (
-    <span className="you-file" title={phone ? `On the phone: ${file.phone_path}` : file.name}>
-      {phone ? <Smartphone size={14} /> : file.kind === "document" ? <FileText size={14} /> : <File size={14} />}
+    <span className="you-file" title={phone ? `On the phone: ${file.phone_path}` : qr ? file.detail : file.name}>
+      {phone ? (
+        <Smartphone size={14} />
+      ) : qr ? (
+        <QrCode size={14} />
+      ) : file.kind === "document" ? (
+        <FileText size={14} />
+      ) : (
+        <File size={14} />
+      )}
       <span className="you-file-text">
         <b>{file.name}</b>
         <small>
@@ -171,7 +191,8 @@ export function WrittenFile({ message }: { message: Message }) {
   );
 }
 
-/** The files a user message carries: photos as pictures, the rest as chips; a phone upload says where it went. */
+/** The files a user message carries: photos as pictures, the rest as chips; a phone upload says where it went, a QR
+ *  code what it reads. */
 export function MessageFiles({ files }: { files: Attachment[] }) {
   if (!files.length) return null;
   return (

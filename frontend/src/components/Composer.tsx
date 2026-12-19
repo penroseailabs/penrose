@@ -1,6 +1,6 @@
 import { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { TileSpinner } from "./Tiles";
-import { ArrowUp, ClipboardPaste, Keyboard, ListEnd, LockKeyhole, Mic, MicOff, Paperclip, Plus, Smartphone, Square } from "lucide-react";
+import { ArrowUp, ClipboardPaste, Keyboard, ListEnd, LockKeyhole, Mic, MicOff, Paperclip, Plus, QrCode, Smartphone, Square } from "lucide-react";
 import type { Attachment } from "../api";
 import { COMPANION } from "../companion/flag";
 import { discard, isPhoto, LIMIT, formatSize, prepare, type Purpose, purposeFor, UploadError, uploadFile } from "../lib/uploads";
@@ -34,9 +34,10 @@ type Props = {
  * replaces the text box with the voice's oscilloscope (same place, same size), each thing said goes to the chat as a
  * message, and the button becomes the way back to the keyboard.
  *
- * The + on the left adds files: photos and documents for penrose to read, or any file to put on the phone (it goes at
- * once, while the message is being written). Each file is a pill with its name and a bar that fills as it uploads;
- * the message goes out with them.
+ * The + on the left adds files: photos and documents for penrose to read, any file to put on the phone (it goes at
+ * once, while the message is being written), or a picture of a QR code, read as it uploads (its pill says what it
+ * reads) and opened on the phone when the message is sent. Each file is a pill with its name and a bar that fills as
+ * it uploads; the message goes out with them.
  */
 const READABLE = "image/*,text/*,.pdf,.docx,.txt,.md,.csv,.tsv,.json,.xml,.html,.htm,.log,.yaml,.yml,.ini,.rtf";
 const Composer = forwardRef<ComposerHandle, Props>(function Composer({ ws, placeholder, extra }, ref) {
@@ -56,6 +57,7 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({ ws, place
   const created = useRef("");
   const readInput = useRef<HTMLInputElement>(null);
   const phoneInput = useRef<HTMLInputElement>(null);
+  const qrInput = useRef<HTMLInputElement>(null);
   useImperativeHandle(ref, () => ({
     focus: () => box.current?.focus(),
     fill: (value) => {
@@ -93,7 +95,7 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({ ws, place
     const job = (async () => {
       let body = bodies.current.get(key);
       if (!body) {
-        body = purpose === "read" ? await prepare(source) : source;
+        body = purpose === "phone" ? source : await prepare(source);
         bodies.current.set(key, body);
         patch(key, { size: body.size });
       }
@@ -316,12 +318,18 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({ ws, place
                   <span>Upload to phone</span>
                   <span className="hint">any file</span>
                 </button>
+                <button type="button" role="menuitem" className="menu-item" onClick={() => (close(), qrInput.current?.click())}>
+                  <QrCode size={14} />
+                  <span>QR code</span>
+                  <span className="hint">opens on the phone when sent</span>
+                </button>
               </>
             )}
           </Popover>
         )}
         <input ref={readInput} type="file" multiple hidden accept={READABLE} onChange={picked("read")} />
         <input ref={phoneInput} type="file" multiple hidden onChange={picked("phone")} />
+        <input ref={qrInput} type="file" multiple hidden accept="image/*" onChange={picked("qr")} />
         <ModelsMenu ws={ws} disabled={ws.running} />
         <button
           type="button"

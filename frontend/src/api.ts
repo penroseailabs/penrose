@@ -17,8 +17,9 @@ export type Attachment = {
   mime: string;
   size: number;
   /** "read": for penrose to read. "phone": uploaded to the phone's Download/penrose folder. "call": the recording
-   *  of a call penrose made. "written": a text file penrose wrote (a page, a report). */
-  purpose: "read" | "phone" | "call" | "written";
+   *  of a call penrose made. "written": a text file penrose wrote (a page, a report). "qr": a picture of a QR code,
+   *  opened on the phone when the message was sent (`detail` says what it reads). */
+  purpose: "read" | "phone" | "call" | "written" | "qr";
   phone_path: string | null;
   w: number;
   h: number;
@@ -258,6 +259,8 @@ export type Device = {
   detail?: string;
   /** Google accounts on the phone, read when they may have changed; null until read. */
   accounts?: string[] | null;
+  /** What the phone's camera shows: the user's photo, camera or shared screen (lib/useCameraFeed.ts). */
+  camera?: "photo" | "camera" | "screen" | null;
   /** Relay's guided Google sign-in on this phone, while there is one. */
   signin?: GoogleSignIn | null;
 };

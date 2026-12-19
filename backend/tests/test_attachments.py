@@ -286,6 +286,86 @@ def test_deleting_the_chat_deletes_its_files(store, monkeypatch):
     assert not attachments.folder("chat").exists() and path
 
 
+# --- QR codes -----------------------------------------------------------------------------------------------
+
+
+def qr_png(text, photo=False):
+    """A picture of a QR code saying `text`: alone, or small in a larger grey photo."""
+    import cv2
+    import numpy as np
+
+    code = cv2.resize(cv2.QRCodeEncoder.create().encode(text), None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
+    code = cv2.copyMakeBorder(code, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
+    if photo:
+        canvas = np.full((1500, 2000), 200, np.uint8)
+        canvas[300:300 + code.shape[0], 700:700 + code.shape[1]] = code
+        code = canvas
+    return cv2.imencode(".png", code)[1].tobytes()
+
+
+def test_a_qr_code_is_read_alone_or_small_in_a_photo_and_a_picture_without_one_reads_nothing():
+    assert attachments.qr_codes(qr_png("https://example.com/menu?table=12")) == ["https://example.com/menu?table=12"]
+    assert attachments.qr_codes(qr_png("https://example.com/pay", photo=True)) == ["https://example.com/pay"]
+    assert attachments.qr_codes(png()) == []
+    assert attachments.qr_codes(b"not a picture") == []
+
+
+def test_a_qr_code_upload_says_what_it_reads_and_the_task_is_told_it(store, monkeypatch):
+    chat(store)
+    with api_client(store, monkeypatch) as client:
+        refused = client.post("/api/uploads", json={"chat_id": "chat", "name": "a.zip", "size": 10, "purpose": "qr"})
+        assert refused.status_code == 422
+        blank = upload(client, "blank.png", png(), purpose="qr", mime="image/png")
+        assert client.post(f"/api/uploads/{blank}/complete").status_code == 422
+        code = upload(client, "table.png", qr_png("https://example.com/menu"), purpose="qr", mime="image/png")
+        done = client.post(f"/api/uploads/{code}/complete").json()
+        assert done["purpose"] == "qr" and done["detail"] == "QR code: https://example.com/menu"
+        assert done["kind"] == "image" and client.get(f"/api/uploads/{code}/thumb").status_code == 200
+        state = client.post("/api/chats/chat/messages", json={"content": "order for me", "attachments": [code]}).json()
+    assert f"📎 A QR code the user sent to open on the phone (file:{code}) says: https://example.com/menu." in state["request"]
+    assert attachments.codes_of(store, state["attached"]) == [
+        {"id": code, "ref": f"file:{code}", "text": "https://example.com/menu"}]
+    assert attachments.images_of(store, state["attached"]) == []  # what it says is in the words, not a photo to look at
+
+
+async def test_a_qr_code_is_opened_on_the_phone_once_and_the_phone_let_go(store, monkeypatch):
+    from fakes import FakeDevices
+    from app.runtime.runner import Runner
+
+    chat(store)
+    with api_client(store, monkeypatch) as client:
+        code = ready(client, "t.png", qr_png("https://example.com/menu"), purpose="qr", mime="image/png")
+        state = client.post("/api/chats/chat/messages", json={"attachments": [code]}).json()
+    devices = FakeDevices()
+    runner = Runner(store, devices=devices)
+    await runner.open_codes(state)
+    opened = lambda: [op for op in devices.op_log if op["op"] == "open"]  # noqa: E731 (leasing also readies the phone)
+    assert opened() == [{"op": "open", "uri": "https://example.com/menu"}]
+    assert state["qr_opened"] == [{"file": f"file:{code}", "says": "https://example.com/menu", "opened": "open done"}]
+    assert devices.released == [state["id"]] and "slot" not in state
+    assert runner.base_context(state)["qr_opened"] == state["qr_opened"]
+    await runner.open_codes(state)  # a later decision: already opened
+    assert len(opened()) == 1
+
+
+async def test_a_qr_code_the_phone_cannot_open_says_why(store, monkeypatch):
+    from fakes import FakeDevices
+    from app.runtime.runner import Runner
+
+    chat(store)
+    with api_client(store, monkeypatch) as client:
+        code = ready(client, "w.png", qr_png("WIFI:T:WPA;S:Cafe;P:secret;;"), purpose="qr", mime="image/png")
+        state = client.post("/api/chats/chat/messages", json={"attachments": [code]}).json()
+    devices = FakeDevices()
+
+    async def refused(slot, owner, ops):
+        return [{"op": "open", "ok": False, "summary": "open not done: no installed app opens wifi: links"}]
+
+    devices.ops = refused
+    await Runner(store, devices=devices).open_codes(state)
+    assert state["qr_opened"][0]["not_opened"] == "open not done: no installed app opens wifi: links"
+
+
 # --- the phone ----------------------------------------------------------------------------------------------
 
 

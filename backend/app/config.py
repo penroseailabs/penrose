@@ -209,8 +209,6 @@ class Settings(BaseSettings):
     loading_wait_seconds: float = Field(default=8.0, ge=0, le=20)
     # Times one step may be started before the orchestrator has to change it, ask the user, or finish.
     max_step_attempts: int = Field(default=3, ge=1, le=5)
-    # look_up calls (the home app's search and earlier conversations) the orchestrator may make per user message.
-    max_lookups: int = Field(default=12, ge=0, le=40)
     # Memory: notes about one app that a subagent reads with its step, and the size the index of the memories
     # is held to (one line each, the limits Claude Code puts on its own index): the agents see no line past it,
     # and the memory agent is asked to merge and prune as it fills.

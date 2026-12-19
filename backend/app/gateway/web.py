@@ -130,7 +130,7 @@ DROPPED = (OSError, TimeoutError, websockets.WebSocketException, httpx.HTTPError
 
 
 class SearchRequest(BaseModel):
-    queries: list[str] = Field(min_length=1, max_length=6)
+    queries: list[str] = Field(min_length=1)
 
 
 def chrome_running(output):

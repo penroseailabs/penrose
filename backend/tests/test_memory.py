@@ -716,19 +716,16 @@ async def test_a_look_up_searches_google_play_only_when_asked_and_says_why_when_
     assert any("Google Play not searched: Google Play could not be searched" in line for line in lines)
 
 
-async def test_look_ups_are_capped_per_message_and_a_phone_that_cannot_search_says_why(store, monkeypatch):
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "max_lookups", 3)
+async def test_look_ups_are_not_counted_and_a_phone_that_cannot_search_says_why(store):
     devices = FakeDevices()
     devices.search_error = DeviceError("The penrose home app did not answer its search (TimeoutError).")
 
     def orchestrator(context, n):
         if n < 4:
-            if n == 3:
-                assert "rejected_decision" not in context
-            return orch({"tool": "look_up", "queries": [f"thing {n}"]})  # the fourth is rejected
-        assert "rejected_decision" in context and len(context["looked_up"]) == 3
+            assert "rejected_decision" not in context
+            return orch({"tool": "look_up", "queries": [f"thing {n} {side}" for side in "abcdefgh"]})
+        assert "rejected_decision" not in context and len(context["looked_up"]) == 4
+        assert len(context["looked_up"][0]) == 8  # as many queries as it wrote
         assert context["looked_up"][0][0]["phone"].startswith("not searched: The penrose home app did not answer")
         assert context["looked_up"][0][0]["web"] == "nothing found"  # Google still searched
         return orch(finish("Done."))
@@ -1010,19 +1007,17 @@ async def test_an_open_matter_gets_a_last_day_and_a_memory_past_its_day_is_delet
     assert "old-order" not in json.dumps(model.of("Memory")[0]["context"]["memory_index"])
 
 
-async def test_the_gathering_tools_end_a_turn_together_each_once(store):
-    """A model that calls tools asks for a search and a memory at once: both run, and the next decision reads both.
-    Two look-ups in one turn are one look-up with more queries."""
+async def test_the_gathering_tools_of_a_turn_run_together(store):
+    """A model that calls tools asks for searches and a memory at once: all of them run, and the next decision
+    reads them all."""
     store.save_memory("home-city", "user", "Lives in Seattle", "Moved from Austin in 2024.")
 
     def orchestrator(context, n):
         if n == 0:
-            return orch({"tool": "look_up", "queries": ["one"]}, {"tool": "look_up", "queries": ["two"]})
-        if n == 1:
-            assert "One look_up, one youtube and one read_memory at most" in context["rejected_decision"]
-            return orch({"tool": "look_up", "queries": ["one", "two"]}, {"tool": "read_memory", "names": ["home-city"]})
+            return orch({"tool": "look_up", "queries": ["one"]}, {"tool": "look_up", "queries": ["two"]},
+                        {"tool": "read_memory", "names": ["home-city"]})
         assert "rejected_decision" not in context
-        assert len(context["looked_up"]) == 1 and [r["query"] for r in context["looked_up"][0]] == ["one", "two"]
+        assert sorted(r["query"] for found in context["looked_up"] for r in found) == ["one", "two"]
         assert context["memories_read"]["home-city"]["content"] == "Moved from Austin in 2024."
         assert list(context).index("looked_up") < list(context).index("memories_read") < list(context).index("plan")
         return orch(finish("Done."))
@@ -1030,7 +1025,7 @@ async def test_the_gathering_tools_end_a_turn_together_each_once(store):
     model = Script(Orchestrator=orchestrator)
     state = make_state(store)
     await runner_for(store, model, devices=FakeDevices()).run(state)
-    assert state["status"] == "completed" and len(model.of("Orchestrator")) == 3
+    assert state["status"] == "completed" and len(model.of("Orchestrator")) == 2
 
 
 def cached_texts(parts):

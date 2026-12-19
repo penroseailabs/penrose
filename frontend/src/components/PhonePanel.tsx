@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, Circle, Square, X } from "lucide-react";
+import { ChevronLeft, Circle, ImagePlus, MonitorUp, Square, Video, X } from "lucide-react";
 import { api } from "../api";
 import { stepsOf } from "../lib/timeline";
+import { canShareScreen, canUseCamera, useCameraFeed } from "../lib/useCameraFeed";
 import { useLiveFrames } from "../lib/useLiveFrames";
 import type { Workspace } from "../lib/useWorkspace";
 import { StepMark } from "./RunCard";
@@ -47,6 +48,10 @@ export default function PhonePanel({ ws, watchOnly = false, onClose }: { ws: Wor
   const { error: failed, step } = usePhoneState(connected);
   const updating = !connected && !!step && /updat/i.test(step);
   const status = !ws.health ? "Connecting" : connected ? "Connected" : failed ? "Stopped" : updating ? "Updating" : "Starting";
+  // The phone's camera: what its apps see is what the user puts on it here (a photo, their camera, their screen).
+  const feed = useCameraFeed(connected ? device?.id : undefined, ws.setError);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const shown = feed.live ?? device?.camera ?? null;
 
   return (
     <aside className={`phone ${watchOnly ? "watch" : ""}`} aria-label="Phone">
@@ -82,17 +87,45 @@ export default function PhonePanel({ ws, watchOnly = false, onClose }: { ws: Wor
           </div>
         </div>
       </div>
-      {acts && <div className="pctl">
-        <button className="ib solid" disabled={!connected || busy} onClick={() => ws.phoneAction({ kind: "back" })} aria-label="Back" title="Back">
-          <ChevronLeft size={16} />
-        </button>
-        <button className="ib solid" disabled={!connected || busy} onClick={() => ws.phoneAction({ kind: "home" })} aria-label="Home" title="Home">
-          <Circle size={14} />
-        </button>
-        <button className="ib solid" disabled={!connected || busy} onClick={() => ws.phoneAction({ kind: "recents" })} aria-label="Recent apps" title="Recent apps">
-          <Square size={13} />
-        </button>
-      </div>}
+      <div className="pctl">
+        {acts && <>
+          <button className="ib solid" disabled={!connected || busy} onClick={() => ws.phoneAction({ kind: "back" })} aria-label="Back" title="Back">
+            <ChevronLeft size={16} />
+          </button>
+          <button className="ib solid" disabled={!connected || busy} onClick={() => ws.phoneAction({ kind: "home" })} aria-label="Home" title="Home">
+            <Circle size={14} />
+          </button>
+          <button className="ib solid" disabled={!connected || busy} onClick={() => ws.phoneAction({ kind: "recents" })} aria-label="Recent apps" title="Recent apps">
+            <Square size={13} />
+          </button>
+          <span className="pctl-gap" />
+        </>}
+        {(() => {
+          const photo = shown === "photo", camera = shown === "camera", screen = shown === "screen";
+          const photoLabel = photo ? "Take your photo off the phone’s camera" : "Show a photo to the phone’s camera";
+          const cameraLabel = camera ? "Stop your camera" : "Use your camera as the phone’s camera";
+          const screenLabel = screen ? "Stop sharing your screen" : "Share your screen to the phone’s camera";
+          return <>
+            <button className={`ib solid ${photo ? "on" : ""}`} disabled={!connected} aria-pressed={photo} aria-label={photoLabel} title={photoLabel}
+              onClick={() => (photo ? feed.clear() : photoInput.current?.click())}>
+              <ImagePlus size={15} />
+            </button>
+            {canUseCamera && <button className={`ib solid ${camera ? "on" : ""}`} disabled={!connected || feed.starting} aria-pressed={camera} aria-label={cameraLabel} title={cameraLabel}
+              onClick={() => (camera ? feed.clear() : feed.start("camera"))}>
+              <Video size={15} />
+            </button>}
+            {canShareScreen && <button className={`ib solid ${screen ? "on" : ""}`} disabled={!connected || feed.starting} aria-pressed={screen} aria-label={screenLabel} title={screenLabel}
+              onClick={() => (screen ? feed.clear() : feed.start("screen"))}>
+              <MonitorUp size={15} />
+            </button>}
+          </>;
+        })()}
+        <input ref={photoInput} type="file" hidden accept="image/*" onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) feed.photo(file);
+        }} />
+      </div>
       {busy && waitingNode ? (
         <div className="doing surface">
           <StepMark mark="wait" />

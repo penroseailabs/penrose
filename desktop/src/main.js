@@ -4,7 +4,7 @@
 // on the machine cannot use them. The one exception is the phone API for the `relay` command (Claude Code,
 // Cowork), opened by a durable token the API keeps in the data dir (backend/app/api/phone.py).
 
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, screen, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, screen, session, shell } = require("electron");
 const electronNet = require("electron").net; // fetch through the system's proxy settings; node:net is `net` below
 const { spawn, execFile } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -1272,6 +1272,26 @@ function applyContentPolicy() {
   });
 }
 
+/** "Share your screen" under the phone (frontend/src/lib/useCameraFeed.ts): the window is given the screen it is
+ * on, as pictures only, to show to the phone's camera. Nothing but the window's own page may ask. */
+function allowScreenSharing() {
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    const refuse = () => {
+      try { callback({}); } catch { /* Electron words a refusal as an error here: the page is told either way */ }
+    };
+    try {
+      if (!String(request.securityOrigin || "").startsWith("http://127.0.0.1:")) return refuse();
+      const sources = await desktopCapturer.getSources({ types: ["screen"] });
+      const here = mainWindow && !mainWindow.isDestroyed() ? String(screen.getDisplayMatching(mainWindow.getBounds()).id) : "";
+      const source = sources.find((s) => s.display_id === here) || sources[0];
+      if (!source) return refuse();
+      callback({ video: source });
+    } catch {
+      refuse();
+    }
+  });
+}
+
 /** Right-click: spelling, editing and copying, as in any native app. */
 function contextMenu(window, params) {
   const items = [];
@@ -2029,6 +2049,7 @@ if (!app.requestSingleInstanceLock()) {
       return app.exit(1);
     }
     applyContentPolicy();
+    allowScreenSharing();
     buildMenu();
     setupAutostart();
     setupTray();

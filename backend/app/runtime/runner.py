@@ -24,6 +24,7 @@ from ..delivery import NOTICE, YIELDS_PHONE, told
 from ..device.client import Devices
 from ..errors import DeviceError, NewMessage, ProviderError, safe_error
 from ..plan import ACTIVE
+from ..plan import log as journal
 from ..pricing import cost
 from ..store import HALTED
 
@@ -71,6 +72,15 @@ def preview(output):
     """The text fields of a partial turn, for the live trace."""
     return {k: v for k, v in (output or {}).items() if isinstance(v, str)}
 
+
+
+# What the phone's camera shows, as the agents read it (`phone_camera`).
+CAMERA_SHOWS = {
+    "photo": "a photo the user put on it",
+    "camera": "the user's own camera, live",
+    "screen": "the user's shared screen, live",
+}
+CAMERA_EMPTY = "nothing: the user has put no photo, camera or screen on it"
 
 
 class Runner:
@@ -345,6 +355,8 @@ class Runner:
             **({"attached_files": found} if (found := attachments.sent_documents(self.store, state["chat_id"])) else {}),
             **({"phone_files": found} if (found := attachments.phone_files(self.store, state["chat_id"])) else {}),
             "request": state["request"],
+            # The QR codes the user sent, opened on the phone as their message arrived (open_codes), or why not.
+            **({"qr_opened": state["qr_opened"]} if state.get("qr_opened") else {}),
             # What the request brought to mind, found when the task started (runtime/related.py): the same for
             # the whole task, as the request is.
             **({"related": state["related"]} if state.get("related") else {}),
@@ -365,6 +377,13 @@ class Runner:
             known = [fix for fix in (await self.devices.locations()).values() if fix]
             fix = known[0] if len(known) == 1 else None
         return {"lat": fix["lat"], "lng": fix["lng"]} if fix and fix.get("lat") is not None else None
+
+    async def phone_camera(self, state):
+        """What apps see through the phone's camera, in words for the agents: what the user put on it from the phone
+        view (gateway/camera.py), or that it is empty. The run's phone when it has one, else the first one up."""
+        slot = await self.search_slot(state)
+        shown = next((phone.get("camera") for phone in await self.devices.phones() if phone["id"] == slot), None)
+        return CAMERA_SHOWS.get(shown, CAMERA_EMPTY)
 
     async def search_slot(self, state):
         """The phone a look-up searches: the run's own, else the first one up. A search opens nothing on the
@@ -428,6 +447,7 @@ class Runner:
         state.pop("slot", None)
         self.emit(state, "run_started", {})
         try:
+            await self.open_codes(state)  # a QR code the message brought: on the screen before anyone decides
             if state.get("route"):
                 return await Orchestrator(self, state).drive()
             # The orchestrator starts beside the gate: most messages are handed to it, and it then has a head start
@@ -582,6 +602,38 @@ class Runner:
             raise DeviceError("The phone stayed busy: Claude Code is using it. Release it there (`relay phone release`), "
                               "or try again once it is free.")
         raise DeviceError("The phone stayed busy with another task. Stop that task, or try again once it finishes.")
+
+    async def open_codes(self, state):
+        """Open on the phone the QR codes the user's messages brought (attachments.QR), each once, as the phone's
+        camera would: before any agent decides, so the gate and the orchestrator read what opened (`qr_opened`) and
+        the screen already shows it. The link goes by the ops lane's `open`, the subagent's open_link, with its
+        checks (a refused scheme, an app that takes the site's links). A code that is not a link (Wi-Fi details,
+        plain words) is not opened: the agents read what it says. The phone is leased for the open only, unless
+        the run holds it already."""
+        done = {entry["file"] for entry in state.get("qr_opened", [])}
+        codes = [c for c in attachments.codes_of(self.store, state.get("attached")) if c["ref"] not in done]
+        for code in codes:
+            says = code["text"].split("\n")[0]
+            entry = {"file": code["ref"], "says": says}
+            held = state.get("slot")
+            try:
+                slot = held or await self.take_phone(state)
+                if not slot:
+                    raise DeviceError("the phone is busy with another task")
+                if not held:
+                    await self.leased(state, slot)
+                results = await self.devices.ops(slot, state["id"], [{"op": "open", "uri": says}])
+                result = results[0] if results else {}
+                entry["opened" if result.get("ok") else "not_opened"] = result.get("summary") or "the phone did not say"
+            except (ValueError, DeviceError, httpx.TransportError) as exc:
+                entry["not_opened"] = str(exc)
+            finally:
+                if not held:
+                    await self.release(state)
+            state.setdefault("qr_opened", []).append(entry)
+            journal(state, f"QR code {code['ref']}: " + (f"opened on the phone: {entry['opened']}" if "opened" in entry
+                                                         else f"not opened: {entry['not_opened']}"))
+            self.emit(state, "qr_opened", entry)
 
     async def take_phone(self, state):
         """A free phone, or one held by a run that is only waiting for the user (or has ended without letting

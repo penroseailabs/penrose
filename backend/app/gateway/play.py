@@ -55,7 +55,7 @@ LIBRARY = "SELECT doc_id, MIN(NULLIF(purchase_time, 0)) FROM ownership WHERE doc
 
 
 class SearchRequest(BaseModel):
-    queries: list[str] = Field(min_length=1, max_length=6)
+    queries: list[str] = Field(min_length=1)
 
 
 async def library(slot):

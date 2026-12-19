@@ -73,7 +73,7 @@ def port_free(port):
     return True
 
 
-def start(data: Path, window: bool, memory: int, grpc: int | None = None):
+def start(data: Path, window: bool, memory: int, grpc: int | None = None, extra: list[str] | None = None):
     sdk, golden_home = sdk_dir(data), data / "android" / "golden"
     if not (golden_home / f"{GOLDEN}.avd" / "provisioned").exists():
         sys.exit(f"No finished penrose image in {golden_home}: run penrose's phone setup first.")
@@ -97,6 +97,7 @@ def start(data: Path, window: bool, memory: int, grpc: int | None = None):
             "-crash-report-mode", "never"]
     if not window:
         args.append("-no-window")
+    args += extra or []  # more of the emulator's own options, for this phone only (e.g. -camera-back virtualscene)
     if grpc:  # the emulator's gRPC service without a token, for tools that drive it (AndroidWorld)
         args += ["-grpc", str(grpc)]
     if WINDOWS:
@@ -142,6 +143,8 @@ def main(argv=None):
     begin.add_argument("--window", action="store_true", help="show the phone's screen in a window")
     begin.add_argument("--memory", type=int, default=2048, help="the phone's memory in MB (default 2048)")
     begin.add_argument("--grpc", type=int, help="serve the emulator's gRPC on this port (no token)")
+    begin.add_argument("--emulator-arg", action="append", default=[], dest="extra",
+                       help="pass one more argument to the emulator (repeat: --emulator-arg=-camera-back --emulator-arg=virtualscene)")
     sub.add_parser("list", help="the test phones running now")
     end = sub.add_parser("stop", help="stop a test phone (all its changes are discarded)")
     end.add_argument("serial", help="its serial, or all")
@@ -149,7 +152,7 @@ def main(argv=None):
     data = data_dir(args.data)
     sdk = sdk_dir(data)
     if args.command == "start":
-        start(data, args.window, args.memory, args.grpc)
+        start(data, args.window, args.memory, args.grpc, args.extra)
     elif args.command == "list":
         print("\n".join(test_phones(sdk)) or "no test phones running")
     else:

@@ -38,6 +38,7 @@ from . import (
     app_data,
     budget,
     call_audio,
+    camera,
     core,
     devices,
     files,
@@ -84,7 +85,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="penrose device gateway", lifespan=lifespan)
-for module in (devices, actions, files, home, web, pages, play, history, screen, saved_signins, app_data, signin, simple_signins, call_audio):
+for module in (devices, actions, files, home, web, pages, play, history, screen, saved_signins, app_data, signin, simple_signins, call_audio, camera):
     app.include_router(module.router)
 
 

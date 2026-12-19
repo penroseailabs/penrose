@@ -1,8 +1,10 @@
-"""Files on a message: photos and documents the user gives penrose to read, files the user puts on the phone, and
-what penrose itself keeps for the chat (`keep`: a call's recording; `write`: a file it wrote).
+"""Files on a message: photos and documents the user gives penrose to read, files the user puts on the phone, pictures
+of QR codes to open on the phone, and what penrose itself keeps for the chat (`keep`: a call's recording; `write`: a
+file it wrote).
 
 An upload (api/uploads.py) is a row here from the first chunk. It is `done` once its bytes are all there and it has
-been looked at (a photo is made a JPEG, a document's text is read out, a phone file is pushed to the phone), and
+been looked at (a photo is made a JPEG, a document's text is read out, a QR code is read, a phone file is pushed to
+the phone), and
 `sent` once a message carries it. Every file is the same kind of thing to the agents: a `file:N` they are told
 about in the message they read. Nothing here knows what an agent will do with it.
 
@@ -45,6 +47,12 @@ PHOTO_BYTES = 3_500_000  # of one photo: under what a model's API takes for an i
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif"}
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".yaml", ".yml", ".ini", ".rtf"}
 DOCUMENT_EXTENSIONS = TEXT_EXTENSIONS | {".pdf", ".docx"}
+
+# A picture of a QR code (a menu's, a payment's, a sign-in's): read on the computer when it arrives, and opened on the
+# phone when the message that carries it reaches the task (runtime/runner.open_codes), as the phone's camera would.
+# The phone (an emulator) has no camera to point at it. What it says is kept as the row's `text`.
+QR = "qr"
+QR_CHARS = 2000  # of what one code says: what a link the phone opens may be (bridge/ops.py op_open)
 
 # A file penrose wrote itself (`write`, the orchestrator's write_file): its purpose, the source of the chat
 # message that shows it (a card that saves it, frontend components/Attachments.tsx), what it may be, and the most
@@ -124,14 +132,16 @@ def size_text(size):
 def begin(store, chat_id, name, size, mime, purpose):
     """A new upload; returns its row. Raises Rejected when this chat or purpose cannot take it."""
     name = safe_name(name)
-    if purpose not in ("read", "phone"):
-        raise Rejected("An upload is either for penrose to read or for the phone.")
+    if purpose not in ("read", "phone", QR):
+        raise Rejected("An upload is for penrose to read, for the phone, or a QR code to open on the phone.")
     kind = kind_of(name, mime)
     if purpose == "read" and kind == "file":
         raise Rejected("penrose reads photos and documents (PDF, Word, text). To give it any other file, use Upload to phone.")
+    if purpose == QR and kind != "image":
+        raise Rejected("A QR code comes as a picture: a photo or a screenshot of it.")
     if size < 1:
         raise Rejected("That file is empty.")
-    limit = READ_LIMIT if purpose == "read" else PHONE_LIMIT
+    limit = PHONE_LIMIT if purpose == "phone" else READ_LIMIT
     if size > limit:
         raise Rejected(f"That file is {size_text(size)}; the most for this is {size_text(limit)}.")
     sweep(store)
@@ -347,6 +357,9 @@ def note(rows):
             on_phone = True
             lines.append(f"📎 The user uploaded {row['name']} ({size_text(row['size'])}) to the phone: "
                          f"{row['phone_path']} ({ref(row)})")
+        elif row["purpose"] == QR:
+            lines.append(f"📎 A QR code the user sent to open on the phone ({ref(row)}) says: {row['text']}. It is "
+                         "opened on the phone as this message arrives: `qr_opened` says what opened")
         else:
             what = "photo" if row["kind"] == "image" else (row["note"] or "document")
             lines.append(f"📎 {row['name']} ({what}, {ref(row)}), attached for you to read")
@@ -406,7 +419,49 @@ def images_of(store, ids):
     return out
 
 
+def codes_of(store, ids):
+    """The QR codes among files `ids`, done: [{"id", "ref", "text"}], in order."""
+    if not ids:
+        return []
+    rows = store.rows(f"SELECT id,text FROM attachments WHERE id IN ({','.join('?' for _ in ids)}) AND purpose=? "
+                      "AND done=1 AND text<>'' ORDER BY id", (*ids, QR))
+    return [{"id": r["id"], "ref": f"file:{r['id']}", "text": r["text"]} for r in rows]
+
+
 # --- looking at what arrived -------------------------------------------------------------------------------
+
+
+def qr_codes(data):
+    """What the QR codes in a picture say, each once, in the order found: [] when there is none, or the picture
+    cannot be opened. OpenCV (it comes with the picture-words recogniser, bridge/seen.py) reads them: its ArUco-based
+    detector finds a code that fills a small part of a photo, the classic one some the other misses; a light code on
+    a dark ground is read from the picture turned negative. A large photo is also tried smaller, which the
+    detectors find more readily."""
+    import cv2  # here, not at import: numpy's DLLs load once, in the worker thread that reads the upload
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    try:
+        picture = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L")
+    except Exception:
+        return []
+    gray = np.asarray(picture)
+    tries = [gray]
+    if max(gray.shape) > 1600:
+        scale = 1600 / max(gray.shape)
+        tries.append(cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+    found = []
+    for image in tries + [255 - image for image in tries]:
+        for detector in (cv2.QRCodeDetectorAruco(), cv2.QRCodeDetector()):
+            try:
+                ok, texts, _, _ = detector.detectAndDecodeMulti(image)
+            except cv2.error:
+                continue
+            if ok:
+                found += [t.strip()[:QR_CHARS] for t in texts if t and t.strip()]
+        if found:
+            break
+    return list(dict.fromkeys(found))
 
 
 def jpeg_of(data):
@@ -529,6 +584,22 @@ def finish(store, row):
         if str(final) != changes["path"]:
             Path(changes["path"]).unlink(missing_ok=True)
         changes.update(path=str(final), w=w, h=h, size=len(jpeg), mime="image/jpeg")
+    elif row["purpose"] == QR:
+        data = final.read_bytes()
+        found = qr_codes(data)
+        if not found:
+            final.unlink(missing_ok=True)
+            raise Rejected(f"penrose found no QR code in {row['name']}. Try a sharper picture, with the whole code in it.")
+        picture = jpeg_of(data)  # the chat shows the picture the user sent
+        if picture:
+            jpeg, (w, h) = picture
+            Path(final).unlink(missing_ok=True)
+            final = final.with_suffix(".jpg")
+            final.write_bytes(jpeg)
+            changes.update(path=str(final), w=w, h=h, size=len(jpeg), mime="image/jpeg")
+        # Several codes in one picture: the first is opened, and the agents read them all.
+        changes.update(text="\n".join(found), note=f"QR code: {found[0][:80]}" + (
+            f" (and {len(found) - 1} more)" if len(found) > 1 else ""))
     elif row["purpose"] == "read":
         try:
             text, label = read_document(final)

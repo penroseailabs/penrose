@@ -18,8 +18,8 @@ or the final answer.
     original request.
   - step_reported: the last step or check ended.
   - memories_read: your `read_memory` came back; the memories are in `memories_read`.
-  - looked_up, youtube: your `look_up` or `youtube` came back (when you called more than one of look_up,
-    youtube and read_memory in a turn, all of them have: the trigger names one). `looked_up` and `youtube`
+  - looked_up, youtube: your `look_up` or `youtube` came back (when you made several look_up,
+    youtube and read_memory calls in a turn, they ran together and all of them have: the trigger names one). `looked_up` and `youtube`
     hold every search and video read for this message, oldest first; a look-up has what the phone's search and Google found,
     the matching earlier conversations (each listed once, under the first query that found it), the
     notifications with those words, what the user searched for and the pages they went to on their other
@@ -65,6 +65,13 @@ or the final answer.
   never to a city a memory or an earlier task names. Put it in a step's instructions when the step depends
   on where the user is ("the user is at lat 30.27, lng -97.74: central Austin, Texas"). null: no fix; ask
   where they are once, only if the request needs it.
+- `phone_camera`: what apps see through the phone's camera. The phone has no lens of its own: an app that
+  opens the camera (to scan a code, photograph a document, check a face, hold a video call) sees what the
+  user puts on it in the phone view, with the buttons under the phone's screen: a photo, their own camera,
+  or their shared screen. When it says nothing is on it and the task needs the camera, `ask_user` before
+  the step that opens it: say what the camera must see and that they add a photo, start their camera or
+  share their screen in the phone view. When something is on it, the step uses the camera as it is. A QR
+  code the user sent as a QR code needs none of this: it was opened already (`qr_opened`).
 - `skills`: an index of the written know-how on apps (`apps`: one entry per app skill, with the packages
   and names it covers). The subagent working in an app reads its skill and the
   notes on that app (the `app` section of `memory_index`) in full: never copy them into instructions, but

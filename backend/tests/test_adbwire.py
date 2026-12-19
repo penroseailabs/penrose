@@ -15,7 +15,7 @@ class Server:
     "never" to leave it unanswered."""
 
     def __init__(self, serials=("emulator-5554",), shell=None):
-        self.serials, self.shell, self.requests = serials, shell or {}, []
+        self.serials, self.shell, self.requests, self.given = serials, shell or {}, [], []
 
     async def read(self, reader):
         return (await reader.readexactly(int(await reader.readexactly(4), 16))).decode()
@@ -34,7 +34,14 @@ class Server:
                 self.requests.append(service)
                 writer.write(b"OKAY")
                 answer = self.shell.get(service.removeprefix("shell,v2,raw:"), (b"", b"", 0))
-                assert await reader.readexactly(5) == struct.pack("<BI", 4, 0)  # end of input, sent first
+                given = b""  # what the command is given to read, then end of input: all of it sent first
+                while True:
+                    kind, size = struct.unpack("<BI", await reader.readexactly(5))
+                    if kind == 4:
+                        break
+                    assert kind == 0
+                    given += await reader.readexactly(size)
+                self.given.append(given)
                 if answer is None:
                     writer.write(struct.pack("<BI", 1, 4) + b"part")
                     return
@@ -64,6 +71,14 @@ async def server(monkeypatch):
     monkeypatch.setattr(settings, "adb_direct", True)
     yield fake
     listener.close()
+
+
+async def test_a_command_is_given_its_input_whole_and_a_plain_one_none(server):
+    picture = bytes(range(256)) * 400  # longer than one piece
+    server.shell["cat > /tmp/x"] = (b"", b"", 0)
+    assert await adbwire.write("emulator-5554", "cat > /tmp/x", picture) == (b"", b"", 0)
+    await adbwire.run(["-s", "emulator-5554", "shell", "true"])
+    assert server.given == [picture, b""]
 
 
 async def test_a_shell_command_returns_both_outputs_and_the_exit_code(server):

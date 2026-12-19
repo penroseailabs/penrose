@@ -33,7 +33,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * happens on the host, so the APK rarely needs rebuilding.
  */
 public class Module implements IXposedHookLoadPackage {
-    static final String VERSION = "0.5.22";
+    static final String VERSION = "0.5.25";
 
     static String pkg = "";
     static String process = "";
@@ -285,6 +285,10 @@ public class Module implements IXposedHookLoadPackage {
         // other sites in its pages from the host again (Web.debuggable): it stays on.
         install("webview_debugging", () ->
             all(android.webkit.WebView.class, "setWebContentsDebuggingEnabled", before(p -> p.args[0] = true)));
+
+        // The camera shows what penrose is given, not the emulator's test scene.
+        install("camera", CameraFeed::install);
+        install("camera_old_api", CameraFeed::installLegacy);
 
         Server.start();
     }

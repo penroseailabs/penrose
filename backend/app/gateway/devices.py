@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from ..android import TIME_ZONE, google_accounts
 from ..bridge.ops import PACKAGE, OpError
 from ..config import settings
-from . import core, history, memory, scope, signin, sleep, watch
+from . import camera, core, history, memory, scope, signin, sleep, watch
 
 router = APIRouter()
 
@@ -72,6 +72,8 @@ def device_views():
             "fps": settings.stream_fps,
             "asleep": sleep.asleep(slot),
             "accounts": accounts_seen.get(slot),
+            # What the phone's camera shows: "photo", "camera", "screen" (the user's, from the phone view) or None.
+            "camera": camera.showing(slot),
             # Relay's guided Google sign-in on this phone (gateway/signin.py), while there is one.
             "signin": signin.jobs[slot].view() if slot in signin.jobs else None,
             **core.dimensions.get(slot, {}),
@@ -116,6 +118,7 @@ async def became_ready(slot):
         with contextlib.suppress(Exception):
             await apply_location(slot, locations[slot])
     await read_accounts(slot)
+    await camera.forget(slot)
 
 
 watch.on_ready(became_ready)

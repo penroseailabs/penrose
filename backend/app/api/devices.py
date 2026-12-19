@@ -300,6 +300,42 @@ async def release_device_location(slot: str):
     return response.json()
 
 
+class CameraInput(BaseModel):
+    # What the phone's camera is to show: a photo the user picked, or one frame of their camera or shared screen.
+    kind: typing.Literal["photo", "camera", "screen"]
+    picture: str = Field(min_length=100, max_length=4_000_000)  # a JPEG, base64
+
+
+@router.put("/{slot}/camera")
+async def show_on_camera(slot: str, body: CameraInput):
+    """Put a picture on the phone's camera (gateway/camera.py): every app that opens the camera sees it."""
+    try:
+        response = await common.gateway.put(f"/devices/{slot}/camera", json=body.model_dump(), timeout=30)
+    except httpx.HTTPError:
+        raise HTTPException(503, "Emulator gateway unavailable") from None
+    if response.is_error:
+        try:
+            detail = response.json().get("detail")
+        except ValueError:
+            detail = None
+        if response.status_code == 404 and detail == "Not Found":
+            raise HTTPException(503, "penrose’s phone service is out of date. Restart penrose.")
+        raise HTTPException(response.status_code, detail if isinstance(detail, str) else "The phone’s camera did not take the picture")
+    return response.json()
+
+
+@router.delete("/{slot}/camera")
+async def clear_camera(slot: str):
+    """Take the user's picture, camera or screen off the phone's camera."""
+    try:
+        response = await common.gateway.delete(f"/devices/{slot}/camera", timeout=30)
+    except httpx.HTTPError:
+        raise HTTPException(503, "Emulator gateway unavailable") from None
+    if response.is_error:
+        raise HTTPException(response.status_code, "Could not clear the phone's camera")
+    return response.json()
+
+
 @router.post("/{slot}/actions")
 async def manual_action(slot: str, body: Action):
     """The user's own tap, key or text on the phone panel. Refused while an agent holds the phone, unless its

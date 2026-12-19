@@ -3,11 +3,12 @@ import { api, type Attachment } from "../api";
 /** What the server takes at a time (backend/app/attachments.py CHUNK): about 700 KB as base64, small enough for the
  *  companion tunnel's one-frame requests. */
 export const CHUNK = 512 * 1024;
-export type Purpose = "read" | "phone";
+/** "qr": a picture of a QR code, read on the computer and opened on the phone when the message is sent. */
+export type Purpose = "read" | "phone" | "qr";
 /** The most for each purpose (backend/app/attachments.py). */
-export const LIMIT: Record<Purpose, number> = { read: 25 * 1024 * 1024, phone: 300 * 1024 * 1024 };
+export const LIMIT: Record<Purpose, number> = { read: 25 * 1024 * 1024, phone: 300 * 1024 * 1024, qr: 25 * 1024 * 1024 };
 /** Where the share of the bar that is the file reaching the computer ends, per purpose: the rest is the phone's. */
-const ARRIVED: Record<Purpose, number> = { read: 0.95, phone: 0.7 };
+const ARRIVED: Record<Purpose, number> = { read: 0.95, phone: 0.7, qr: 0.95 };
 
 const PHOTO = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
 const DOCUMENT = /\.(pdf|docx|txt|md|csv|tsv|json|xml|html?|log|ya?ml|ini|rtf)$/i;

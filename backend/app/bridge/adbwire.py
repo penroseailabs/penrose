@@ -21,7 +21,8 @@ import struct
 from ..config import settings
 
 ADB_PORT = 5037
-STDOUT, STDERR, EXIT = 1, 2, 3
+STDIN, STDOUT, STDERR, EXIT = 0, 1, 2, 3
+STDIN_PIECE = 32 * 1024
 CLOSE_STDIN = 4
 
 
@@ -88,7 +89,15 @@ async def _send(reader, writer, text):
     await _status(reader)
 
 
-async def _shell(serial, command):
+async def write(serial, command, data, timeout=20):
+    """One shell command with `data` as its input (a file written with `cat > path`): (stdout, stderr, exit code).
+    `Unavailable` before the phone has been asked anything; TimeoutError past `timeout`."""
+    if not settings.adb_direct:
+        raise Unavailable("turned off")
+    return await asyncio.wait_for(_shell(serial, command, data), timeout)
+
+
+async def _shell(serial, command, given=b""):
     reader, writer = await _connect()
     try:
         try:
@@ -99,7 +108,12 @@ async def _shell(serial, command):
         # From here the phone runs the command: whatever happens, there is no falling back.
         out, err, code = bytearray(), bytearray(), 0
         try:
-            # Nothing is typed into the command: it reads end of input, as under the adb program without a console.
+            # Nothing is typed into the command but what `given` holds: then it reads end of input, as under the adb
+            # program without a console.
+            for start in range(0, len(given), STDIN_PIECE):
+                piece = given[start:start + STDIN_PIECE]
+                writer.write(struct.pack("<BI", STDIN, len(piece)) + piece)
+                await writer.drain()
             writer.write(struct.pack("<BI", CLOSE_STDIN, 0))
             await writer.drain()
             while True:

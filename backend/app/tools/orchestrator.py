@@ -275,12 +275,13 @@ class LookUp(Tool):
     with the ones the user has). When: What the user means and Where to look; how to write the queries: the
     look-up skill. What the user searched for and the pages they went to on their other devices come with
     it, when some have a query's words. What it found is in `looked_up` when you are called again (a
-    `youtube` and a `read_memory` may go with it in the same turn). Up to twelve per user message."""
+    `youtube`, a `read_memory` and further look-ups may go with it in the same turn: they run together)."""
 
     tool: Literal["look_up"] = "look_up"
     queries: list[str] = Field(
-        min_length=1, max_length=4,
-        description="One to four short searches: the few words a thing of the user's is called on the phone or in an "
+        min_length=1,
+        description="Short searches, as many as the question has sides, all made at once: the few words a thing of "
+        "the user's is called on the phone or in an "
         "email: a name, a brand, a product, an order or store, a person ('fridge', 'refund', 'Jordan'); or a "
         "question as the user would type it into Google ('will it rain tomorrow'). Or a Gmail search with Gmail's "
         "operators (`from:amazon subject:(ordered OR \"your order\")`): it searches the user's email only, never "
@@ -301,8 +302,6 @@ class LookUp(Tool):
     def check(self, plan, state):
         if any(not q.strip() for q in self.queries):
             raise Rejected("Every look_up query needs words.")
-        if len(state.get("looked_up", [])) >= settings.max_lookups:
-            raise Rejected(f"You looked up {settings.max_lookups} times for this message: decide from `looked_up`.")
 
     async def run(self, o):
         queries = [q.strip()[:MAIL_QUERY_CHARS if gmail_search(q) else 100] for q in self.queries]
