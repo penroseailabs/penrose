@@ -5,6 +5,24 @@ export type Chat = {
   /** The latest task's status and the last activity, for the task list. */
   status?: string | null;
   updated?: number;
+  /** The category it is filed under (a Category id), and who filed it: penrose on its own, or the user by hand. */
+  category?: string | null;
+  category_by?: "agent" | "user" | null;
+  /** When the user last had it open, and whether penrose has written in it since (absent from an older server). */
+  seen?: number | null;
+  unread?: boolean | number;
+};
+/** A category chats are filed under (backend/app/api/categories.py). `glyph` and `hue` are keys from a fixed set
+ *  (lib/categories.ts); `about` is what the user wrote about it, which penrose reads when it works on one. */
+export type Category = {
+  id: string;
+  name: string;
+  glyph: string;
+  hue: string;
+  about: string;
+  position: number;
+  /** Who made it: one of the starters, penrose (when several chats shared a subject), or the user. */
+  made_by?: "starter" | "agent" | "user" | null;
 };
 /** A file on a message (backend/app/attachments.py): a photo or document penrose reads, a file put on the phone, or
  *  what penrose kept for the chat (a call's recording). */

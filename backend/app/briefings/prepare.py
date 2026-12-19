@@ -7,9 +7,9 @@ with what it found and what it could do next. So the card is ready when the user
 Such a task is a background one (its state's `background`) and gives way to the user's own:
 - the worker starts one only when it has nothing else to do, and one at a time (`begin_next`);
 - it takes the user's own tasks first (store.claim);
-- when one of the user's tasks is queued while a background task works, the background task is paused (`pause`):
-  stopped as the user's Stop stops a task, its phone released; once the user's task has the worker, it is queued
-  again (`resume`) and carries on from what it had found.
+- when one of the user's tasks is queued or works while a background task works, the background task is paused
+  (`pause`): stopped as the user's Stop stops a task, its phone released, and queued again (`resume`); the worker
+  begins it once none of the user's works, and it carries on from what it had found.
 
 Nothing here limits how many are prepared: what is worth preparing is the sort's to say.
 """

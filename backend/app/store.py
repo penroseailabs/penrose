@@ -12,7 +12,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 
-from . import attachments
+from . import attachments, categories
 from .config import settings
 from .plan import ACTIVE, node_views
 from .pricing import add_up, tokens
@@ -137,6 +137,8 @@ def request_break(when, gap, zone=None):
 HALTED = ("cancelled", "stopped")
 # In SQL over `runs r`: whether the run is one penrose began on its own (briefings/prepare.py), 1 when it is.
 BACKGROUND = "json_extract(r.state,'$.background')"
+# In SQL over `chats c`: when the chat was last active, as the chat list orders it (api/chats.py `updated`).
+ACTIVITY = "MAX(c.created, COALESCE((SELECT MAX(r.updated) FROM runs r WHERE r.chat_id = c.id), 0))"
 
 
 def uid():
@@ -342,6 +344,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT,name TEXT,mime TEXT,kind TEXT,size INTEGER,purpose TEXT,path TEXT,phone_path TEXT,w INTEGER DEFAULT 0,h INTEGER DEFAULT 0,text TEXT,note TEXT,created REAL,done INTEGER DEFAULT 0,sent INTEGER DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS attachments_chat ON attachments(chat_id);
                 CREATE TABLE IF NOT EXISTS desk_log(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,payload TEXT,created REAL,announced INTEGER DEFAULT 1);
+                CREATE TABLE IF NOT EXISTS categories(id TEXT PRIMARY KEY,name TEXT,glyph TEXT,hue TEXT,about TEXT,position INTEGER,created REAL);
                 CREATE INDEX IF NOT EXISTS images_run ON images(run_id);
                 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
                 CREATE INDEX IF NOT EXISTS runs_chat ON runs(chat_id,updated,status);
@@ -379,6 +382,27 @@ class Store:
                 db.execute("ALTER TABLE images ADD COLUMN place TEXT DEFAULT ''")
                 db.execute("ALTER TABLE images ADD COLUMN w INTEGER DEFAULT 0")
                 db.execute("ALTER TABLE images ADD COLUMN h INTEGER DEFAULT 0")
+            # The category a chat is filed under (app/categories.py), who filed it ('agent' or 'user'), and when the
+            # sorter last decided or looked at it (runtime/sorting.py; NULL: never).
+            have = {row["name"] for row in db.execute("PRAGMA table_info(chats)")}
+            for column in ("category TEXT", "category_by TEXT", "category_at REAL"):
+                if column.split()[0] not in have:
+                    db.execute(f"ALTER TABLE chats ADD COLUMN {column}")
+            # When the user last had the chat open (api/chats.py `seen`): what penrose wrote in it after that is
+            # unread. Added with every chat already there counted as read.
+            if "seen" not in have:
+                db.execute("ALTER TABLE chats ADD COLUMN seen REAL")
+                db.execute("UPDATE chats SET seen=?", (time.time(),))
+            # Who made a category: the starter set, the sorter or the user (app/categories.py). Added once the sorter
+            # could make categories and move what it had filed: the starters already given are marked as such, and
+            # every chat it filed before is looked at again on its next pass.
+            if "made_by" not in {row["name"] for row in db.execute("PRAGMA table_info(categories)")}:
+                db.execute("ALTER TABLE categories ADD COLUMN made_by TEXT")
+                starters = [starter[0] for starter in categories.STARTERS]
+                db.execute(f"UPDATE categories SET made_by=? WHERE made_by IS NULL AND id IN ({','.join('?' for _ in starters)})",
+                           (categories.STARTER, *starters))
+                db.execute("UPDATE chats SET category_at=NULL WHERE category_by='agent'")
+            categories.seed(db)
             db.commit()
             self.index_messages(db)
             from .notifications import (
@@ -623,12 +647,15 @@ class Store:
             start((date.fromisoformat(last) + timedelta(days=1)).isoformat()) + pad if last else None,
         )
 
-    def search_history(self, query, limit=8, exclude_chat=None, after=None, before=None, coverage=COVERAGE, excerpts=2):
+    def search_history(self, query, limit=8, exclude_chat=None, after=None, before=None, coverage=COVERAGE, excerpts=2,
+                       category=None):
         """Earlier conversations that speak of `query` (a string, or several wordings of the same thing): the
         user's messages and Relay's public replies, by conversation, best first, as
-        [{chat_id, title, date, matches: [{role, date, excerpt}]}] (the `excerpts` best matches of each). Words
+        [{chat_id, title, date, matches: [{role, date, excerpt}]}] (the `excerpts` best matches of each), with the
+        `category` a conversation is filed under when it is. Words
         match by their stem; a conversation is found when it holds enough of one wording (`coverage`, see
-        covering). `after` / `before` (timestamps) keep it to a stretch of time. The conversation the agent is in
+        covering). `after` / `before` (timestamps) keep it to a stretch of time, and `category` (a category's id)
+        to the chats filed under it. The conversation the agent is in
         (`exclude_chat`) is left out: the agent reads that one anyway. `coverage`: the share of one wording's word
         weight a conversation must hold (1: every word of it)."""
         queries = [query] if isinstance(query, str) else list(query)
@@ -643,6 +670,9 @@ class Store:
             fts = False
         lo, hi = after or 0, before if before is not None else float("inf")
         kept = self.covering([[w for w in ws if w in words] for ws in wordings], words, exclude_chat, lo, hi, fts, coverage)
+        filed = self.filed_under()
+        if category:  # after the weighing, which counts every conversation: how rare a word is does not depend on it
+            kept = [chat for chat in kept if filed.get(chat, (None,))[0] == category]
         # Each conversation's own best messages: taken from one list of matching messages, a long conversation
         # filled it and the others that had passed were never listed.
         if fts:
@@ -665,10 +695,16 @@ class Store:
             width = 220 if found else 660
             found.append({
                 "chat_id": chat_id, "title": rows[0]["title"], "date": self.local_day(rows[0]["created"], zone),
+                **({"category": filed[chat_id][1]} if chat_id in filed else {}),
                 "matches": [{"role": row["role"], "date": self.local_day(row["created"], zone),
                              "excerpt": excerpt(row["content"], words, width=width)} for row in rows],
             })
         return found
+
+    def filed_under(self):
+        """{chat id: (its category's id, the category's name)} for every chat filed under one."""
+        return {row["id"]: (row["category"], row["name"]) for row in self.rows(
+            "SELECT c.id,c.category,g.name FROM chats c JOIN categories g ON g.id=c.category")}
 
     def covering(self, wordings, words, exclude_chat, lo, hi, fts, coverage=COVERAGE):
         """The conversations that hold at least `coverage` of one wording's weight, best first.
@@ -729,19 +765,23 @@ class Store:
             )[0]["n"]
         return have, total
 
-    def conversations_between(self, after=None, before=None, limit=12, exclude_chat=None):
+    def conversations_between(self, after=None, before=None, limit=12, exclude_chat=None, category=None):
         """The conversations active in a stretch of time (timestamps; None for open), newest first, as
-        [{chat_id, title, date, summary | matches}]: the chat's summary when it has one, else its first request
-        and its last reply in that time. What "what did I do last week" is answered from."""
+        [{chat_id, title, date, category?, summary | matches}]: the chat's summary when it has one, else its first
+        request and its last reply in that time. What "what did I do last week" is answered from. `category` (a
+        category's id): only the chats filed under it ("what did I order this month")."""
         lo, hi = after or 0, before if before is not None else float("inf")
         chats = self.rows(
-            f"SELECT m.chat_id,c.title,MAX(m.created) AS last FROM messages m JOIN chats c ON c.id=m.chat_id WHERE {public('m.')} "
-            "AND m.chat_id IS NOT ? AND m.created>=? AND m.created<? GROUP BY m.chat_id ORDER BY last DESC LIMIT ?",
-            (*PUBLIC_SOURCES, exclude_chat, lo, hi, limit),
+            f"SELECT m.chat_id,c.title,g.name AS category,MAX(m.created) AS last FROM messages m JOIN chats c ON c.id=m.chat_id "
+            f"LEFT JOIN categories g ON g.id=c.category WHERE {public('m.')} "
+            "AND m.chat_id IS NOT ? AND m.created>=? AND m.created<? AND (? IS NULL OR c.category=?) "
+            "GROUP BY m.chat_id ORDER BY last DESC LIMIT ?",
+            (*PUBLIC_SOURCES, exclude_chat, lo, hi, category, category, limit),
         )
         zone, found = self.zone(), []
         for chat in chats:
-            entry = {"chat_id": chat["chat_id"], "title": chat["title"], "date": self.local_day(chat["last"], zone)}
+            entry = {"chat_id": chat["chat_id"], "title": chat["title"], "date": self.local_day(chat["last"], zone),
+                     **({"category": chat["category"]} if chat["category"] else {})}
             if (summary := self.summary(chat["chat_id"])) and summary["summary"]:
                 entry["summary"] = summary["summary"][:800]
             else:
@@ -969,14 +1009,16 @@ class Store:
         """Whether the run is one penrose began on its own and that gives way to the user's (briefings/prepare.py)."""
         return bool(self.rows(f"SELECT 1 FROM runs r WHERE r.id=? AND {BACKGROUND} IS 1", (run_id,)))
 
-    def claim(self, owner):
+    def claim(self, owner, users_only=False):
         """The next job, the oldest first, the user's own before the ones penrose began on its own (a run's
-        `background`: briefings/prepare.py)."""
+        `background`: briefings/prepare.py). `users_only`: none of penrose's own (the worker asks so while a task of
+        the user's works)."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                f"SELECT j.* FROM jobs j LEFT JOIN runs r ON r.id=j.run_id WHERE j.status='queued' "
-                f"ORDER BY {BACKGROUND} IS 1, j.heartbeat LIMIT 1"
+                "SELECT j.* FROM jobs j LEFT JOIN runs r ON r.id=j.run_id WHERE j.status='queued' "
+                + (f"AND {BACKGROUND} IS NOT 1 " if users_only else "")
+                + f"ORDER BY {BACKGROUND} IS 1, j.heartbeat LIMIT 1"
             ).fetchone()
             if row:
                 db.execute(
@@ -1030,6 +1072,18 @@ class Store:
 
     def profile_set(self, key, value):
         self.execute("INSERT OR REPLACE INTO profile VALUES (?,?)", (key, json.dumps(value)))
+
+    # --- categories: the shelves of the chat list (app/categories.py) -----------------------------------------
+
+    def categories(self):
+        """The user's categories in their order, as the window shows them: [{id, name, glyph, hue, about, position,
+        made_by}]."""
+        return self.rows(f"SELECT {','.join(categories.FIELDS)} FROM categories ORDER BY position,created")
+
+    def chat_category(self, chat_id):
+        """The category the chat is filed under, as the agents read it ({name, about}), or None."""
+        rows = self.rows("SELECT g.name,g.about FROM chats c JOIN categories g ON g.id=c.category WHERE c.id=?", (chat_id,))
+        return rows[0] if rows else None
 
     def google_account(self):
         """The Google account last seen signed in on the phone ({account, at}), or {}. The user signs

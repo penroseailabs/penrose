@@ -173,13 +173,14 @@ class Settings(BaseSettings):
     companion_stream_fps: int = Field(default=4, ge=1, le=15)
     # How this computer introduces itself to a phone (default: its hostname).
     companion_name: str = ""
-    # A task has no budget of time or of orchestrator turns. The one limit is on a subagent's session: after
-    # subagent_max_turns turns it hands over (what it found, where the phone is, what it would do next) and the
-    # orchestrator decides whether the step goes on, changes or ends, so a session that loops is seen. The
+    # A task has no budget of time or of orchestrator turns. A subagent's session that is stuck is ended by the
+    # stall check below. subagent_max_turns is the backstop behind it, for a session whose checkpoints never
+    # come: there it hands over (what it found, where the phone is, what it would do next) and the orchestrator
+    # decides whether the step goes on, changes or ends. At 60 it ended working sessions in the middle of
+    # their work (55 in four weeks), and the orchestrator started the same work again in a new one. The
     # subagent is not told the limit (shown a budget, it gave up early), and a session that ends on it does
-    # not count as an attempt at its step. Checkpoints keep a long session short to read, and the repeat and
-    # stall checks end one that is stuck.
-    subagent_max_turns: int = Field(default=60, ge=1, le=1000)
+    # not count as an attempt at its step. Checkpoints keep a long session short to read.
+    subagent_max_turns: int = Field(default=200, ge=1, le=1000)
     # A subagent whose checkpoints find nothing new is not getting anywhere: its session ends with a handover.
     # Counted in turns: this many checkpoints at their usual distance (phone_checkpoint_turns) with the same
     # things found, so 2 is one whole stretch of work that brought nothing. 0: never.

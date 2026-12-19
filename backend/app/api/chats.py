@@ -12,9 +12,9 @@ from .. import attachments, delivery, watches
 from ..agents.catalog import Models
 from ..briefings import actions as briefing_actions
 from ..plan import log
-from ..store import put_state, read_state, run_states, uid
+from ..store import ACTIVITY, put_state, read_state, run_states, uid
 from ..tools.orchestrator import note_lines
-from . import common
+from . import common, updates
 
 router = APIRouter(prefix="/api/chats")
 
@@ -48,22 +48,53 @@ class PrivateInput(BaseModel):
     models: Models | None = None
 
 
-@router.get("")
-def chats():
-    # Each chat with its latest run's status and last activity, for the task list.
-    return common.store.rows(
-        """SELECT c.*,
+class ChatChange(BaseModel):
+    # The category the user files the chat under (a categories id), or None to take it out of every one. penrose
+    # never files it again either way (runtime/sorting.py). Left out: its category stays as it is.
+    category: str | None = None
+    # The user has the chat open: what penrose has written in it up to now is read.
+    seen: bool = False
+
+
+# Each chat with its latest run's status and last activity, for the task list; with its category (`category`, and
+# `category_by`: 'agent' or 'user'), and whether penrose has written in it since the user last had it open (`unread`;
+# `seen` is when that was).
+LISTED = f"""SELECT c.*,
              (SELECT r.status FROM runs r WHERE r.chat_id = c.id
                ORDER BY r.updated DESC LIMIT 1) AS status,
-             MAX(c.created, COALESCE((SELECT MAX(r.updated) FROM runs r WHERE r.chat_id = c.id), 0)) AS updated
-           FROM chats c ORDER BY updated DESC"""
-    )
+             {ACTIVITY} AS updated,
+             COALESCE((SELECT MAX(m.created) FROM messages m WHERE m.chat_id = c.id AND m.role != 'user'), 0)
+               > COALESCE(c.seen, 0) AS unread
+           FROM chats c"""
+
+
+@router.get("")
+def chats():
+    return common.store.rows(f"{LISTED} ORDER BY updated DESC")
 
 
 @router.post("", status_code=201)
 def new_chat():
     chat = {"id": uid(), "title": "New conversation", "created": time.time()}
-    common.store.execute("INSERT INTO chats VALUES (?,?,?)", tuple(chat.values()))
+    common.store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", tuple(chat.values()))
+    return {**chat, "category": None, "category_by": None, "seen": None, "unread": 0}
+
+
+@router.patch("/{chat_id}")
+def change_chat(chat_id: str, body: ChatChange):
+    """The user files the chat under a category, or takes it out of every one; or has it open, so it is read."""
+    common.require_chat(chat_id)
+    with common.store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if "category" in body.model_fields_set:
+            if body.category is not None and not db.execute("SELECT 1 FROM categories WHERE id=?", (body.category,)).fetchone():
+                raise HTTPException(422, "Unknown category")
+            db.execute("UPDATE chats SET category=?,category_by='user',category_at=? WHERE id=?",
+                       (body.category, time.time(), chat_id))
+        if body.seen:
+            db.execute("UPDATE chats SET seen=? WHERE id=?", (time.time(), chat_id))
+        chat = dict(db.execute(f"{LISTED} WHERE c.id=?", (chat_id,)).fetchone())
+    updates.changed()  # the chat list on every screen
     return chat
 
 

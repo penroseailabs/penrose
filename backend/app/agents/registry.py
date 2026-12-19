@@ -39,6 +39,7 @@ from ..tools.orchestrator import (
 )
 from ..tools.recall import Recall
 from ..tools.screen import AppAction, Clip, Log, Note, Progress, ReadPages
+from ..tools.sorting import FileChats
 from ..tools.subagent import (
     AskForPasswordOrCode,
     AskLogin,
@@ -313,6 +314,13 @@ TITLER = Agent(
     tools=(SetTitle,),
 )
 
+# After a reply, files the chats under the user's categories, in the background, makes one for a subject several
+# chats share, and moves what it filed when the list changes (runtime/sorting.py).
+SORTER = Agent(
+    "Sorter", "sorter", "fast",
+    tools=(FileChats,),
+)
+
 # Voice mode: which conversation the user's spoken words belong to, and a few words back (runtime/frontdesk.py).
 FRONTDESK = Agent(
     "Front desk", "frontdesk", "fast",
@@ -333,4 +341,5 @@ TRIAGE = Agent(
     tools=(Sort,),
 )
 
-AGENTS = (GATE, ORCHESTRATOR, SUBAGENT, VERIFIER, MEMORY, COMPACTOR, REFLECTION, TITLER, FRONTDESK, WATCH_CHECK, TRIAGE)
+AGENTS = (GATE, ORCHESTRATOR, SUBAGENT, VERIFIER, MEMORY, COMPACTOR, REFLECTION, TITLER, SORTER, FRONTDESK, WATCH_CHECK,
+          TRIAGE)

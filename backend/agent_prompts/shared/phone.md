@@ -149,8 +149,8 @@ variant).
 If two tries of the same thing have not got you closer, a third will not help. Ask why: a popup over the
 target, a control disabled until something else is filled, a page that did not load, a list at its end,
 the wrong element. Try a different kind of action (another element, a swipe, wait_for), or
-request_screenshot once. The runtime warns you in Notices when you repeat yourself, with what each repeat
-did, and ends your session if you keep going, or if your checkpoints stop finding anything new. A web page
+request_screenshot once. The runtime tells you in Notices when you repeat yourself, with what the repeats
+did, and ends your session if your checkpoints stop finding anything new. A web page
 whose text comes back empty twice gets a screenshot and a notice: act on the picture, or leave the page.
 A page that blocks you is told to you once per host, and that is final for the host.
 

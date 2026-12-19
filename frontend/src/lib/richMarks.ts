@@ -6,7 +6,8 @@ import { parseMarkdownIntoBlocks } from "streamdown";
  *
  * - a phone number becomes a link with `data-phone` (a chip to call, message or copy it);
  * - a reference a label names (an order, a booking, a PNR, a serial) becomes `<data value>` (a tap copies it);
- * - a table's cells carry their column's heading (`data-label`), so a table too wide for a phone reads as cards;
+ * - a table's cells say what they hold (a figure, nothing, a sentence) and its row of totals says so, for how a
+ *   table is set;
  * - a line saying "Sources:" and the list under it become one row of chips (`nav.sources`);
  * - in a long reply shown again, each top section becomes `section[data-fold]`, which folds to its heading.
  *
@@ -139,26 +140,53 @@ function markText(parent: Element | Root, said: { value: string }) {
 
 // ── Tables ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
+// A figure as a table holds one: 1,240.00, $12.99, ₹2,00,266.59, 42%, 7.8 GB, (310.00), ≈ 917. Not a date, a time, a
+// range or a count with its noun ("6 towels"), which read as words.
+const FIGURE = /^[≈~]?\s*\(?[+\-−]?\s*(?:[$€£¥₹]|[A-Z]{3}\s)?\s*\d[\d,.\s]*\)?\s*(?:%|[A-Za-z°]{1,3})?$/;
+const NOTHING = /^[-–—−]?$/; // a cell left empty, or holding only a dash
+const LONG_CELL = 24; // characters from which a cell is a sentence, which wraps, and not a label, which does not
+
 function eachElement(node: Node, visit: (element: Element) => void) {
   if (isElement(node)) visit(node);
   for (const child of node.children ?? []) eachElement(child, visit);
 }
 
-/** Every body cell gets its column's heading, and the table its number of columns. */
-function labelTables(tree: Root) {
+/** All of a cell's words are in bold. */
+function allBold(cell: Element | undefined) {
+  if (!cell) return false;
+  const parts = cell.children.filter((child) => !isText(child) || child.value.trim());
+  return parts.length > 0 && parts.every((child) => isElement(child) && child.tagName === "strong");
+}
+
+/** What a table's cells hold, for how they are set (styles/app.css): a column of figures (`data-num`: lined up on
+ *  the right, in digits of one width), a cell with nothing in it (`data-empty`: quiet), a cell that is a sentence
+ *  (`data-wrap`: it may wrap; every other cell stays on one line), and the row of totals that closes the table
+ *  (`data-total`: its last row, when that alone begins in bold). */
+function markTables(tree: Root) {
   eachElement(tree, (table) => {
     if (table.tagName !== "table") return;
     const rows: Element[] = [];
     eachElement(table, (row) => row.tagName === "tr" && rows.push(row));
     const cells = (row: Element) => row.children.filter(isElement);
-    const head = rows.find((row) => cells(row).some((cell) => cell.tagName === "th"));
-    if (!head) return;
-    const labels = cells(head).map((cell) => words(cell).trim());
-    table.properties.dataCols = labels.length;
+    const body = rows.filter((row) => cells(row).some((cell) => cell.tagName === "td"));
+    const said = body.map((row) => cells(row).map((cell) => words(cell).replace(/\s+/g, " ").trim()));
+    const columns = Math.max(0, ...said.map((row) => row.length));
+    const figures = Array.from({ length: columns }, (_, i) => {
+      const column = said.map((row) => row[i] ?? "").filter((cell) => !NOTHING.test(cell));
+      return column.length > 0 && column.every((cell) => FIGURE.test(cell));
+    });
     for (const row of rows)
       cells(row).forEach((cell, i) => {
-        if (cell.tagName === "td" && labels[i]) cell.properties.dataLabel = labels[i];
+        if (figures[i]) cell.properties.dataNum = "";
       });
+    body.forEach((row, r) =>
+      cells(row).forEach((cell, i) => {
+        if (NOTHING.test(said[r][i])) cell.properties.dataEmpty = "";
+        else if (!figures[i] && said[r][i].length > LONG_CELL) cell.properties.dataWrap = "";
+      }),
+    );
+    const last = body.length - 1;
+    if (last >= 1 && allBold(cells(body[last])[0]) && !allBold(cells(body[last - 1])[0])) body[last].properties.dataTotal = "";
   });
 }
 
@@ -290,8 +318,8 @@ function foldSection(tree: Root, level: number) {
 /** The rehype plugin. `fold` is the heading level whose sections fold (0: none). */
 export function rehypeMarks({ fold = 0 }: { fold?: number } = {}) {
   return (tree: Root) => {
+    markTables(tree);
     markText(tree, { value: "" });
-    labelTables(tree);
     gatherSources(tree);
     if (fold) foldSection(tree, fold);
   };

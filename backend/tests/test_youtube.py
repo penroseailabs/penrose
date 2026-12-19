@@ -201,8 +201,7 @@ def test_youtube_tool_checks():
                 Youtube(videos=["https://example.com"])):
         with pytest.raises(Rejected):
             bad.check([], state)
-    with pytest.raises(Rejected):
-        Youtube(search="x").check([], {"youtube": [{}] * 6})
+    Youtube(search="x").check([], {"youtube": [{}] * 40})  # no count of calls: it reads as many as the task needs
 
 
 def test_the_agents_have_the_tools_and_their_skills():

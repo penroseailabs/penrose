@@ -634,25 +634,24 @@ async def test_a_gateway_that_does_not_answer_marks_the_command_uncertain(store)
 
 # --- guards -------------------------------------------------------------------------------------
 
-async def test_a_session_that_goes_in_circles_is_warned_then_ended(store):
-    end, s = await run(store, lambda text: phone(click(1)), phone=FakePhone(lambda done: screen_of("Same")))
-    assert len(s.calls) == 4
+async def test_a_session_that_repeats_itself_is_told_what_the_repeats_did_and_goes_on(store):
+    # The count is over the whole session, so work that comes back to a screen repeats too: told, never ended for it.
+    end, s = await run(store, then_report(*[phone(click(1))] * 6), phone=FakePhone(lambda done: screen_of("Same")))
     notices = [section(c["context"], "Notices") or "" for c in s.calls]
     assert notices[0] == notices[1] == ""
-    assert "same actions on this same screen 2 times. Each time: (1) tapped [1] Continue" in notices[2]
-    assert "(2) tapped [1] Continue" in notices[2] and "2 more times" in notices[2]
-    assert end.status == "failed"
-    assert end.summary.startswith("The runtime ended the session: the same actions were done on the same screen 4 times.")
+    assert "same actions on this same screen 2 times. They did: (1) tapped [1] Continue" in notices[2]
+    assert "(2) tapped [1] Continue" in notices[2] and "ends your session" not in notices[2]
+    assert "6 times. They did: (4) tapped" in notices[6] and "(6) tapped" in notices[6] and "(3)" not in notices[6]
+    assert end.status == "completed" and len(s.phone.calls) == 6
 
 
-async def test_the_same_command_with_the_same_answer_is_warned_then_ended(store):
+async def test_the_same_command_with_the_same_answer_is_told(store):
     # One `cat` of a long file ran twenty times, cut the same way each time (2026-11-15).
-    end, s = await run(store, lambda text: phone({"tool": "adb_command", "command": "adb shell cat /sdcard/notes.txt"}))
-    assert len(s.calls) == 4
+    cat = phone({"tool": "adb_command", "command": "adb shell cat /sdcard/notes.txt"})
+    end, s = await run(store, then_report(*[cat] * 5))
     notices = [section(c["context"], "Notices") or "" for c in s.calls]
     assert "same actions in a row and got the same answer 2 times" in notices[2]
-    assert end.status == "failed"
-    assert end.summary.startswith("The runtime ended the session: the same actions were done in a row and got the same answer 4 times.")
+    assert "got the same answer 5 times" in notices[5] and end.status == "completed"
 
 
 async def test_the_same_command_again_between_other_actions_is_no_loop(store):
@@ -664,15 +663,15 @@ async def test_the_same_command_again_between_other_actions_is_no_loop(store):
     assert not any("got the same answer" in (section(c["context"], "Notices") or "") for c in s.calls)
 
 
-async def test_a_link_opened_over_and_over_between_other_actions_is_warned_then_ended(store):
+async def test_a_link_opened_over_and_over_between_other_actions_is_told(store):
     # Every time from another screen, so the same-screen check never saw it (one search eight times, 2026-12-16).
     link = phone({"tool": "open_link", "uri": "https://www.google.com/search?q=desk+lamp"})
     turns = [link, phone(click(1))] * 8
     end, s = await run(store, then_report(*turns), phone=FakePhone(lambda done: screen_of(f"Screen {done}")))
     told = [section(c["context"], "Notices") or "" for c in s.calls]
     assert not any("You have now opened" in x for x in told[:5])  # going back to a list of results once is fine
-    assert "You have now opened the same link 3 times" in told[5] and "3 more times" in told[5]
-    assert end.status == "failed" and end.summary.startswith("The runtime ended the session: the same link was opened 6 times.")
+    assert "You have now opened the same link 3 times" in told[5] and "You have now opened the same link 8 times" in told[15]
+    assert end.status == "completed"
 
 
 async def test_an_app_opened_again_and_again_is_told_but_never_ended(store):
@@ -697,14 +696,14 @@ def handing_over(text):
 
 
 async def test_a_session_the_runtime_ends_hands_over_in_the_agents_own_words(store):
-    s = Session(store, handing_over, phone=FakePhone(lambda done: screen_of("Same")), handover=HANDOVER)
+    s = Session(store, handing_over, phone=FakePhone(lambda done: screen_of("Same")), max_turns=4, handover=HANDOVER)
     end = await s.run()
     last = s.calls[-1]["context"]
     assert len(s.calls) == 5 and section(last, "Interactions") is None
-    assert "This is your handover turn" in section(last, "Notices") and "4 times" in section(last, "Notices")
+    assert "This is your handover turn" in section(last, "Notices") and "4 turns" in section(last, "Notices")
     assert isinstance(end, Unfinished) and end.status == "unfinished" and end.facts == {"fri": "7:50 PM"}
-    assert end.summary.startswith("The runtime ended the session: the same actions were done on the same screen "
-                                  "4 times. Found so far: Fri 23: AMC Barton Creek 7:50 PM")
+    assert end.summary.startswith("The session reached 4 turns, where the orchestrator looks at how it is going "
+                                  "before it goes on. Found so far: Fri 23: AMC Barton Creek 7:50 PM")
     assert end.handover["cause"] == "control_missing" and end.handover["next"] == "open the item's own page"
     assert s.step["turns"][-1]["kind"] == "handover" and s.phone.calls == [{"cmd": "click", "h": 1}] * 4
 
@@ -727,7 +726,7 @@ async def test_out_of_turns_also_hands_over(store):
 
 async def test_without_a_valid_handover_what_the_session_kept_goes_back(store):
     s = Session(store, lambda text: phone(log("Fri 23: 7:50 PM"), click(1)),
-                phone=FakePhone(lambda done: screen_of("Same")), handover=HANDOVER)
+                phone=FakePhone(lambda done: screen_of("Same")), max_turns=4, handover=HANDOVER)
     end = await s.run()
     assert len(s.calls) == 5  # the handover turn was offered
     assert end.status == "failed" and "Its log: T+00:00 | Fri 23: 7:50 PM" in end.summary  # its own lines
@@ -1287,12 +1286,13 @@ async def test_appending_through_a_bridge_that_cannot_says_it_failed(store):
     assert "FAILED" in last_result(s.calls[1]["context"])
 
 
-async def test_the_same_command_between_notes_is_still_a_loop(store):
+async def test_the_same_command_between_notes_is_still_a_repeat(store):
     # 129 identical `ls` calls, each with a screenshot or a note between, never tripped the guard (2026-11-15).
     ls = phone({"tool": "adb_command", "command": "adb shell ls -l /sdcard/Download/clip.mp4"})
     noted = phone(log("still watching"))
     end, s = await run(store, then_report(*[ls, noted] * 6))
-    assert end.status == "failed" and "in a row and got the same answer 4 times" in end.summary
+    assert end.status == "completed"
+    assert any("in a row and got the same answer 4 times" in (section(c["context"], "Notices") or "") for c in s.calls)
 
 
 async def test_the_turn_is_in_pieces_with_what_stays_the_same_first(store):

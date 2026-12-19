@@ -209,14 +209,7 @@ const COMPONENTS: Components = {
     );
   },
   img: ({ node: _node, src, alt }) => <Picture src={typeof src === "string" ? src : undefined} alt={alt} />,
-  table: ({ node: _node, children, ...props }) => {
-    const { "data-cols": cols, ...rest } = props as { "data-cols"?: number | string };
-    return (
-      <Table cols={Number(cols) || 0} {...rest}>
-        {children}
-      </Table>
-    );
-  },
+  table: ({ node: _node, children, ...props }) => <Table {...props}>{children}</Table>,
   input: ({ node: _node, ...props }) => <input {...props} disabled />,
 };
 
@@ -249,7 +242,7 @@ const ANIMATED: AnimateOptions = { animation: "fadeIn", duration: 160, sep: "wor
 /** Relay's words as rich text: GitHub-flavoured markdown (tables, task lists, strikethrough, bare links), math
  *  between `$$`, mermaid diagrams, and the pictures it kept from the phone. Raw HTML is not rendered; links open
  *  outside the app. What the words already hold is drawn as more than words (lib/richMarks.ts, RichParts.tsx): a
- *  phone number and a reference as chips, sources as a row, a wide table as cards on a narrow screen. An `<a2ui>`
+ *  phone number and a reference as chips, sources as a row, a wide table scrolling sideways. An `<a2ui>`
  *  block is drawn as the surface it describes (lib/surfaceBlocks.ts, components/Surface.tsx).
  *
  *  While `streaming`, the text is the reply so far: it is split into blocks and only the block still being written

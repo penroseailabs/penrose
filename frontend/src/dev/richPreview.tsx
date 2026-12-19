@@ -147,7 +147,7 @@ Which should I uninstall?`,
   },
   {
     id: "table",
-    title: "A table too wide for a phone",
+    title: "A table of long cells",
     text: `I found three well-rated cotton kitchen towel sets. Which one should I order?
 
 | Option | Set | Price | Ratings |
@@ -163,6 +163,33 @@ Two columns stay a table:
 | Apps | 7.8 GB |
 | System | 31 GB |
 | **Total used** | **39 GB** |`,
+  },
+  {
+    id: "grid",
+    title: "A grid of figures: many columns, most cells empty",
+    text: `**Camping weekend: $1,240.00 in all**
+
+\`\`\`mermaid
+sankey-beta
+Weekend total,Gear,520
+Weekend total,Food,310
+Weekend total,Fuel,160
+Weekend total,Campsite,250
+Gear,Visa,400
+Gear,Cash,120
+Food,Cash,90
+Food,Amex,220
+Fuel,Visa,160
+Campsite,Debit,250
+\`\`\`
+
+| Category | Cash | Visa | Amex | Debit | Gift card | Sam | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Gear | 120.00 | 400.00 | – | – | – | – | **520.00** |
+| Food | 90.00 | – | 220.00 | – | – | – | **310.00** |
+| Fuel | – | 160.00 | – | – | – | – | **160.00** |
+| Campsite | – | – | – | 250.00 | – | – | **250.00** |
+| **Total** | **210.00** | **560.00** | **220.00** | **250.00** | **0.00** | **0.00** | **1,240.00** |`,
   },
   {
     id: "sources",

@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 
 def put_chat(store, chat_id, title, created=1.0):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", (chat_id, title, created))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (chat_id, title, created))
 
 
 def put_run(store, chat_id, status, **extra):
@@ -828,7 +828,7 @@ async def test_the_same_words_are_not_passed_on_twice(store):
     desk.write(store, "user", {"text": "Use the blue one."})
     desk.write(store, "call", {"call_id": "c1", "name": "pass_on", "arguments": '{"session": "s:abc123", "message": "Use the blue one."}'})
     desk.write(store, "output", {"call_id": "c1", "output": '{"session": "s:abc123", "did": "steered"}'})
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("abc123ffff", "Lamps", 1.0))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("abc123ffff", "Lamps", 1.0))
     desk.write(store, "call", {"call_id": "c2", "name": "pass_on", "arguments": '{"session": "s:abc123", "message": "Use the blue one."}'})
     assert desk.repeated(store, "pass_on", "Use the blue one.") == "abc123ffff"
     assert desk.repeated(store, "pass_on", "And the red one too.") is None

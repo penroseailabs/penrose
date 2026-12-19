@@ -14,7 +14,6 @@ from .. import youtube as yt
 from ..errors import Rejected
 from .base import Tool, TurnTool
 
-MAX_CALLS = 6  # youtube calls (searches and readings) per user message
 MAX_VIDEOS = 3  # videos read in one call
 PHONE_WORDS = 3000  # a phone agent keeps what it reads in its log: less than the orchestrator, which decides from it
 
@@ -51,8 +50,6 @@ class Youtube(Tool):
     def check(self, plan, state):
         if bool(self.search.strip()) == bool(self.videos):
             raise Rejected("youtube needs either `search` (to find videos) or `videos` (to read them), not both and not neither.")
-        if len(state.get("youtube", [])) >= MAX_CALLS:
-            raise Rejected(f"You used youtube {MAX_CALLS} times for this message: answer from `youtube`.")
         if (self.start or self.end) and len(self.videos) != 1:
             raise Rejected("start and end go with exactly one video.")
         bad = [v for v in self.videos if not yt.video_id(v)]

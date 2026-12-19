@@ -247,6 +247,14 @@ final class Dump {
         if (count >= MAX_NODES || v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.01f) return Collections.emptyList();
         Rect r = new Rect();
         if (!v.getGlobalVisibleRect(r) || r.isEmpty()) return Collections.emptyList();
+        // What the app itself hides from accessibility while something else lies over all of it is not on the
+        // screen: the list an opened conversation covers stays attached, visible and laid out in Gmail, and read
+        // as if it stood beside the email, its rows took taps that landed on the email (2026-12-19). Either sign
+        // alone is not enough: an app hides visible decoration from accessibility too, and content shows through
+        // a holder that lies over it.
+        if (v.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS && covered(v, r)) {
+            return Collections.emptyList();
+        }
         r.offset(off[0], off[1]);
 
         boolean isList = isList(v);
@@ -278,6 +286,22 @@ final class Dump {
             return Collections.singletonList(n);
         }
         return kids;
+    }
+
+    /** Whether a view drawn after `v` lies over all that shows of it (`shown`, in the window): a later child of
+     *  its parent, or of a parent above. An empty holder covers nothing, and neither does a view still fading in. */
+    private static boolean covered(View v, Rect shown) {
+        Rect other = new Rect();
+        for (View at = v; at.getParent() instanceof ViewGroup; at = (View) at.getParent()) {
+            ViewGroup g = (ViewGroup) at.getParent();
+            for (int i = g.indexOfChild(at) + 1; i < g.getChildCount(); i++) {
+                View o = g.getChildAt(i);
+                if (o.getVisibility() != View.VISIBLE || o.getAlpha() < 0.99f || o.getZ() < at.getZ()) continue;
+                if (o instanceof ViewGroup && ((ViewGroup) o).getChildCount() == 0 && o.getBackground() == null) continue;
+                if (o.getGlobalVisibleRect(other) && other.contains(shown)) return true;
+            }
+        }
+        return false;
     }
 
     private static JSONObject describe(View v, Rect r) throws Exception {

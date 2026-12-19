@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from .. import attachments
 from ..config import settings
 from ..errors import Rejected
-from ..plan import AppTarget, StepSpec, find, new_step, next_step
+from ..plan import AppTarget, StepSpec, find, new_step
 from ..watches import words
 from .base import Tool
 from .memory import ReadMemory
@@ -108,23 +108,23 @@ class SetPlan(Tool):
 
 
 class RunStep(Tool):
-    """Start a fresh subagent on the next step (see Running). A step the user just unblocked privately
-    continues instead."""
+    """Start a fresh subagent on a step that is not done: the next one of the plan, unless another serves the
+    task better now (see Running). A step the user just unblocked privately continues instead."""
 
     tool: Literal["run_step"] = "run_step"
-    step: str = Field(description="The step's id. It must be the first step not done: the plan runs in order.")
+    step: str = Field(description="The step's id: a step that is not done.")
     note: str = Field(
         default="", description="What this subagent must know beyond the step: an answer to its question, a correction from "
-        "the user, why the last attempt failed and what to do differently.",
+        "the user, or after an attempt that did not finish: what it found, what was tried and what to check first. "
+        "Never the taps: the subagent chooses them from the screen.",
     )
 
     def check(self, plan, state):
         step = find({"plan": plan}, self.step)
         if not step:
             raise Rejected(f"There is no step {self.step!r} in the plan.")
-        first = next_step(plan)
-        if step is not first:
-            raise Rejected(f"Steps run in order: the next one is {first['id'] if first else 'none (all are done)'}, not {self.step}.")
+        if step["status"] == "done":
+            raise Rejected(f"{self.step} is done. To do it again, write it as a new step with set_plan.")
         if step.get("kind") == "call" and not step.get("call"):
             raise Rejected(f"{self.step} is a call step without `call`: set_plan it with who, the purpose and what "
                            "the voice may share.")

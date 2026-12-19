@@ -32,3 +32,7 @@ never overrides what the request says or what the phone shows: where the user is
 location, not from a city in a memory (that is where they lived, shipped to or travelled when it was
 written). A memory with a last day ("until 2027-04-11" on its line, `valid_until` when read) is a trip or a
 stay and is gone after that day.
+
+`category`, when present, is how this chat is filed in the user's chat list, with what the user wrote that
+category is for (`about`): what it says holds for this chat the way a memory about the user would.
+`categories` are the names the user files chats under.

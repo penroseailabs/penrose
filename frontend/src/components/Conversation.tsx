@@ -8,6 +8,8 @@ import { COMPANION } from "../companion/flag";
 import { clock, taskStatus } from "../lib/status";
 import { CALL, FILE, type ChatSearch, type TimelineItem, useEvents } from "../lib/timeline";
 import type { Workspace } from "../lib/useWorkspace";
+import { hueStyle } from "../lib/categories";
+import CategoryMenu from "./CategoryMenu";
 import Composer, { type ComposerHandle } from "./Composer";
 import ContextUse from "./ContextUse";
 import { ForYouHome } from "./ForYou";
@@ -27,6 +29,8 @@ type Props = {
   devMode: boolean;
   onDeveloper: () => void;
   onMemory: () => void;
+  /** Open the Categories sheet (CategoryMenu.tsx says what `open` asks of it). */
+  onCategories: (open?: { fresh?: boolean; file?: string }) => void;
   composer: RefObject<ComposerHandle | null>;
 };
 
@@ -43,7 +47,7 @@ const SUGGESTIONS = [
 const INSTEAD = { instead: true };
 
 /** The conversation: the one large raised surface. */
-export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, onDeveloper, onMemory, composer }: Props) {
+export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, onDeveloper, onMemory, onCategories, composer }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const { latest, privateAsk, loginAsk } = ws;
   // The task's streamed events are read here, not in the window: a frame of a reply draws this again, nothing else.
@@ -111,9 +115,13 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
           ? "Message penrose"
           : "What should penrose do?";
 
+  // The open chat's category tints the panel's top left, faintly (categories.css .convo.has-cat).
+  const filedUnder = ws.chat?.category ? ws.categories.find((c) => c.id === ws.chat!.category) : undefined;
+
   return (
-    <main className="convo">
+    <main className={`convo ${filedUnder ? "has-cat" : ""}`} style={filedUnder ? hueStyle(filedUnder.hue) : undefined}>
       <header className="head">
+        {ws.chat && ws.categories.length > 0 && <CategoryMenu ws={ws} chat={ws.chat} onCategories={onCategories} />}
         <h1>{ws.chat?.title || "New chat"}</h1>
         {status.text && (
           <span className="status">

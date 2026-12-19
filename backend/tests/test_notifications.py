@@ -156,7 +156,7 @@ def test_only_the_named_conversation_of_an_app_the_chat_worked_in_recently_reach
 
 def test_the_latest_chat_that_named_the_conversation_gets_it(store):
     messaged_jordan(store)
-    store.execute("INSERT INTO chats VALUES ('newer','later',?)", (time.time(),))
+    store.execute("INSERT INTO chats(id,title,created) VALUES ('newer','later',?)", (time.time(),))
     store.message("newer", "user", "Ask Jordan about Friday")
     store.execute("INSERT INTO runs VALUES ('newer-run','newer','waiting_user','{}',?)", (time.time(),))
     store.execute("UPDATE chat_apps SET used=used-60")

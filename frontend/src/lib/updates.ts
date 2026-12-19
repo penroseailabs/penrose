@@ -1,10 +1,10 @@
 /**
  * What the window shows besides the open chat, pushed by the API as it changes (backend/app/api/updates.py): the
- * services' health, the phone, the chat list, the companion's status and the "For you" list. One stream for the whole window; each
+ * services' health, the phone, the chat list, the companion's status, the "For you" list and the chat categories. One stream for the whole window; each
  * listener gets the latest value at once and every change after.
  */
 
-export type UpdateKind = "health" | "devices" | "chats" | "companion" | "desk" | "for_you";
+export type UpdateKind = "health" | "devices" | "chats" | "companion" | "desk" | "for_you" | "categories";
 type Listener = (value: unknown) => void;
 
 const listeners = new Map<string, Set<Listener>>();

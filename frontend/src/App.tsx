@@ -7,6 +7,7 @@ import Conversation from "./components/Conversation";
 import MemorySheet from "./components/Memory";
 import ModelsSheet from "./components/Models";
 import BriefingSheet from "./components/BriefingSheet";
+import CategoriesSheet from "./components/Categories";
 import ClaudeSheet from "./components/Claude";
 import PhonePanel from "./components/PhonePanel";
 import PhonesSheet from "./components/Phones";
@@ -135,7 +136,13 @@ function Window() {
       return false;
     }
   });
-  const [sheet, setSheet] = useState<"" | "settings" | "memory" | "models" | "claude" | "phones" | "developer">("");
+  const [sheet, setSheet] = useState<"" | "settings" | "memory" | "models" | "claude" | "phones" | "developer" | "categories">("");
+  // How the Categories sheet was opened: to add one (`fresh`), and the chat to file under it once it exists.
+  const [categoriesOpen, setCategoriesOpen] = useState<{ fresh?: boolean; file?: string }>({});
+  const openCategories = (open: { fresh?: boolean; file?: string } = {}) => {
+    setCategoriesOpen(open);
+    setSheet("categories");
+  };
   // The phone app is voice first: it opens talking, and the full interface is one tap away. The window opens as before.
   // A tapped notification opens its chat instead.
   const [voice, setVoice] = useState(startsInVoice);
@@ -392,6 +399,7 @@ function Window() {
       </div>
       <div className="body">
         <Sidebar ref={search} ws={ws} shortcut={SHORTCUT} onSettings={fromList(() => setSheet("settings"))} onMemory={fromList(() => setSheet("memory"))}
+          onCategories={fromList(() => openCategories())}
           onVoice={() => {
             setVoice(true);
             if (narrow) setSideHidden(true); // the drawer gives way to the voice screen it was opened from
@@ -435,6 +443,7 @@ function Window() {
           devMode={devMode}
           onDeveloper={() => setSheet("developer")}
           onMemory={() => setSheet("memory")}
+          onCategories={openCategories}
         />
         {!COMPANION && <PhonePanel ws={ws} />}
         {COMPANION && watching && <div className="watch-backdrop" onClick={() => setWatching(false)} aria-hidden="true" />}
@@ -481,6 +490,9 @@ function Window() {
           }}
           onClose={() => setSheet("")}
         />
+      )}
+      {sheet === "categories" && (
+        <CategoriesSheet ws={ws} fresh={categoriesOpen.fresh} file={categoriesOpen.file} onClose={() => setSheet("")} />
       )}
       {sheet === "developer" && devMode && (
         <Suspense fallback={null}>

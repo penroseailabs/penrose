@@ -9,6 +9,7 @@ from .briefings import prepare
 from .briefings.triage import Sorter
 from .config import settings
 from .notifications import watch
+from .runtime import sorting as filing
 from .runtime.runner import Runner
 from .store import HALTED, Store, uid
 
@@ -80,78 +81,105 @@ async def main():
     sorting = asyncio.create_task(sorter.run())
     notifications = asyncio.create_task(watch(store, runner.devices, runner, doorbell.news.notify, on_briefing=sorter.poke))
     alive = asyncio.create_task(keep_alive())
+    # Every job is driven as a task of its own, so chats work side by side: all one ever waits for is the phone, when
+    # it needs it and another task has it (runtime/runner.py lease). Each driving task, with its run.
+    driving: dict[asyncio.Task, str] = {}
+
+    def users_working():
+        """Whether a task of the user's own is being driven: one penrose began on its own gives way to it."""
+        return any(not store.background(run_id) for run_id in driving.values())
+
+    def driven(task):
+        driving.pop(task, None)
+        if not task.cancelled() and task.exception():
+            log.error("Driving a run failed", exc_info=task.exception())
+        doorbell.news.notify()  # what waited for this one (a paused task, the run's next message) is begun now
+
+    async def drive(job, state):
+        # The memory passes run after the job is over, so a run waiting for the user takes their reply at once.
+        task = asyncio.create_task(runner.advance(state))
+        filing.begin(runner, state)  # the chat is filed from what was asked, before any reply
+
+        async def monitor():
+            """Stop the run when the window stops or discards it (the API rings), and keep its job alive."""
+            beat = 0.0
+            while not task.done():
+                news = doorbell.news.listen()
+                # One penrose began on its own gives way to the user's, queued or at work: paused, it is stopped
+                # (below) and queued again, and begun once none of theirs works.
+                if store.background(job["run_id"]) and (store.users_waiting() or users_working()):
+                    prepare.pause(store, job["run_id"])
+                if store.status(job["run_id"]) in HALTED:
+                    task.cancel()
+                    return
+                if time.monotonic() - beat >= HEARTBEAT_SECONDS:
+                    store.execute(
+                        "UPDATE jobs SET heartbeat=? WHERE id=? AND owner=?",
+                        (time.time(), job["id"], owner),
+                    )
+                    beat = time.monotonic()
+                await rung(news, min(check_after(), HEARTBEAT_SECONDS))
+
+        watcher = asyncio.create_task(monitor())
+        finished = False
+        try:
+            await task
+            finished = True
+        except asyncio.CancelledError:
+            log.info("Run stopped: %s", job["run_id"])
+            if asyncio.current_task().cancelling():  # the worker is closing, not the run stopped
+                raise
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+            store.execute(
+                "UPDATE jobs SET status='done' WHERE id=? AND owner=?", (job["id"], owner)
+            )
+            # A reply that came in while the job was ending waits for this (api/runs.py settled).
+            bell.ring(job["run_id"])
+            # What this process kept of the run, per run: its written turns and its save marks grew with every run
+            # for days. The next save of the run reads them again (as after any load).
+            store.turns_written.pop(job["run_id"], None)
+            runner.saved.pop(job["run_id"], None)
+            runner.unsaved.discard(job["run_id"])
+            # What the user sent that the run never read goes out now, as the next message.
+            try:
+                if after := store.settle(job["run_id"]):
+                    store.event(after["id"], "queued", {})
+            except Exception:
+                log.exception("Could not send the messages waiting for run %s", job["run_id"])
+            try:
+                prepare.resume(store, job["run_id"])  # one paused for the user's task: queued again
+            except Exception:
+                log.exception("Could not queue run %s again", job["run_id"])
+        if finished:
+            memory_passes.add(asyncio.create_task(remember(state)))
+
     try:
         while True:
             news = doorbell.news.listen()  # before the read, so a job queued during it still wakes the worker
-            job = store.claim(owner) if store.queued() else None
-            if not job:
+            # Every job that waits is begun now; one penrose began on its own, only while none of the user's works.
+            while store.queued() and (job := store.claim(owner, users_only=users_working())):
+                state = store.load(job["run_id"])
+                if not state or state["status"] in HALTED:
+                    store.execute("UPDATE jobs SET status='done' WHERE id=?", (job["id"],))
+                    continue
+                task = asyncio.create_task(drive(job, state))
+                driving[task] = job["run_id"]
+                task.add_done_callback(driven)
+            if not driving and not store.queued():
                 # Nothing to do: a briefing worth the user's attention is prepared before they look (briefings/prepare.py).
                 try:
                     if prepare.begin_next(store):
                         continue
                 except Exception:
                     log.exception("Could not begin preparing a briefing")
-                await rung(news, check_after())
-                continue
-            state = store.load(job["run_id"])
-            if not state or state["status"] in HALTED:
-                store.execute("UPDATE jobs SET status='done' WHERE id=?", (job["id"],))
-                continue
-            # The memory passes run after the job is over, so a run waiting for the user takes their reply at once.
-            task = asyncio.create_task(runner.advance(state))
-
-            async def monitor(task=task, job=job):
-                """Stop the run when the window stops or discards it (the API rings), and keep its job alive."""
-                beat = 0.0
-                while not task.done():
-                    news = doorbell.news.listen()
-                    # One penrose began on its own gives way to the user's: paused, it is stopped (below) and queued
-                    # again once theirs has the worker.
-                    if store.background(job["run_id"]) and store.users_waiting():
-                        prepare.pause(store, job["run_id"])
-                    if store.status(job["run_id"]) in HALTED:
-                        task.cancel()
-                        return
-                    if time.monotonic() - beat >= HEARTBEAT_SECONDS:
-                        store.execute(
-                            "UPDATE jobs SET heartbeat=? WHERE id=? AND owner=?",
-                            (time.time(), job["id"], owner),
-                        )
-                        beat = time.monotonic()
-                    await rung(news, min(check_after(), HEARTBEAT_SECONDS))
-
-            watcher = asyncio.create_task(monitor())
-            finished = False
-            try:
-                await task
-                finished = True
-            except asyncio.CancelledError:
-                log.info("Run stopped: %s", job["run_id"])
-            finally:
-                watcher.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await watcher
-                store.execute(
-                    "UPDATE jobs SET status='done' WHERE id=? AND owner=?", (job["id"], owner)
-                )
-                # A reply that came in while the job was ending waits for this (api/runs.py settled).
-                bell.ring(job["run_id"])
-                # What this process wrote of the run's turns: kept per run, it grew with every run for days. The
-                # next save of the run reads it again (as after any load).
-                store.turns_written.pop(job["run_id"], None)
-                # What the user sent that the run never read goes out now, as the next message.
-                try:
-                    if after := store.settle(job["run_id"]):
-                        store.event(after["id"], "queued", {})
-                except Exception:
-                    log.exception("Could not send the messages waiting for run %s", job["run_id"])
-                try:
-                    prepare.resume(store, job["run_id"])  # one paused for the user's task: after it
-                except Exception:
-                    log.exception("Could not queue run %s again", job["run_id"])
-            if finished:
-                memory_passes.add(asyncio.create_task(remember(state)))
+            await rung(news, check_after())
     finally:
+        for task in list(driving):
+            task.cancel()
+        await asyncio.gather(*driving, return_exceptions=True)
         alive.cancel()
         await doorbell.close()
         notifications.cancel()

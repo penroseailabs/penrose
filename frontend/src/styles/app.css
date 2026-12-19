@@ -345,23 +345,47 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 @keyframes surface-wait { from { opacity: 0.45; } to { opacity: 1; } }
 .relay .surface-note { font-size: var(--fs-2); color: var(--ink-2); margin: 0 0 4px; }
 .relay blockquote { margin: 0 0 8px; padding-left: 12px; border-left: 2px solid var(--fill-2); color: var(--ink-2); }
-.relay .table-wrap { margin: 0 0 8px; overflow-x: auto; }
-.relay table { border-collapse: collapse; font-size: var(--fs-3); }
-.relay th, .relay td { padding: 4px 14px 4px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--fill-2); overflow-wrap: normal; }
-.relay th { font-weight: 600; color: var(--ink-2); white-space: nowrap; }
-.relay tr:last-child td { border-bottom: 0; }
-/* A table with too little room for its columns (components/RichParts.tsx Table): each row a card, its first cell the
-   title, the others beside their column's heading. */
-.relay .table-wrap.cards { overflow-x: visible; }
-.relay .cards table, .relay .cards tbody, .relay .cards tr, .relay .cards td { display: block; }
-.relay .cards thead { display: none; }
-.relay .cards tr { margin: 0 0 8px; padding: 9px 12px 10px; border-radius: 12px; background: var(--clay); box-shadow: var(--e1); }
-.relay .cards tr:last-child { margin-bottom: 0; }
-.relay .cards td { display: flex; gap: 10px; padding: 2px 0; border: 0; overflow-wrap: anywhere; }
-.relay .cards td::before { content: attr(data-label); flex: 0 0 32%; max-width: 120px; font-size: var(--fs-2); line-height: 1.6; color: var(--ink-3); overflow-wrap: anywhere; }
-.relay .cards td:first-child { display: block; margin-bottom: 3px; font-weight: 600; }
-.relay .cards td:first-child::before { content: none; }
-.relay .cards td:empty { display: none; }
+/* A table (components/RichParts.tsx Table, lib/richMarks.ts): a sheet as wide as its columns, never wider than the
+   reply. Rows on hairlines and no column rules; the headings quiet; figures on the right in digits of one width; a
+   cell with nothing in it quieter still; the totals under a firmer rule. Only a sentence wraps. A table wider than
+   its place scrolls sideways under its first column, and the edge that hides more of it fades. */
+.relay .table-card {
+  --sheet: var(--elevated);
+  position: relative; width: fit-content; max-width: 100%; margin: 6px 0 12px; border-radius: var(--r-3);
+  background: var(--sheet); box-shadow: 0 0 0 0.5px var(--fill-2), 0 1px 2px var(--rule); overflow: hidden;
+}
+.relay .table-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.relay .table-card:hover .table-scroll { scrollbar-color: color-mix(in oklab, var(--ink-3) 45%, transparent) transparent; }
+@media (hover: none) { .relay .table-scroll { scrollbar-width: none; } } /* a finger needs no bar, and it would leave a band */
+.relay table { border-collapse: separate; border-spacing: 0; font-size: var(--fs-3); line-height: 1.4; }
+.relay th, .relay td {
+  padding: 8px 12px; text-align: left; vertical-align: top; white-space: nowrap; overflow-wrap: normal;
+  border-bottom: 0.5px solid var(--fill-2); background: var(--sheet);
+}
+.relay th:first-child, .relay td:first-child { padding-left: 14px; }
+.relay th:last-child, .relay td:last-child { padding-right: 14px; }
+.relay th {
+  padding-block: 7px; font-size: var(--fs-2); font-weight: 600; letter-spacing: 0.01em; color: var(--ink-2); vertical-align: bottom;
+  background: color-mix(in oklab, var(--ink) 4%, var(--sheet));
+}
+.relay tbody tr:last-child td { border-bottom: 0; }
+.relay td[data-wrap] { min-width: 15em; white-space: normal; }
+.relay [data-num] { text-align: right; font-variant-numeric: tabular-nums; }
+.relay td[data-empty] { color: color-mix(in oklab, var(--ink-3) 55%, transparent); }
+.relay tr[data-total] td { border-top: 0.5px solid color-mix(in oklab, var(--ink) 30%, transparent); font-weight: 600; }
+.relay tr:has(+ tr[data-total]) td { border-bottom: 0; }
+/* Sideways: the first column stays, with a soft shade on its edge once the rest has moved under it. */
+.relay .table-card[data-more] :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
+.relay .table-card :is(th, td):first-child { transition: box-shadow 160ms var(--ease); }
+.relay .table-card:is([data-more="left"], [data-more="both"]) :is(th, td):first-child {
+  box-shadow: 0.5px 0 0 var(--fill-2), 8px 0 10px -8px color-mix(in oklab, var(--ink) 30%, transparent);
+  clip-path: inset(0 -14px 0 0);
+}
+.relay .table-card::after {
+  content: ""; position: absolute; inset: 0 0 0 auto; width: 36px; pointer-events: none; opacity: 0;
+  background: linear-gradient(to right, transparent, var(--sheet)); transition: opacity 160ms var(--ease);
+}
+.relay .table-card:is([data-more="right"], [data-more="both"])::after { opacity: 1; }
 /* What a reply's own words hold, drawn as more than words (lib/richMarks.ts, components/RichParts.tsx). */
 /* A phone number: a chip that opens Call, WhatsApp and Copy. A reference (an order number, a PNR): a tap copies it. */
 .relay .phone-chip, .relay .ref-chip {
@@ -1163,7 +1187,9 @@ a svg.lucide { vertical-align: -1px; margin-left: 1px; }
   .fy-meta { padding-right: 28px; }
 }
 .for-you-more { margin: 0 10px; font-size: var(--fs-2); color: var(--ink-3); }
-.for-you-setup { max-width: 460px; margin: 28px auto 0; text-align: center; }
+/* Its full width, up to the limit: inside .for-you (a column of flex items) its side margins would otherwise shrink
+   it to its content, which as a size container counts as nothing, and its text wrapped one word a line. */
+.for-you-setup { width: 100%; max-width: 460px; margin: 28px auto 0; text-align: center; }
 .for-you .for-you-setup { margin-top: 0; }
 .for-you-setup p { margin: 0 auto 12px; font-size: var(--fs-2); color: var(--ink-2); max-width: 400px; }
 /* Every app the phone heard from (ForYou.tsx ChooseApps): one clay card, people's apps first under their own

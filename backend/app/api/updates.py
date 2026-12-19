@@ -6,13 +6,15 @@ Where each change comes from:
 - the phone: the gateway's own stream of its device list (gateway/devices.py `/devices/updates`), held open here;
   it also says whether the gateway is up;
 - the chat list: every event a run writes (the worker's ring, the API's own writes), checked for a change at most
-  once per CHATS_GAP;
+  once per CHATS_GAP. A chat's category comes with it: the sorter writes an event when it files chats
+  (runtime/sorting.py), and the user's own filing (api/chats.py) tells this module at once, as do the changes to the
+  categories themselves (api/categories.py);
 - the worker: the request it holds open to the API (bell.Doorbell), so the API knows at once when it stops;
 - the companion: its tunnel says when a phone connects, asks to link, or the coordinator connection changes.
 
 Each event names what changed: {"health": ...}, {"devices": [...]}, {"chats": [...]}, {"companion": ...},
-{"for_you": ...} (the briefings and the chats that wait for the user: app/briefings). The first events carry
-everything."""
+{"for_you": ...} (the briefings and the chats that wait for the user: app/briefings), {"categories": [...]} (what the
+chat list is sorted into: app/categories.py). The first events carry everything."""
 
 import asyncio
 import contextlib
@@ -187,6 +189,8 @@ def snapshot(companion=True):
 
     return {
         "health": health(), "devices": devices, "chats": chats.chats(),
+        # What the chat list is sorted into, in its order (`GET /api/categories`).
+        "categories": common.store.categories(),
         "companion": companion_status() if companion else None,
         # What penrose has for the user (app/briefings/feed.py): the worker rings when a briefing is sorted.
         "for_you": for_you.feed(common.store),

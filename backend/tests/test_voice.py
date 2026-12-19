@@ -41,7 +41,7 @@ def put_run(store, chat_id, status, **extra):
 
 def waiting_for_code(store, chat_id="c1"):
     """A conversation whose task waits for a private code at step s1."""
-    store.execute("INSERT INTO chats VALUES (?,?,?)", (chat_id, "Target sign-in", 1.0))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (chat_id, "Target sign-in", 1.0))
     step = {
         **new_step(step_spec("s1")),
         "status": "waiting_user",
@@ -57,8 +57,8 @@ def waiting_for_code(store, chat_id="c1"):
 
 
 def two_chats(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("trip", "New Zealand trip", 10.0))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("milk", "Instacart order", 20.0))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("trip", "New Zealand trip", 10.0))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("milk", "Instacart order", 20.0))
     store.message("trip", "user", "Plan two weeks in New Zealand in March")
     store.message(
         "trip",
@@ -242,7 +242,7 @@ def test_the_spoken_form_comes_from_the_tool_or_the_short_note():
 
 
 async def test_a_voice_run_tells_the_agents_and_keeps_what_they_say_aloud(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("c1", "New conversation", 1.0))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("c1", "New conversation", 1.0))
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         state = delivery.deliver(db, "c1", "order milk", "deepseek", channel="voice")
@@ -278,7 +278,7 @@ async def test_a_voice_run_tells_the_agents_and_keeps_what_they_say_aloud(store)
 
 
 async def test_a_written_run_is_not_told_about_voice(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("c1", "New conversation", 1.0))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("c1", "New conversation", 1.0))
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         state = delivery.deliver(db, "c1", "order milk", "deepseek")
@@ -527,7 +527,7 @@ def test_the_phone_may_use_voice_over_the_tunnel():
 
 
 def test_chats_deliver_passes_the_channel_on(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("c1", "New conversation", 1.0))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("c1", "New conversation", 1.0))
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         state = chats_api.deliver(db, "c1", "hi", "deepseek", channel="voice")

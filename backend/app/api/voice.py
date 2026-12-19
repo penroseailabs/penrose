@@ -156,7 +156,7 @@ async def utterance(body: Utterance):
     if started:
         chat_id = uid()
         common.store.execute(
-            "INSERT INTO chats VALUES (?,?,?)", (chat_id, "New conversation", time.time())
+            "INSERT INTO chats(id,title,created) VALUES (?,?,?)", (chat_id, "New conversation", time.time())
         )
     with common.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")

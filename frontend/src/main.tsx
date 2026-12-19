@@ -10,6 +10,7 @@ import { applyTheme } from "./lib/theme";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/app.css";
+import "./styles/categories.css";
 
 applyTheme(); // before the first paint, so the window never flashes the wrong theme
 startTiledBackground();

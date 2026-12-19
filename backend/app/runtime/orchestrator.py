@@ -60,9 +60,10 @@ NOTE_MISSING = ("Your last turn kept no note. Every turn that calls a tool calls
 NOTES_KEPT = 40  # the orchestrator's notes to itself that a task keeps; a later one drops the oldest
 MEMORIES_READ = 16  # memories read in full that a task keeps before it; a later reading drops the oldest
 # Of what every agent that talks to the user knows (runner.base_context), what changes while a task runs: the
-# conversation gains a line with every reply, a step puts a file on the phone, the user gives a value privately.
+# conversation gains a line with every reply, a step puts a file on the phone, the user gives a value privately,
+# the chat is filed under a category after its first reply (runtime/sorting.py) or by the user.
 # The orchestrator reads these after what stays the same for the whole task (decide).
-CHANGING = ("conversation", "request", "qr_opened", "related", "phone_files", "private_entries")
+CHANGING = ("conversation", "category", "request", "qr_opened", "related", "phone_files", "private_entries")
 # A report's status -> the step's. unfinished: the runtime ended the session and the subagent handed over.
 REPORTED = {"completed": "done", "failed": "failed", "needs_input": "needs_input", "unfinished": "unfinished"}
 
@@ -271,7 +272,7 @@ class Orchestrator:
             moves = [a for a in turn.actions if not isinstance(a, NoteToSelf)]
             plans = [a for a in moves if isinstance(a, SetPlan)]
             if plans and all(isinstance(a, (SetPlan, RememberFindings)) for a in moves):
-                # A new plan with nothing to start: start its first step, which is the only valid run_step anyway.
+                # A new plan with nothing to start: start its first step, which is what a plan begins with.
                 # Findings kept beside the plan (remember) leave nothing the step waits for. A file put on the
                 # phone does (its path goes in the step's note), so that turn is left to the next decision.
                 plan = state["plan"]
@@ -293,7 +294,8 @@ class Orchestrator:
                             or any(isinstance(a, (*STEPS, *GATHER)) for a in actions)):
                 raise Rejected("ask_user and finish are the last call of their turn, one of them, and never in a turn "
                                "that runs a step or looks something up: read what that brings first.")
-            if must_conclude and not endings:
+            # Notes and findings kept on that turn are no new work: they are kept, and the ending follows.
+            if must_conclude and any(isinstance(a, (*STEPS, *GATHER)) for a in actions):
                 raise Rejected("This is your last turn for now: ask_user or finish.")
             if not any(isinstance(a, MOVES) for a in actions) and {type(a) for a in actions} <= self.prepared:
                 raise Rejected(f"This turn only repeats what your last turns did ({', '.join(a.tool for a in actions)}), "

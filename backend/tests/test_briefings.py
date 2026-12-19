@@ -136,7 +136,7 @@ async def test_opening_a_briefing_starts_a_chat_that_reads_every_earlier_convers
     store.message("chat", "user", "Check my open items for the launch")
     store.message("chat", "assistant", "You own the QA sign-off and the PDP icons.", source="Orchestrator")
     notifications.worked_in(store, "chat", TEAMS, ["Open the Release sync group and list what is asked of the user"])
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("qa", "V7 build QA", time.time()))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("qa", "V7 build QA", time.time()))
     store.message("qa", "user", "Test the Billing v3 build for the checkout events")
     store.message("qa", "assistant", "Build 3.2.2: two of five checkout events missing.", source="Orchestrator")
 
@@ -507,7 +507,7 @@ def test_the_users_own_task_comes_first_and_a_background_one_pauses_for_it_then_
     worth_it(store)
     background = prepare.begin_next(store)
     with store.connect() as db:
-        db.execute("INSERT INTO chats VALUES ('mine','Order lunch',?)", (time.time(),))
+        db.execute("INSERT INTO chats(id,title,created) VALUES ('mine','Order lunch',?)", (time.time(),))
         mine = delivery.new_run(db, "mine", "Order lunch", "deepseek")
     # Queued after it, the user's own task is taken first.
     assert store.claim("worker")["run_id"] == mine["id"]
@@ -518,7 +518,7 @@ def test_the_users_own_task_comes_first_and_a_background_one_pauses_for_it_then_
     store.save({**store.load(background["id"]), "status": "running"})
     # The user starts something while it works: it is stopped, its card still at work, and queued again after.
     with store.connect() as db:
-        db.execute("INSERT INTO chats VALUES ('mine2','Book a cab',?)", (time.time(),))
+        db.execute("INSERT INTO chats(id,title,created) VALUES ('mine2','Book a cab',?)", (time.time(),))
         delivery.new_run(db, "mine2", "Book a cab", "deepseek")
     assert store.users_waiting() and prepare.pause(store, background["id"])
     assert store.status(background["id"]) == "stopped"
@@ -527,7 +527,10 @@ def test_the_users_own_task_comes_first_and_a_background_one_pauses_for_it_then_
     again = prepare.resume(store, background["id"])
     assert again["status"] == "queued" and again["trigger"] == "resumed" and "yielded" not in again
     assert prepare.resume(store, background["id"]) is None  # once
-    assert store.claim("worker")["run_id"] != background["id"]  # the user's cab first
+    # While a task of the user's works, the worker asks for theirs only: the paused one waits its turn.
+    assert store.claim("worker", users_only=True)["run_id"] != background["id"]  # the user's cab first
+    assert store.claim("worker", users_only=True) is None
+    assert store.claim("worker")["run_id"] == background["id"]
 
 
 def test_a_prepared_briefing_the_user_answers_is_theirs_and_one_dismissed_stops_being_prepared(store):
@@ -566,7 +569,7 @@ async def test_the_orchestrator_knows_a_briefing_it_prepares_on_its_own(store):
 def test_penrose_never_takes_the_phone_from_a_task_waiting_for_the_user_on_it(store):
     runner = runner_for(store, Script())
     with store.connect() as db:
-        db.execute("INSERT INTO chats VALUES ('signin','Sign in to Uber',?)", (time.time(),))
+        db.execute("INSERT INTO chats(id,title,created) VALUES ('signin','Sign in to Uber',?)", (time.time(),))
         waiting = delivery.new_run(db, "signin", "Sign in to Uber", "deepseek")
     store.save({**store.load(waiting["id"]), "status": "waiting_user",
                 "questions": [{"node_id": "n1", "question": "Sign in on the phone", "kind": "login"}]})
@@ -678,7 +681,7 @@ def test_looking_into_a_briefing_marks_it_seen_and_it_stays_listed(store, monkey
 
 def test_a_waiting_chat_taken_off_the_list_returns_once_its_task_moves(store, monkeypatch):
     with store.connect() as db:
-        db.execute("INSERT INTO chats VALUES ('0123abcd','Fix the fridge',?)", (time.time(),))
+        db.execute("INSERT INTO chats(id,title,created) VALUES ('0123abcd','Fix the fridge',?)", (time.time(),))
         run = delivery.new_run(db, "0123abcd", "Fix the fridge", "deepseek")
     store.save({**run, "status": "waiting_user", "needs": "Choose a time for the technician"})
     store.message("0123abcd", "assistant", "![slots](a.png)\n**Morning or evening** for the technician?\nBoth are free.\n\n"

@@ -66,6 +66,7 @@ ALLOWED = (
     (("PUT",), "/api/keys", False),
     (None, "/api/voice", False),
     (None, "/api/for-you", False),  # opening and dismissing a briefing, the apps to be briefed on (api/foryou.py)
+    (None, "/api/categories", False),  # what the chat list is sorted into, and the user's changes to it (api/categories.py)
 )
 # The guided Google sign-in on the computer's phone (api/devices.py), for a user who is never at the computer: start,
 # follow and stop it, and answer what it asks (the account's phone number, the password, Google's terms).

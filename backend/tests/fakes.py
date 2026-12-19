@@ -21,7 +21,7 @@ def make_state(store, steps=(), **extra):
         "context": "test context", "plan": plan, "facts": {}, "journal": [], "nodes": {}, "questions": [], **extra,
     }
     if not store.rows("SELECT id FROM chats WHERE id='chat'"):
-        store.execute("INSERT INTO chats VALUES (?,?,?)", ("chat", "test", time.time()))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("chat", "test", time.time()))
     store.execute("INSERT OR REPLACE INTO runs VALUES (?,?,?,?,?)", ("run", "chat", "running", json.dumps(state), time.time()))
     return state
 
@@ -119,7 +119,7 @@ class Script:
     """The model. `handlers` maps an agent name (as in the trace: "Orchestrator", "Subagent", "Verifier",
     "Fast response", "Memory"...) to a function of (context, n) -> a turn dict, or a
     list of turn dicts answered in order. Every turn is validated against the agent's schema, like the real
-    model's. Unscripted: the gate delegates and memory keeps nothing."""
+    model's. Unscripted: the gate delegates, memory keeps nothing and the sorter files nothing."""
 
     def __init__(self, **handlers):
         self.handlers = {name.replace("_", " "): h for name, h in handlers.items()}
@@ -142,6 +142,8 @@ class Script:
                 return agent.schema.model_validate({"actions": [{"tool": "remember"}]})
             if agent is registry.TITLER:
                 return agent.schema.model_validate({"actions": [{"tool": "set_title", "title": "A test chat"}]})
+            if agent is registry.SORTER:
+                return agent.schema.model_validate({"actions": [{"tool": "file_chats", "filed": []}]})
             raise AssertionError(f"unscripted {agent.name}")
         turn = handler[n] if isinstance(handler, list) else handler(context, n)
         return agent.schema.model_validate(turn)

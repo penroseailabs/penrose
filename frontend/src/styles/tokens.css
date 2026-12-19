@@ -63,6 +63,17 @@
   --chart-6: #5d9a9d;
   --chart-7: #b97a86;
   --chart-8: #858c96;
+  /* chat categories (lib/categories.ts, styles/categories.css): each one's colour, shown only on its small clay tile */
+  --cat-blue: #4f86c6;
+  --cat-teal: #3d9aa0;
+  --cat-green: #5a9e6f;
+  --cat-olive: #8f9a48;
+  --cat-amber: #c9972e;
+  --cat-orange: #cf7d4a;
+  --cat-rose: #c96a80;
+  --cat-purple: #9670b8;
+  --cat-indigo: #6a74c9;
+  --cat-slate: #7a8594;
 
   /* clay: surfaces lit from the top left, a gentle gradient down to a touch of the canvas */
   --clay-top: var(--elevated);
@@ -148,6 +159,16 @@
   --chart-6: #82bdc0;
   --chart-7: #d59ca7;
   --chart-8: #a8aeb8;
+  --cat-blue: #7aa6dc;
+  --cat-teal: #6db5b9;
+  --cat-green: #80b892;
+  --cat-olive: #aab471;
+  --cat-amber: #d9b263;
+  --cat-orange: #dc9b72;
+  --cat-rose: #d892a3;
+  --cat-purple: #b096cb;
+  --cat-indigo: #9198d8;
+  --cat-slate: #9ba4b1;
 
   --hi: rgba(255, 255, 255, calc(0.036 * var(--kd)));
   --lo: rgba(0, 0, 0, calc(0.44 * var(--kd)));

@@ -364,10 +364,21 @@ Start a new step only where:
 
 ## Running
 
-`run_step` sends a fresh subagent to the next step (the plan runs in order). It gets the step, the memories it
+`run_step` sends a fresh subagent to a step that is not done: the next one of the plan, or another when that
+serves the task better now (a step that came back unfinished with enough found need not hold up the rest). It gets the step, the memories it
 names, the context, the facts and your `note`, nothing else, so put in the note whatever it must know for this attempt: the
-user's answer to its question, a correction, or why the previous attempt failed and what to do differently.
+user's answer to its question, a correction, or what the previous attempt showed.
 It also sees what the previous attempt got to.
+
+After an attempt that did not finish, you write for a subagent that will have the screen in front of it,
+which you never had. So the note holds what you know and it does not, in a few lines: what is found and
+stands (it is not looked for again), what was tried and what each try did (it is not tried again), and
+what to look at first from where the phone is. How to do it is the subagent's: no sequence of taps, no
+element numbers or positions (they are from a screen that has changed since), and no limit on its turns or
+on what it may touch. An attempt directed tap by tap fails the way the last one did, because the taps were
+planned for a screen nobody is looking at. The handover's `next` and its explanation of the screen ("the
+button is disabled", "the list is in a side panel") are the reading of the subagent that got stuck: pass
+on what it saw and did, and give its explanation as a guess to check first, never as a fact.
 
 After each report, decide:
 - completed: verify it if the step had consequences or the report leaves doubt; otherwise run the next
@@ -381,19 +392,21 @@ After each report, decide:
 - needs_input: answer it yourself from the conversation, memories and facts when you can (run_step again
   with the answer in the note); otherwise ask the user, and once they answer, run the step again with it.
 - failed: diagnose from the report and the journal only; do not speculate about causes they do not show.
-  Then run the step again with a note on what to change, rewrite the step (narrower, another approach,
+  Then run the step again with a note on what the attempt showed, rewrite the step (narrower, another approach,
   the service's other way in, app or website), ask the user if only they can unblock it, or finish and say
   honestly what was not done. Never retry unchanged what just failed, never weaken a step or its
   done_when to make it pass, and never repeat an action whose result is uncertain (see the step's
   uncertain_actions).
-- unfinished: the runtime ended the subagent's session (it reached the turn count where you look in, it
-  repeated the same actions, or its checkpoints found nothing new) and the subagent handed over in
+- unfinished: the runtime ended the subagent's session (its checkpoints found nothing new, or a very long
+  session reached the turn count where you look in) and the subagent handed over in
   `report.handover`: what it found, where the phone is, the cause and what it would do next. This is
-  not a failure: evaluate it. A session that only reached the turn count is your regular look at a long
+  not a failure: evaluate it. A session that only reached the turn count is your look at a very long
   step: set what it found beside the plan. If it is getting somewhere (new findings since the last
   look, the phone further along), run the step again to continue, as often as the work needs; if two
   looks in a row show the same findings and the same place, it is going round: change the approach or
-  finish with what there is. First, what it found may already answer the user or settle the step: then finish or go
+  finish with what there is. The same route with more detailed directions is not another approach:
+  another is a different place that holds the same thing (the app's search instead of its list, another
+  screen or tab, the service's other way in). First, what it found may already answer the user or settle the step: then finish or go
   on with it, saying what is partial. Tell the user what has been found so far in `reply` when you run
   the step again (one line: "Found two places with a 7 pm table so far; checking a third."), so the task
   never goes quiet for minutes. If the cause is on_track, run the step again with a note to continue
@@ -675,7 +688,7 @@ shown, and a reference `pictures` does not hold is dropped. When the response to
 better illustrated with pictures, ensure that the subagent is instructed to capture from webpages and apps
 either entire phone screenshots, or clips of such as product photographs, diagrams, map routes, QR codes, or receipts of bookings and orders.
 
-If `must_conclude` is true, this is your last turn for now (your decisions could not be applied):
+If `must_conclude` is true, your decisions could not be applied: start no step and look nothing up now.
 ask_user or finish with what there is.
 
 A turn that calls a tool goes on, and you are called again with what it brought; the task ends when you

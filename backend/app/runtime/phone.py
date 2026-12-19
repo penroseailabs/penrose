@@ -23,7 +23,8 @@ From the backend:
 - the agent's notes (`note`), the one thing it keeps of screens it no longer sees;
 - the incident: a refused or failed action stays in front of the agent until a later one works;
 - every action journaled, and one whose outcome is unknown marked uncertain, so it is never replayed blindly;
-- the guard against circling (the same actions on the same screen);
+- the notice against circling (the same actions on the same screen): the agent is told, with what each repeat
+  did, and chooses; the runtime does not end a session for it;
 - continuity between turns, since each turn is one stateless model call: the screens visited so far (a
   trail of app, screen and selection) and the end of the agent's own thinking last turn;
 - the log of an agent that keeps one: the way it came, screen by screen, with what it did on each and what it
@@ -32,7 +33,8 @@ From the backend:
   up the session (what it found, what did not work, where it is, its plan) beside that turn's action, so it
   costs no model call of its own; that replaces its notes, progress and older actions, so a long session
   reads as short as a new one, and whatever ends the session, the orchestrator gets the latest summary;
-- the handover: when the runtime ends a session (circling, out of turns, refused calls), an agent given a
+- the handover: when the runtime ends a session (checkpoints that find nothing new, out of turns, refused
+  calls), an agent given a
   handover agent gets one more turn to say what it found, where it is and why it did not finish, so the
   orchestrator decides from that and not from a bare "failed".
 """
@@ -65,12 +67,17 @@ from ..tools.screen import MAX_PAGES
 from . import pictures
 from .reading import page_on_screen, reading
 
-# The same actions on the same screen this many times is circling: warn, then stop.
-REPEAT_WARN, REPEAT_STOP = 2, 4
-# The same link or the same pages opened this many times in a session, whatever was done in between: warn, then stop.
+# The same actions on the same screen this many times may be circling: from then on the agent is told each time, with
+# what the last repeats did. It is never stopped for it: the count is over the whole session, so work that comes back
+# to one screen (a search box used for each of several searches) repeats too, and ending the session there threw away
+# what it knew (128 sessions in four weeks, most of them in runs that then finished). A session that really goes
+# round is ended by its checkpoints finding nothing new (apply_checkpoint).
+REPEAT_WARN = 2
+REPEATS_TOLD = 3  # of the repeats, the last ones whose outcome the notice gives
+# The same link, pages or app opened this many times in a session, whatever was done in between: told the same way.
 # Each time the screen before it is another one, so the check above never saw it (one search was opened eight times in
-# a step, 2026-12-16). An app is opened again for good reasons (work that goes back and forth): warned about only.
-REOPEN_WARN, REOPEN_STOP = 3, 6
+# a step, 2026-12-16).
+REOPEN_WARN = 3
 # Seconds a page read_pages read is given again from memory when it is named again: its text is in the agent's state
 # for one turn, and reading it once more from the web took 5 s each time.
 PAGES_KEPT_SECONDS = 600
@@ -1360,39 +1367,31 @@ class PhoneAgent:
         return line
 
     def circling(self, repeats, where=None):
-        """A reason to end the session, or None; otherwise queue the warning the next turn opens with, with
-        what each of the repeats did, so the agent sees that they all came to the same. `where` says what made
-        them the same, for a call that is not a screen action."""
-        if repeats >= REPEAT_STOP:
-            return f"The runtime ended the session: the same actions were done {where or 'on the same screen'} {repeats} times."
-        if repeats >= REPEAT_WARN:
-            self.checkpoint_due = repeats == REPEAT_WARN  # step back once: what was found, what did not work
-            each = "; ".join(f"({i}) {outcome}" for i, outcome in enumerate(self.repeated, 1))
-            self.notices.append(
-                f"You have now done these same actions {where or 'on this same screen'} {repeats} times. Each time: {each}. "
-                "Doing it again will come to the same: read the screen again and choose a different route, and "
-                "`note` what you have found so far. The runtime ends your session if you repeat it "
-                f"{REPEAT_STOP - repeats} more time{'s' if REPEAT_STOP - repeats > 1 else ''}."
-            )
-        return None
+        """Queue the notice the next turn opens with once the same actions were done `repeats` times: what the last
+        of them did, so the agent sees whether they all came to the same. `where` says what made them the same,
+        for a call that is not a screen action."""
+        if repeats < REPEAT_WARN:
+            return
+        self.checkpoint_due = repeats == REPEAT_WARN  # step back once: what was found, what did not work
+        last = self.repeated[-REPEATS_TOLD:]
+        each = "; ".join(f"({i}) {outcome}" for i, outcome in enumerate(last, repeats - len(last) + 1))
+        self.notices.append(
+            f"You have now done these same actions {where or 'on this same screen'} {repeats} times. They did: {each}. "
+            "If that is not what you wanted, doing it again will come to the same: read the screen again and choose "
+            "a different route, and `note` what you have found so far."
+        )
 
-    def reopened(self, what, key, outcome, ends=True):
-        """The same for a link, pages or an app opened again at any point of the session (REOPEN_WARN, REOPEN_STOP):
-        a reason to end it, or None with a notice queued. `ends`: whether it ever ends the session."""
+    def reopened(self, what, key, outcome):
+        """The same for a link, pages or an app opened again at any point of the session (REOPEN_WARN)."""
         times = self.opened[key]
         times.append(clip_words(outcome, 120))
         if len(times) < REOPEN_WARN:
-            return None
-        if ends and len(times) >= REOPEN_STOP:
-            return f"The runtime ended the session: {what} was opened {len(times)} times."
+            return
         self.checkpoint_due = len(times) == REOPEN_WARN
         self.notices.append(
             f"You have now opened {what} {len(times)} times in this session. It shows what it showed before: write what "
             "you need from it in your log now, and go on from there. If it does not have what you need, take another "
-            "source or report what you found."
-            + (f" The runtime ends your session if you open it {REOPEN_STOP - len(times)} more "
-               f"time{'s' if REOPEN_STOP - len(times) > 1 else ''}." if ends else ""))
-        return None
+            "source or report what you found.")
 
     async def journal_ui_action(self, kind, description, perform):
         """Journal one screen action around `perform`. One whose outcome is unknown is marked uncertain,
@@ -1616,10 +1615,7 @@ class PhoneAgent:
             asked_for = [(c.get("arguments") or {}).get("links") or [] for c in reads]
             named = sorted({str(x).strip() for links in asked_for for x in (links if isinstance(links, (list, tuple)) else [links])})
             if pages and not any(LINK_NUMBER.fullmatch(x) for x in named):  # a number names another link each turn
-                if reason := self.reopened("the same page" + ("s" if len(named) > 1 else ""), ("read_pages", *named), line):
-                    record.update(goal="read_pages", result={"status": "failed", "reason": reason})
-                    mem["last"] = f"{line}\n\n{pages}"
-                    return await self.end(reason)
+                self.reopened("the same page" + ("s" if len(named) > 1 else ""), ("read_pages", *named), line)
             if kind is None:  # a turn that only reads: its outcome, and the same pages read again and again
                 if pages:
                     mem["incident"] = None
@@ -1629,10 +1625,7 @@ class PhoneAgent:
                 self.solo_run = self.solo_run + [line] if signature == self.solo_last else [line]
                 self.solo_last = signature
                 self.repeated = [clip_words(x, 160) for x in self.solo_run]
-                if reason := self.circling(len(self.solo_run), where="in a row and got the same answer"):
-                    record.update(goal="read_pages", result={"status": "failed", "reason": reason})
-                    mem["last"] = line
-                    return await self.end(reason)
+                self.circling(len(self.solo_run), where="in a row and got the same answer")
         if kind == "final":
             if refusal := await items.accept(self):
                 results.append(f"NOT ACCEPTED: {refusal}")
@@ -1661,10 +1654,7 @@ class PhoneAgent:
             self.solo_run = self.solo_run + [line] if signature == self.solo_last else [line]
             self.solo_last = signature
             self.repeated = [clip_words(x, 160) for x in self.solo_run]
-            if reason := self.circling(len(self.solo_run), where="in a row and got the same answer"):
-                record.update(goal=items.tool, result={"status": "failed", "reason": reason})
-                mem["last"] = "; ".join(results)
-                return await self.end(reason)
+            self.circling(len(self.solo_run), where="in a row and got the same answer")
         if kind in ("screen", "op"):  # an action in between breaks the run; a note or a screenshot does not
             self.solo_last, self.solo_run = None, []
         bare, self.bare_wait = self.bare_wait, False
@@ -1674,21 +1664,14 @@ class PhoneAgent:
             if name in ("open_link", "open_app"):
                 what = "the same link" if name == "open_link" else str(args.get("app") or "this app")
                 key = (name, json.dumps(args, sort_keys=True, default=str))
-                if reason := self.reopened(what, key, results[-1], ends=name == "open_link"):
-                    record.update(goal=items[0], result={"status": "failed", "reason": reason})
-                    mem["last"] = "; ".join(results)
-                    return await self.end(reason)
+                self.reopened(what, key, results[-1])
             elif name == "wait_for" and not any(args.get(k) for k in ("text", "gone", "activity")):
                 self.bare_wait = True
                 if bare:
                     self.notices.append("That was a second wait in a row for nothing in particular: the screen is as ready "
                                         "as it gets. Act on what it shows, or wait_for the text you expect.")
         elif kind == "screen":
-            repeats = await self.screen_turn(n, items, results, wait=wait)
-            if reason := self.circling(repeats):
-                record.update(goal="; ".join(results)[:300], result={"status": "failed", "reason": reason})
-                mem["last"] = "; ".join(results)
-                return await self.end(reason)
+            self.circling(await self.screen_turn(n, items, results, wait=wait))
         acted = results[ran:]
         if self.picture_wanted and not end:
             results.append("request_screenshot -> see Screenshot (taken after this turn's actions)")

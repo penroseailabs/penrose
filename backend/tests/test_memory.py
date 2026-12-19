@@ -341,8 +341,8 @@ async def test_a_memory_the_agent_saves_is_a_line_the_gate_reads_next_and_a_fail
 
 
 def test_earlier_conversations_are_searched_by_their_words(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Hotel in Austin", 1))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("other", "Groceries", 2))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Hotel in Austin", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("other", "Groceries", 2))
     store.message("old", "user", "Book the Fairmont in Austin for 12 November")
     store.message("old", "assistant", "Booked the Fairmont, 12 to 14 November, $1,840.", source="Orchestrator")
     store.message("old", "assistant", "internal note about Austin", source="Subagent")
@@ -357,8 +357,8 @@ def test_earlier_conversations_are_searched_by_their_words(store):
 
 
 def test_the_search_matches_by_stem_takes_several_wordings_and_ranks_rare_words_first(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("stay", "Trip", 1))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("milk", "Groceries", 2))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("stay", "Trip", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("milk", "Groceries", 2))
     store.message("stay", "assistant", "Your booking at the Marriott Downtown is confirmed for two nights.", source="Orchestrator")
     store.message("milk", "user", "Order the usual milk, it is for the week")
     # "booked" finds "booking" (stems); the other wordings bring in what the user never said.
@@ -373,9 +373,9 @@ def test_the_search_keeps_to_a_stretch_of_time_and_lists_its_conversations(store
 
     day = 86400
     now = time.time()
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Shoes", 1))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("new", "Dinner", 2))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("long", "Flights", 3))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Shoes", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("new", "Dinner", 2))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("long", "Flights", 3))
     store.execute("INSERT INTO messages(id,chat_id,role,content,created) VALUES ('a','old','user','Find running shoes',?)", (now - 30 * day,))
     store.execute("INSERT INTO messages(id,chat_id,role,content,created) VALUES ('b','new','user','Book dinner for two',?)", (now - 2 * day,))
     store.execute("INSERT INTO messages(id,chat_id,role,content,created,source) VALUES ('c','new','assistant','Booked Uchi at 8.',?,"
@@ -397,7 +397,7 @@ def test_an_index_from_before_stems_is_rebuilt_with_them(tmp_path):
         CREATE TABLE chats(id TEXT PRIMARY KEY,title TEXT,created REAL);
         CREATE TABLE messages(id TEXT PRIMARY KEY,chat_id TEXT,role TEXT,content TEXT,created REAL);
         CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages', content_rowid='rowid');
-        INSERT INTO chats VALUES ('old','Hotel',1);
+        INSERT INTO chats(id,title,created) VALUES ('old','Hotel',1);
         INSERT INTO messages VALUES ('m','old','user','Booking the Fairmont',1);
         INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
     """)
@@ -411,7 +411,7 @@ def test_an_index_from_before_stems_is_rebuilt_with_them(tmp_path):
 
 
 async def test_the_gate_recalls_earlier_conversations_once_and_then_answers(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Hotel", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Hotel", 1))
     store.message("old", "assistant", "Booked the Fairmont in Austin.", source="Orchestrator")
     state = chat_state(store, "Which hotel did I book in Austin?")
     recall = {"actions": [{"tool": "recall", "queries": ["hotel Austin", "Fairmont stay"]}]}
@@ -439,7 +439,7 @@ async def test_the_gate_recalls_earlier_conversations_once_and_then_answers(stor
 async def test_the_gate_recalls_a_stretch_of_time_and_a_single_query_still_works(store):
     from app.tools.recall import Recall
 
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Dinner", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Dinner", 1))
     store.message("old", "user", "Book dinner for two at Uchi")
     today = store.local_day(__import__("time").time())
     model = Script(**{"Fast response": lambda c, n: {"actions": [{"tool": "recall", "after": today}]} if n == 0 else ANSWER})
@@ -554,7 +554,7 @@ def test_the_panel_does_not_keep_what_the_memory_agent_declines(store, monkeypat
 
 
 async def test_the_orchestrator_looks_up_the_phone_and_earlier_chats_before_planning(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Fridge", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Fridge", 1))
     store.message("old", "user", "Our fridge water tastes off again")
     devices = FakeDevices()
     devices.found["fridge"] = 'Mail "Your order of LG LRMVS3006S fridge" from Amazon · Mar 12'
@@ -584,7 +584,7 @@ async def test_the_orchestrator_looks_up_the_phone_and_earlier_chats_before_plan
 
 
 async def test_a_gmail_search_is_asked_of_gmail_alone_and_keeps_its_operators(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Orders", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Orders", 1))
     store.message("old", "user", "subject ordered your order from amazon")
     mail = 'from:amazon subject:(ordered OR "your order" OR "order confirmation" OR "order placed") -subject:(shipped OR delivered) -category:promotions'
     devices = FakeDevices()
@@ -840,16 +840,16 @@ def test_a_match_on_common_words_alone_is_no_match(store):
     """"temperature in New York now" found chats that only said "in", "new" and "now" (2026-11-04): a conversation
     counts only when its words carry enough of the query's weight (COVERAGE), the words fewest conversations have
     weighing most."""
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("here", "Weather", 1))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("code", "Claude", 2))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("trip", "Trip", 3))
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("nyc", "New York", 4))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("here", "Weather", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("code", "Claude", 2))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("trip", "Trip", 3))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("nyc", "New York", 4))
     store.message("here", "user", "What is the temperature in New York now?")
     store.message("code", "user", "Trying the new code in Claude now, with no reinstall.")
     store.message("trip", "assistant", "New Zealand is researched, now pulling together Kazakhstan.", source="Orchestrator")
     store.message("nyc", "user", "Book a table in New York for Friday")
     for n in range(12):  # an ordinary history, where "in" and "now" are everywhere
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", "Other", 5 + n))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (f"c{n}", "Other", 5 + n))
         store.message(f"c{n}", "user", f"Order item {n} in the app now")
     found = store.search_history("temperature in New York now", exclude_chat="here")
     assert [f["chat_id"] for f in found] == ["nyc"]
@@ -867,7 +867,7 @@ def test_a_search_said_as_a_sentence_finds_the_conversation_by_what_it_is_about(
     for n in range(8):
         said[f"c{n}"] = (f"Order item {n} from Instacart", f"Ordered item {n}.")
     for place, (chat, (asked, answered)) in enumerate(said.items()):
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (chat, chat, place))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (chat, chat, place))
         store.message(chat, "user", asked)
         store.message(chat, "assistant", answered, source="Orchestrator")
     assert [f["chat_id"] for f in store.search_history("which pizza place did we pick last time")] == ["pizza"]
@@ -878,12 +878,12 @@ def test_a_word_no_conversation_has_is_not_left_out_of_the_search(store):
     """Left out, a search for a product nobody had spoken of yet was a search for its common words, and found
     every conversation that had those (2026-12-05: nine unrelated conversations for one model number and "price")."""
     for n, thing in enumerate(("a kettle", "a desk lamp", "a bike lock", "a yoga mat")):
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", "Prices", n))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (f"c{n}", "Prices", n))
         store.message(f"c{n}", "user", f"Check the price of {thing} at Target")
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("drill", "Drill", 9))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("drill", "Drill", 9))
     store.message("drill", "user", "Which cordless drill should I buy?")
     assert store.search_history("Makita DF012 price") == []
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("makita", "Makita", 10))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("makita", "Makita", 10))
     store.message("makita", "user", "Is the Makita DF012 any good?")
     assert [f["chat_id"] for f in store.search_history("Makita DF012 price")] == ["makita"]
     # One word of two that nobody said is still a find: the other wordings are meant to miss.
@@ -893,11 +893,11 @@ def test_a_word_no_conversation_has_is_not_left_out_of_the_search(store):
 def test_a_long_conversation_does_not_keep_the_others_from_being_found(store):
     """The matches came from one list of the best messages: a conversation with many of them filled it, and the
     others that had passed were never listed."""
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("long", "Fridge", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("long", "Fridge", 1))
     for n in range(40):
         store.message("long", "user", f"Fridge {n}")
     for n in range(4):
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", "Other", 2 + n))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (f"c{n}", "Other", 2 + n))
         store.message(f"c{n}", "user", f"The water from the fridge in the garage has tasted odd since Tuesday, for the {n}th time")
     found = store.search_history("fridge", limit=5)
     assert [f["chat_id"] for f in found] == ["long", "c0", "c1", "c2", "c3"]
@@ -941,7 +941,7 @@ def test_the_notes_on_an_app_are_read_in_full_only_while_they_fit(store, monkeyp
 
 
 async def test_a_look_up_lists_an_earlier_conversation_once_with_its_two_best_matches(store):
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Fridge", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Fridge", 1))
     for line in ("Our fridge water tastes off again", "The fridge is an LG", "Book a fridge repair"):
         store.message("old", "user", line)
     assert len(store.search_history("fridge")[0]["matches"]) == 2
@@ -962,7 +962,7 @@ async def test_a_look_up_lists_an_earlier_conversation_once_with_its_two_best_ma
 def test_the_best_matching_conversation_is_quoted_at_length_and_the_others_briefly(store):
     reply = "Three names for the sourdough starter: " + ", ".join(f"name number {i} with its pun" for i in range(30))
     for chat, said in (("names", "sourdough starter names please"), ("other", "I fed the sourdough once")):
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (chat, chat, 1))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (chat, chat, 1))
         store.message(chat, "user", said)
         store.message(chat, "assistant", reply + ("" if chat == "names" else " and bread"), source="Orchestrator")
     best, other = store.search_history("sourdough starter names")
@@ -1110,10 +1110,10 @@ def a_fridge_history(store):
     store.save_memory("fridge", "thing", "Fridge is an LG LRFVS3006S", "Bought at Home Depot in March 2025. Serial 208KRXY1234. Filter LT1000P.")
     store.save_memory("home-city", "user", "Lives in Austin", "Moved from Denver in 2024.")
     store.save_memory("coupons", "feedback", "Always check coupons", "")
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("old", "Fridge repair", 1))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Fridge repair", 1))
     store.message("old", "user", "Book a repair for the fridge, the water tastes off")
     store.message("old", "assistant", "Booked LG service for Tuesday at 10 am, reference 55812.", source="Orchestrator")
-    store.execute("INSERT INTO chats VALUES (?,?,?)", ("other", "Groceries", 2))
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("other", "Groceries", 2))
     store.message("other", "user", "Order milk from Instacart")
 
 
@@ -1178,7 +1178,7 @@ async def test_a_memory_is_brought_by_a_word_of_its_name_not_by_a_word_every_con
     store.save_memory("garage-door", "thing", "Opener needs a new remote", "Chamberlain B4613T.")
     store.save_memory("coupons", "feedback", "Always check coupons", "Honey first, then the store's own page.")
     for n in range(6):
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", f"Errand {n}", n))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (f"c{n}", f"Errand {n}", n))
         store.message(f"c{n}", "user", f"I need a new plan for errand {n}")
 
     async def brought(request):
@@ -1194,7 +1194,7 @@ async def test_a_memory_is_brought_by_a_word_of_its_name_not_by_a_word_every_con
 def errands(store, count=6):
     """Conversations that all say "need", "new" and "plan": words that tell nothing among them."""
     for n in range(count):
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (f"c{n}", f"Errand {n}", n))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (f"c{n}", f"Errand {n}", n))
         store.message(f"c{n}", "user", f"I need a new plan for errand {n}, let me know")
 
 

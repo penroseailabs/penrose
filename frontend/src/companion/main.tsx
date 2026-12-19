@@ -12,6 +12,7 @@ import { applyTheme } from "../lib/theme";
 import "../styles/tokens.css";
 import "../styles/base.css";
 import "../styles/app.css";
+import "../styles/categories.css";
 import "./companion.css";
 import Companion from "./Companion";
 import { showUpdateBanner } from "./updateBanner";

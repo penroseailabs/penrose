@@ -1,0 +1,201 @@
+/* Chat categories (lib/categories.ts). Colour lives only in small objects: each category is a glossy clay bead in
+   its hue (`--cat`, set inline from tokens.css --cat-<hue>), with its glyph in white. Everything larger takes no
+   more than a tint of it. With no categories none of this is drawn. */
+
+/* ---- the tile: one look everywhere (components/CategoryTile.tsx) ---- */
+.cat-tile,
+.cat-glyph.on,
+.cat-hue {
+  background: linear-gradient(
+    160deg,
+    color-mix(in oklab, var(--cat) 82%, white),
+    var(--cat) 55%,
+    color-mix(in oklab, var(--cat) 86%, black)
+  );
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.42),
+    inset 0 -1.5px 2px color-mix(in oklab, var(--cat) 55%, rgba(0, 0, 0, 0.45)),
+    0 1.5px 3px color-mix(in oklab, var(--cat) 35%, transparent);
+}
+.cat-tile {
+  flex: none; display: inline-grid; place-items: center; border-radius: 32%; color: #fff;
+  transition: transform 0.32s var(--spring), box-shadow 0.2s var(--ease);
+}
+.cat-tile:not(.none) svg { color: #fff; filter: drop-shadow(0 0.5px 0.3px rgba(0, 0, 0, 0.22)); }
+/* "No category": the same shape, pressed into the surface, empty. */
+.cat-tile.none { background: var(--well); box-shadow: var(--inset); color: var(--ink-3); }
+.cat-tile.none svg { color: inherit; }
+/* A chat penrose has just filed, while it is on screen: its tile pops in once. */
+.cat-tile.pop { animation: cat-pop 0.36s var(--spring) both; }
+@keyframes cat-pop { from { opacity: 0; transform: scale(0.4); } }
+
+/* ---- the task list by category (components/Sidebar.tsx): one section per category, folded to a line ---- */
+.cat-secs { display: flex; flex-direction: column; gap: 1px; }
+.cat-sec { display: flex; flex-direction: column; border-radius: var(--r-2); transition: background-color 0.2s var(--ease), box-shadow 0.2s var(--ease); }
+.cat-sec-head {
+  display: flex; align-items: center; gap: 9px; width: 100%; height: 34px; padding: 0 8px 0 8px; border-radius: var(--r-2);
+  color: var(--ink); text-align: left; font-size: var(--fs-3); font-weight: 550; transition: background-color 0.15s var(--ease);
+}
+.cat-sec-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The states of the chats inside, one dot each with how many (over one): at work, needs you, failed, new. */
+.cat-sec-marks { flex: none; display: flex; align-items: center; gap: 8px; }
+.cat-sec-mark {
+  display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-1); font-weight: 600; color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.cat-sec-mark .sd.work { margin: 0 2px; }
+/* Something inside the user has not looked at: the name carries more weight. */
+.cat-sec-name { font-weight: 500; }
+.cat-sec.unread .cat-sec-name { font-weight: 650; }
+/* A task with something new in it, and the dots for that: new (a small blue bead), and what needs the user or
+   failed once they have looked (a ring of the same colour). */
+.task.unread .t { font-weight: 600; }
+.sd.fresh { background: var(--cat-blue); }
+.sd.wait.looked { background: transparent; box-shadow: inset 0 0 0 1.5px var(--amber); }
+.sd.err.looked { background: transparent; box-shadow: inset 0 0 0 1.5px var(--red); }
+.cat-sec-count { flex: none; font-size: var(--fs-2); font-weight: 450; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.cat-sec-chev { flex: none; color: var(--ink-3); transition: transform 0.25s var(--spring); }
+.cat-sec.open > .cat-sec-head .cat-sec-chev { transform: rotate(90deg); }
+/* A closed section that holds the open chat. */
+.cat-sec.holds > .cat-sec-head { background: var(--fill-2); }
+@media (hover: hover) {
+  .cat-sec-head:hover { background: var(--fill); }
+  .cat-sec-head:hover .cat-tile:not(.none) { transform: scale(1.06); }
+}
+.cat-sec-head:active .cat-tile { transform: scale(0.94); }
+/* Its chats, hung from a thin line in the category's hue that drops from the tile. */
+.cat-sec-body {
+  position: relative; display: flex; flex-direction: column; gap: 1px; margin: 1px 0 8px; padding-left: 26px;
+  animation: cat-sec-open 0.28s var(--spring) both;
+}
+.cat-sec-body::before {
+  content: ""; position: absolute; left: 17px; top: 3px; bottom: 3px; width: 2px; border-radius: 1px;
+  background: color-mix(in oklab, var(--cat, var(--ink-3)) 32%, transparent);
+}
+.cat-sec-body .side-empty { margin: 4px 10px 6px; }
+/* The line that ends a long section: its older chats. */
+.cat-sec-more {
+  align-self: flex-start; height: 28px; padding: 0 10px; border-radius: var(--r-2); font-size: var(--fs-2); font-weight: 500;
+  color: color-mix(in oklab, var(--cat, var(--ink-3)) 45%, var(--ink-3)); transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+@media (hover: hover) { .cat-sec-more:hover { background: var(--fill); color: var(--ink-2); } }
+@keyframes cat-sec-open { from { opacity: 0; transform: translateY(-4px); } }
+/* A task row dragged over a section: it tints and rings in its hue, and its tile swells. */
+.cat-sec.over {
+  background: color-mix(in oklab, var(--cat, var(--ink-3)) 10%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--cat, var(--ink-3)) 55%, transparent);
+}
+.cat-sec.over > .cat-sec-head .cat-tile { transform: scale(1.15); }
+.task.dragged { opacity: 0.5; }
+/* A phone has no hover: the section's buttons (new chat, edit categories) are always there. */
+@media (hover: none) { .side-section-add { opacity: 1; } }
+
+/* ---- task rows: the category's tile leads the title ---- */
+.task > .cat-tile { margin-left: -2px; }
+
+/* ---- the conversation header: the open chat's tile before its title (components/CategoryMenu.tsx) ---- */
+.cat-pick {
+  display: grid; place-items: center; width: 28px; height: 28px; margin: -4px -2px -4px -8px; padding: 0; border-radius: 9px;
+}
+@media (hover: hover) { .cat-pick:hover .cat-tile { transform: scale(1.08); } }
+.cat-pick:active .cat-tile { transform: scale(0.92); }
+.cat-pick[aria-expanded="true"] .cat-tile.none { color: var(--ink); }
+.menu.cat-menu { min-width: 220px; max-width: min(300px, calc(100vw - 32px)); max-height: min(440px, 62vh); overflow-y: auto; }
+.cat-menu .menu-item[aria-checked="true"] { font-weight: 500; }
+.cat-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The open chat's hue, as a faint wash in the panel's top left: a mood, never a fill. The panel's own layers
+   (app.css .convo) are drawn as before, under it. --wash is a registered colour so a change of chat crossfades. */
+@property --wash { syntax: "<color>"; inherits: false; initial-value: transparent; }
+.convo { --wash: transparent; transition: --wash 0.6s var(--ease); }
+.convo.has-cat {
+  --wash: color-mix(in oklab, var(--cat) 11%, transparent);
+  background-image: radial-gradient(ellipse 620px 360px at 0 0, var(--wash), transparent), var(--gloss), var(--panel-sheen),
+    var(--tiles-faint, none), var(--grain),
+    linear-gradient(170deg, var(--content), color-mix(in oklab, var(--canvas) calc(var(--k) * 40%), var(--content)));
+  background-size: auto, auto, auto, var(--tiles-size, 100vw 100vh), 180px 180px, auto;
+  background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0;
+  background-attachment: scroll, scroll, scroll, fixed, scroll, scroll;
+  background-blend-mode: normal, normal, normal, normal, soft-light, normal;
+}
+:root[data-theme="dark"] .convo.has-cat { --wash: color-mix(in oklab, var(--cat) 13%, transparent); }
+
+/* ---- the Categories sheet (components/Categories.tsx) ---- */
+.sheet.categories { width: min(560px, 100%); max-height: 88vh; max-height: 88dvh; overflow: hidden; display: flex; flex-direction: column; }
+.sheet.categories > * { flex: none; }
+.sheet.categories > .cat-body { flex: 0 1 auto; min-height: 0; margin-right: -8px; padding-right: 8px; overflow-x: hidden; }
+.cat-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.cat-row { padding: 10px 0; border-top: 1px solid var(--rule); }
+.cat-row-main { display: flex; align-items: flex-start; gap: 12px; }
+.cat-row-tile { flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin: -2px; padding: 0; border-radius: 13px; }
+@media (hover: hover) { .cat-row-tile:hover .cat-tile { transform: scale(1.05); } }
+.cat-row-tile:active .cat-tile { transform: scale(0.94); }
+.cat-row-tile.on .cat-tile {
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.42),
+    inset 0 -1.5px 2px color-mix(in oklab, var(--cat) 55%, rgba(0, 0, 0, 0.45)),
+    0 0 0 2px var(--elevated),
+    0 0 0 3.5px color-mix(in oklab, var(--cat) 70%, transparent);
+}
+.cat-fields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cat-name, .cat-about {
+  width: 100%; margin-left: -8px; padding: 3px 8px; border: 0; border-radius: var(--r-1); background: transparent; color: var(--ink);
+  font: inherit; transition: background-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.cat-name { height: 26px; font-size: var(--fs-4); font-weight: 600; letter-spacing: -0.005em; }
+.cat-about { min-height: 24px; font-size: var(--fs-2); line-height: 1.45; color: var(--ink-2); resize: none; field-sizing: content; }
+.cat-name:hover, .cat-about:hover { background: var(--fill); }
+.cat-name:focus, .cat-about:focus { background: var(--well); box-shadow: var(--inset), var(--focus); }
+.cat-name[aria-invalid="true"] { box-shadow: var(--inset), 0 0 0 1px color-mix(in oklab, var(--red) 55%, transparent); }
+.cat-error { margin: 2px 0 0; font-size: var(--fs-2); }
+/* Under a category penrose made itself, until the user makes it theirs by editing it. */
+.cat-made { margin: 1px 0 0; font-size: var(--fs-1); color: color-mix(in oklab, var(--cat) 50%, var(--ink-3)); }
+.cat-delete { flex: none; width: 28px; height: 28px; opacity: 0; transition: opacity 0.15s var(--ease); }
+.cat-row:hover .cat-delete, .cat-row:focus-within .cat-delete, .cat-row.draft .cat-delete { opacity: 1; }
+@media (hover: hover) { .cat-delete:hover:not(:disabled) { color: var(--red-ink); } }
+.cat-new { margin-top: 12px; }
+
+/* The glyph and hue picker, opened under its row; a choice applies at once. */
+.cat-picker {
+  display: flex; flex-direction: column; gap: 10px; margin: 10px 36px 2px 50px; padding: 10px; border-radius: var(--r-3);
+  background: var(--well); box-shadow: var(--inset); animation: cat-open 0.3s var(--spring) both;
+}
+@keyframes cat-open { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+.cat-glyphs { display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); gap: 4px; }
+.cat-glyph {
+  height: 32px; display: grid; place-items: center; padding: 0; border-radius: 10px; color: var(--ink-2);
+  transition: transform 0.3s var(--spring), background-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+@media (hover: hover) { .cat-glyph:not(.on):hover { color: var(--ink); background: var(--clay); box-shadow: var(--e1); } }
+.cat-glyph:active { transform: scale(0.92); }
+.cat-glyph.on { color: #fff; }
+.cat-hues { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px; }
+.cat-hue {
+  width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border-radius: 50%; color: #fff;
+  transition: transform 0.3s var(--spring), box-shadow 0.2s var(--ease);
+}
+@media (hover: hover) { .cat-hue:hover { transform: scale(1.12); } }
+.cat-hue:active { transform: scale(0.92); }
+.cat-hue.on {
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.42),
+    0 0 0 2px var(--well),
+    0 0 0 3.5px color-mix(in oklab, var(--cat) 75%, transparent);
+}
+
+/* A phone: no hover, so what hover reveals is always there, and the picker takes the row's full width. */
+@media (hover: none) {
+  .cat-delete { opacity: 1; }
+}
+@media (max-width: 600px) {
+  .cat-picker { margin: 10px 0 2px; }
+  .cat-hue { width: 28px; height: 28px; }
+  .cat-glyphs { grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); }
+  .cat-glyph { height: 36px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-tile, .cat-sec, .cat-sec-chev, .cat-glyph, .cat-hue, .convo { transition: none; }
+  .cat-tile.pop, .cat-picker, .cat-sec-body { animation: none; }
+  .cat-sec-head:hover .cat-tile, .cat-sec.over > .cat-sec-head .cat-tile, .cat-pick:hover .cat-tile, .cat-hue:hover { transform: none; }
+}

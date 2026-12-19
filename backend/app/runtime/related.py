@@ -82,7 +82,8 @@ async def to(store, request, chat_id=None, devices=None):
                 here["memories"] = memories
             if chats := store.search_history(" ".join(words), limit=CONVERSATIONS, exclude_chat=chat_id, coverage=COVERAGE, excerpts=1):
                 here["earlier_conversations"] = [
-                    {"title": c["title"], "date": c["date"], "matches": [m["excerpt"] for m in c["matches"]]} for c in chats
+                    {"title": c["title"], "date": c["date"], **({"category": c["category"]} if c.get("category") else {}),
+                     "matches": [m["excerpt"] for m in c["matches"]]} for c in chats
                 ]
             if lines := notifications.about(store, weights, least(weights, NOTIFICATION_SHARE), chat_id, NOTIFICATIONS):
                 here["notifications"] = lines

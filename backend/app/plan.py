@@ -115,7 +115,7 @@ def find(state, step_id):
 
 
 def next_step(plan):
-    """The step that runs next: the first one not done. The plan runs in order."""
+    """The first step not done: the one a new plan starts with. Which step runs is the orchestrator's choice."""
     return next((s for s in plan if s["status"] != "done"), None)
 
 

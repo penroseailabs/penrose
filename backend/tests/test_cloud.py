@@ -55,7 +55,7 @@ async def test_a_busy_device_is_waited_for_without_asking_the_user(store, monkey
 
 def park(store, run_id, status):
     """Another chat's run, saved with `status`."""
-    store.execute("INSERT OR IGNORE INTO chats VALUES (?,?,?)", ("other", "other", 0))
+    store.execute("INSERT OR IGNORE INTO chats(id,title,created) VALUES (?,?,?)", ("other", "other", 0))
     state = {"id": run_id, "chat_id": "other", "status": status}
     store.execute("INSERT INTO runs VALUES (?,?,?,?,?)", (run_id, "other", status, json.dumps(state), 0))
 
@@ -82,7 +82,8 @@ async def test_a_run_waiting_for_the_user_gives_its_phone_to_a_new_task(store):
     assert state["status"] == "completed" and devices.released[0] == "parked"
 
 
-async def test_a_working_run_keeps_its_phone(store, monkeypatch):
+def no_waiting(monkeypatch):
+    """The waits of the runner take no time, and a phone nobody works with is given up on at once."""
     import app.runtime.runner as runner_module
 
     real_sleep = runner_module.asyncio.sleep
@@ -92,12 +93,67 @@ async def test_a_working_run_keeps_its_phone(store, monkeypatch):
 
     monkeypatch.setattr(runner_module.asyncio, "sleep", instant)
     monkeypatch.setattr(settings, "device_wait_seconds", 0.05)
+
+
+async def test_a_working_run_keeps_its_phone_and_the_next_task_waits_until_it_is_done(store, monkeypatch):
+    import time
+
+    no_waiting(monkeypatch)
     park(store, "busy", "running")
     state = make_state(store)
     devices = held_by(FakeDevices(), "busy")
+    ask, began, taken_early = devices.acquire, time.monotonic(), []
+
+    async def acquire(owner, wait=0):
+        # The other task works on, well past the limit for a phone nobody works with, then ends and lets go.
+        if time.monotonic() - began > 0.3 and "busy" not in devices.released:
+            taken_early.extend(r for r in devices.released if r == "busy")
+            store.execute("UPDATE runs SET status='completed' WHERE id='busy'")
+            devices.released.append("busy")
+        return await ask(owner, wait)
+
+    devices.acquire = acquire
     await runner_for(store, Script(Orchestrator=one_step, Subagent=lambda c, n: phone(report())), devices=devices).run(state)
-    assert "busy" not in devices.released
-    assert "stayed busy" in json.dumps(state["plan"])
+    assert state["status"] == "completed" and not taken_early  # never taken from under the working task
+    assert "stayed busy" not in json.dumps(state["plan"])
+    assert any("waiting_device" in r["payload"] for r in store.rows("SELECT payload FROM events"))
+
+
+async def test_a_phone_claude_code_keeps_is_waited_for_only_so_long(store, monkeypatch):
+    no_waiting(monkeypatch)
+    state = make_state(store)
+    devices = held_by(FakeDevices(), "cli:session")
+    await runner_for(store, Script(Orchestrator=one_step, Subagent=lambda c, n: phone(report())), devices=devices).run(state)
+    assert "cli:session" not in devices.released
+    assert "stayed busy: Claude Code" in json.dumps(state["plan"])
+
+
+async def test_tasks_that_wait_for_the_phone_take_it_in_the_order_they_asked(store, monkeypatch):
+    import asyncio
+
+    no_waiting(monkeypatch)
+    park(store, "busy", "running")
+    for run_id in ("first", "second"):
+        park(store, run_id, "running")
+    devices = held_by(FakeDevices(), "busy")
+    runner = runner_for(store, Script(), devices=devices)
+    got = []
+
+    async def leased(state, slot):
+        got.append(state["id"])
+        return slot
+
+    runner.leased = leased
+    waits = [asyncio.create_task(runner.lease(store.load(run_id), {"id": "step", "status": "running"}))
+             for run_id in ("first", "second")]
+    for _ in range(50):
+        await asyncio.sleep(0)
+    # Only the one at the front keeps asking the gateway; the other stands behind it (having asked once at most,
+    # on arriving).
+    assert devices.acquired.count("second") <= 1 and devices.acquired.count("first") > 2 and not got
+    devices.released.append("busy")
+    await asyncio.gather(*waits)
+    assert got == ["first", "second"]
 
 
 async def test_an_uncertain_tap_is_shown_to_the_next_turn_and_never_replayed(store):

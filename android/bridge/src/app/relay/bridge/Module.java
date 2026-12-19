@@ -33,7 +33,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * happens on the host, so the APK rarely needs rebuilding.
  */
 public class Module implements IXposedHookLoadPackage {
-    static final String VERSION = "0.5.25";
+    static final String VERSION = "0.5.26";
 
     static String pkg = "";
     static String process = "";

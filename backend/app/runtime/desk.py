@@ -510,7 +510,7 @@ async def _perform(store, name, args, provider, models, split=False):
         if again := repeated(store, name, text):
             return _session(store, again, did="already started: nothing is started twice")
         chat_id = uid()
-        store.execute("INSERT INTO chats VALUES (?,?,?)", (chat_id, "New conversation", time.time()))
+        store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (chat_id, "New conversation", time.time()))
         _deliver(store, chat_id, their_words(store, text, split), provider, models)
         return _session(store, chat_id, started=True)
     if name == "find_errand":

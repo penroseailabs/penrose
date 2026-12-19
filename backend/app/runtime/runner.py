@@ -20,7 +20,7 @@ from ..agents.catalog import route
 from ..agents.llm import LLM
 from ..agents.registry import GATE
 from ..config import settings
-from ..delivery import NOTICE, YIELDS_PHONE, told
+from ..delivery import NOTICE, WORKING, YIELDS_PHONE, told
 from ..device.client import Devices
 from ..errors import DeviceError, NewMessage, ProviderError, safe_error
 from ..plan import ACTIVE
@@ -32,7 +32,7 @@ from ..store import HALTED
 from ..tools.gate import Answer
 from ..tools.memory import ReadMemory, UpdateMemory
 from ..tools.recall import Recall, recalled, searched
-from . import pictures, related, title
+from . import pictures, related, sorting, title
 from .clock import local_clock
 from .compaction import compact
 from .memory import about_user, learn, read, remember_now
@@ -94,6 +94,9 @@ class Runner:
         self.saved = {}
         self.unsaved = set()
         self.background = set()  # tasks that run beside a run, like naming its chat (runtime/title.py)
+        self.sorting = None  # the pass that files chats under their categories, while one runs (runtime/sorting.py)
+        # The tasks waiting for the phone, in the order they asked: one asks the gateway at a time (wait_for_phone).
+        self.phone_line = asyncio.Lock()
 
     async def close(self):
         for task in self.background:
@@ -290,6 +293,7 @@ class Runner:
             )
             self.store.event(state["id"], "agent_message", {**identity, "message": saved})
             title.begin(self, state, message)
+            sorting.begin(self, state)
         # What the chat keeps of a turn besides its message (api/chats.py `thoughts`): the notes it kept for its own
         # later turns, and its reasoning when it said nothing to the user, which no message carries.
         notes = agent.notes(output) if agent.notes else []
@@ -349,11 +353,17 @@ class Runner:
             "locale": self.store.user_locale(),
             **about_user(self.store),
             "google_account": self.store.google_account(),
+            # The names the user files chats under (app/categories.py): the same for every chat.
+            **({"categories": names} if (names := [c["name"] for c in self.store.categories()]) else {}),
             **self.store.conversation_context(state["chat_id"]),
             # What the user attached to their messages and what penrose wrote (write_file): the text of the documents,
             # and the files on the phone.
             **({"attached_files": found} if (found := attachments.sent_documents(self.store, state["chat_id"])) else {}),
             **({"phone_files": found} if (found := attachments.phone_files(self.store, state["chat_id"])) else {}),
+            # The category this chat is filed under, with what the user wrote it is for. After the conversation, never
+            # before it: a chat is filed only after its first reply (runtime/sorting.py), and a key that appears
+            # then in front of the conversation would change the prompt's cached prefix (orchestrator.CHANGING too).
+            **({"category": filed} if (filed := self.category_of(state["chat_id"])) else {}),
             "request": state["request"],
             # The QR codes the user sent, opened on the phone as their message arrived (open_codes), or why not.
             **({"qr_opened": state["qr_opened"]} if state.get("qr_opened") else {}),
@@ -367,6 +377,12 @@ class Runner:
             "current_datetime_utc": datetime.now(timezone.utc).isoformat(),
             **local_clock(self.store),
         }
+
+    def category_of(self, chat_id):
+        """The chat's category as the agents read it: {name, about}, without `about` when the user wrote none."""
+        if not (found := self.store.chat_category(chat_id)):
+            return None
+        return {"name": found["name"], **({"about": found["about"]} if found["about"] else {})}
 
     async def phone_location(self, state):
         """The phone's GPS fix: the run's phone when it has one, else the one phone there is. None when no fix
@@ -570,7 +586,8 @@ class Runner:
         """The run's phone, leased once and kept until the run ends. Waits while the gateway is busy."""
         if state.get("slot"):
             return state["slot"]
-        if slot := await self.take_phone(state):
+        # Not past the tasks already waiting for it: they take it in the order they asked.
+        if not self.phone_line.locked() and (slot := await self.take_phone(state)):
             return await self.leased(state, slot)
         step["status"] = "waiting_device"
         # Claude Code (api/phone.py) holds it as `cli:<client>`: the user knows which session, so say so.
@@ -587,17 +604,25 @@ class Runner:
     async def wait_for_phone(self, state, step, claude):
         """The gateway holds each request until the phone is released or comes up (gateway/devices.py), so the
         run takes it the moment it is free; the request is renewed now and then, which also lets a stop end the
-        wait."""
-        deadline = asyncio.get_running_loop().time() + settings.device_wait_seconds
-        while (left := deadline - asyncio.get_running_loop().time()) > 0:
-            self.cancelled(state)
-            asked = asyncio.get_running_loop().time()
-            if slot := await self.devices.acquire(state["id"], wait=min(LEASE_WAIT_SECONDS, left), **limit(state)):
-                return await self.leased(state, slot)
-            if slot := await self.take_phone(state):  # its holder may only be waiting for the user by now
-                return await self.leased(state, slot)
-            if asyncio.get_running_loop().time() - asked < 1:
-                await asyncio.sleep(1)  # the gateway is down or restarting: it could not hold the request
+        wait. Tasks that wait take it in the order they asked: one asks at a time, the rest stand in `phone_line`.
+        While another task works with the phone the wait lasts as long as that task needs; anything else that keeps
+        the phone (Claude Code, a phone that is not up) is waited for `device_wait_seconds`, counted from the front of
+        the line."""
+        clock = asyncio.get_running_loop().time
+        async with self.phone_line:
+            deadline = clock() + settings.device_wait_seconds
+            while (left := deadline - clock()) > 0:
+                self.cancelled(state)
+                asked = clock()
+                if slot := await self.devices.acquire(state["id"], wait=min(LEASE_WAIT_SECONDS, left), **limit(state)):
+                    return await self.leased(state, slot)
+                if slot := await self.take_phone(state):  # its holder may only be waiting for the user by now
+                    return await self.leased(state, slot)
+                if any(self.store.status(owner.partition(":")[0]) in WORKING
+                       for owner in (await self.devices.holders()).values()):
+                    deadline = clock() + settings.device_wait_seconds
+                if clock() - asked < 1:
+                    await asyncio.sleep(1)  # the gateway is down or restarting: it could not hold the request
         if claude:
             raise DeviceError("The phone stayed busy: Claude Code is using it. Release it there (`relay phone release`), "
                               "or try again once it is free.")

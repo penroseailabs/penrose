@@ -115,7 +115,8 @@ async def test_a_failed_step_is_run_again_with_the_orchestrators_note_and_what_t
     assert state["plan"][0]["attempts"] == 2 and state["plan"][0]["status"] == "done"
 
 
-async def test_an_unfinished_handover_is_evaluated_and_a_rewritten_step_keeps_what_it_found(store):
+async def test_an_unfinished_handover_is_evaluated_and_a_rewritten_step_keeps_what_it_found(store, monkeypatch):
+    monkeypatch.setattr(settings, "subagent_max_turns", 4)
     state = make_state(store)
     seen, attempts = [], []
     website = step_spec("login", "Log in on the Instacart website")
@@ -140,7 +141,7 @@ async def test_an_unfinished_handover_is_evaluated_and_a_rewritten_step_keeps_wh
                      FakePhone(lambda done: screen_of("Same"))).run(state)
     latest = seen[1]["latest"]["report"]
     assert latest["status"] == "unfinished" and latest["handover"]["cause"] == "control_missing"
-    assert latest["summary"].startswith("The runtime ended the session: the same actions were done")
+    assert latest["summary"].startswith("The session reached 4 turns")
     assert seen[1]["facts"] == {"screen": "login"} and seen[1]["plan"][0]["status"] == "unfinished"
     assert any(line.startswith("login handed back unfinished") for line in seen[1]["journal"])
     assert "problem" not in seen[1]["plan"][0]
@@ -186,19 +187,37 @@ async def test_a_step_cannot_be_started_more_than_the_attempt_limit(store, monke
     assert state["status"] == "completed" and state["plan"][0]["attempts"] == 1
 
 
-async def test_steps_run_in_order(store):
+async def test_the_orchestrator_runs_the_step_it_names_whatever_its_place_in_the_plan(store):
+    # A step that came back unfinished with enough found held up the rest of the plan, and the run failed on it.
+    state = make_state(store)
+    seen = []
+
+    def orchestrator(context, n):
+        seen.append(dict(context))  # as it was read: a refusal is added to it for the retry
+        if n == 0:
+            return orch(set_plan(LOGIN, CART), run_step("cart"))
+        if n == 1:
+            return orch(run_step("cart"))  # rejected: it is done
+        return orch(finish("Milk is in the cart."))
+
+    await runner_for(store, Script(Orchestrator=orchestrator, Subagent=lambda c, n: phone(report(summary="Added.")))).run(state)
+    assert "rejected_decision" not in seen[1] and "cart is done" in seen[2]["rejected_decision"]
+    assert [(s["id"], s["status"]) for s in state["plan"]] == [("login", "pending"), ("cart", "done")]
+
+
+async def test_a_rejected_turn_is_applied_not_at_all(store):
     state = make_state(store)
     seen = []
 
     def orchestrator(context, n):
         seen.append(context)
         if n == 0:
-            return orch(set_plan(LOGIN, CART), run_step("cart"))
+            return orch(set_plan(LOGIN, CART), run_step("checkout"))
         return orch(finish("Stopped."))
 
     await runner_for(store, Script(Orchestrator=orchestrator)).run(state)
-    assert "the next one is login" in seen[1]["rejected_decision"]
-    assert state["plan"] == []  # a rejected turn is applied not at all, its set_plan included
+    assert "There is no step 'checkout'" in seen[1]["rejected_decision"]
+    assert state["plan"] == []  # its set_plan included
 
 
 async def test_a_verifier_checks_a_done_step_without_its_history_and_a_failed_check_fails_the_step(store):
@@ -268,6 +287,22 @@ async def test_a_decision_rejected_twice_ends_the_turn_with_what_there_is_not_a_
     await runner_for(store, Script(Orchestrator=orchestrator)).run(state)
     assert seen[2]["must_conclude"] is True and "Twice now" in seen[2]["rejected_decision"]
     assert state["status"] == "completed"
+
+
+async def test_notes_kept_on_the_last_turn_are_kept_and_the_ending_follows(store):
+    # It had the whole answer and wrote its note first: that turn was refused as the third, and the run failed.
+    state = make_state(store)
+    seen = []
+
+    def orchestrator(context, n):
+        seen.append(context)
+        if n < 2:
+            return orch(run_step("nope"))
+        return orch(keep(LEAD)) if n == 2 else orch(finish("Here is where it stands."))
+
+    await runner_for(store, Script(Orchestrator=orchestrator)).run(state)
+    assert seen[2]["must_conclude"] is True and "rejected_decision" not in seen[3]
+    assert state["status"] == "completed" and state["notes"] == [LEAD]
 
 
 async def test_a_decision_rejected_three_times_fails_the_run(store):

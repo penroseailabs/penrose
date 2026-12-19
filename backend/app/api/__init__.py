@@ -2,6 +2,7 @@
 
     auth.py      who may call it: local only, signed in with the desktop app's per-launch login
     chats.py     conversations and the messages that start or continue their runs
+    categories.py the categories the chat list is sorted into (app/categories.py), and changing them
     runs.py      answering, pausing and cancelling a run; its events and developer trace
     memory.py    what Relay remembers, and the user's profile
     models.py    the models a task can run on, for the composer's picker
@@ -38,6 +39,7 @@ from ..models import Action
 from ..runtime import desk as runtime_desk
 from . import (
     auth,
+    categories,
     chats,
     common,
     companion,
@@ -101,8 +103,8 @@ async def lifespan(app):
 
 app = FastAPI(title="penrose API", lifespan=lifespan)
 app.middleware("http")(auth.guard)
-for module in (auth, chats, runs, memory, models, keys, links, devices, phone, companion, voice, desk, updates, uploads,
-               foryou):
+for module in (auth, chats, categories, runs, memory, models, keys, links, devices, phone, companion, voice, desk,
+               updates, uploads, foryou):
     app.include_router(module.router)
 
 

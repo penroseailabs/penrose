@@ -29,6 +29,18 @@ export function taskStatus(status?: string | null): { text: string; tone: Tone }
   }
 }
 
+/** What a task's row and its category's line show of it. `fresh`: something there the user has not looked at
+ * (penrose wrote since they last had the chat open; a failure also counts by its time). A task at work is never
+ * fresh, it is at work. A server that does not say what is unread: what needs the user or failed counts. */
+export type Sign = { tone: Tone; text: string; fresh: boolean };
+export function taskSign(chat: { status?: string | null; updated?: number; seen?: number | null; unread?: boolean | number }): Sign {
+  const { tone, text } = taskStatus(chat.status);
+  if (tone === "work") return { tone, text, fresh: false };
+  if (chat.unread === undefined) return { tone, text, fresh: tone === "wait" || tone === "err" };
+  const fresh = !!chat.unread || (tone === "err" && (chat.updated || 0) > (chat.seen || 0));
+  return { tone, text: fresh && (tone === "done" || tone === "none") ? "New" : text, fresh };
+}
+
 /** The mark beside one planned step. */
 export type Mark = "ok" | "now" | "wait" | "err" | "later";
 export function stepMark(node: NodeState, runActive: boolean): Mark {

@@ -5,6 +5,7 @@ import {
   type Attachment,
   type Briefing,
   type BriefingDetail,
+  type Category,
   type Chat,
   type ChatUsage,
   type Device,
@@ -79,6 +80,8 @@ function keep<T>(previous: T, next: T): T {
 /** Everything the window shows, and what the user can do with it. */
 export function useWorkspace() {
   const [chats, setChats] = useState<Chat[]>([]);
+  // The categories chats are filed under, in their order (empty until the API has any, or when it has none).
+  const [categories, setCategories] = useState<Category[]>([]);
   const [chatId, setChatId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   // penrose's notes to itself and the reasoning of its silent turns (shown while it is being tested).
@@ -162,9 +165,29 @@ export function useWorkspace() {
 
   // Chats deleted (or being deleted) in this window: kept out of any list that loads meanwhile.
   const deleting = useRef(new Set<string>());
+  // Chats being filed by hand, and where: a list that loads before the server has saved it shows the new place.
+  const filing = useRef(new Map<string, string | null>());
+  // Categories being deleted: kept out of any list that loads meanwhile, as deleted chats are.
+  const dropping = useRef(new Set<string>());
+  /** A chat list from the server as this window has it: without the chats it deleted, with the filings it made. */
+  const settled = useCallback(
+    (list: Chat[]) =>
+      list
+        .filter((c) => !deleting.current.has(c.id))
+        .map((c) => {
+          const category = filing.current.has(c.id) ? filing.current.get(c.id)! : c.category;
+          const filed = category && dropping.current.has(category) ? null : category;
+          return filed === c.category ? c : { ...c, category: filed, category_by: filing.current.has(c.id) ? "user" as const : c.category_by };
+        }),
+    [],
+  );
   const refreshChats = useCallback(async () => {
-    const list = (await api<Chat[]>("/chats")).filter((c) => !deleting.current.has(c.id));
+    const list = settled(await api<Chat[]>("/chats"));
     setChats((previous) => keep(previous, list));
+  }, [settled]);
+  const refreshCategories = useCallback(async () => {
+    const list = (await api<Category[]>("/categories")).filter((c) => !dropping.current.has(c.id));
+    setCategories((previous) => keep(previous, list));
   }, []);
 
   /** Put a chat's detail on screen (when it is the open one), skipping the render when nothing changed. */
@@ -200,7 +223,9 @@ export function useWorkspace() {
 
   useEffect(() => {
     refreshChats().catch((e) => setError(e.message));
-  }, [refreshChats]);
+    // An API without categories (or one that cannot answer yet) leaves the list empty, and nothing of them shows.
+    refreshCategories().catch(() => {});
+  }, [refreshChats, refreshCategories]);
 
   // The models on offer, once; asked again when the API first answers (health) if it was not up yet.
   const up = !!health;
@@ -224,8 +249,9 @@ export function useWorkspace() {
         const accounts = d.find((x) => x.connected)?.accounts;
         if (accounts !== undefined && accounts !== null) setGoogleAccounts((previous) => keep(previous, accounts));
       }),
-      onUpdate<Chat[]>("chats", (list) =>
-        setChats((previous) => keep(previous, list.filter((c) => !deleting.current.has(c.id)))),
+      onUpdate<Chat[]>("chats", (list) => setChats((previous) => keep(previous, settled(list)))),
+      onUpdate<Category[]>("categories", (list) =>
+        setCategories((previous) => keep(previous, list.filter((c) => !dropping.current.has(c.id)))),
       ),
       onUpdate<ForYou>("for_you", (list) => setForYou((previous) => keep(previous, list))),
       onUpdate("down", () => setHealth(null)),
@@ -649,6 +675,92 @@ export function useWorkspace() {
       refreshChats().catch(() => {});
     }
   }
+  // The open chat is read while the user is at it (the window in front and focused): what penrose writes in it
+  // then is never unread, on this screen or another. Told to the server once per change; the list it sends back
+  // says so.
+  const openUnread = !!chats.find((c) => c.id === chatId)?.unread;
+  useEffect(() => {
+    if (!chatId || !openUnread) return;
+    const read = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      setChats((list) => list.map((c) => (c.id === chatId ? { ...c, unread: false, seen: Date.now() / 1000 } : c)));
+      api(`/chats/${chatId}`, "PATCH", { seen: true }).catch(() => {}); // the next list puts it right
+    };
+    read();
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("focus", read);
+    return () => {
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("focus", read);
+    };
+  }, [chatId, openUnread]);
+  /** File a chat under a category, or take it out of one (null). Shown at once; put back if the server refuses. */
+  async function setChatCategory(target: Chat, category: string | null) {
+    if ((target.category ?? null) === category) return;
+    const before = { category: target.category ?? null, category_by: target.category_by ?? null };
+    const place = (value: Partial<Chat>) => setChats((list) => list.map((c) => (c.id === target.id ? { ...c, ...value } : c)));
+    filing.current.set(target.id, category);
+    place({ category, category_by: "user" });
+    try {
+      const row = await api<Chat>(`/chats/${target.id}`, "PATCH", { category });
+      filing.current.delete(target.id);
+      place({ category: row?.category ?? category, category_by: row?.category_by ?? "user" });
+    } catch (e) {
+      filing.current.delete(target.id);
+      place(before);
+      setError((e as Error).message);
+    }
+  }
+  /** Add a category. It shows at once; if the server refuses it (a name in use: 409) it goes, and the error is
+   *  thrown for the caller to show beside the name. */
+  async function createCategory(input: { name: string; glyph: string; hue: string; about?: string }) {
+    const local: Category = { id: `local-${Date.now()}`, about: "", position: categories.length, ...input };
+    setCategories((list) => [...list, local]);
+    try {
+      const made = await api<Category>("/categories", "POST", input);
+      setCategories((list) => [...list.filter((c) => c.id !== local.id && c.id !== made.id), made].sort((a, b) => a.position - b.position));
+      return made;
+    } catch (e) {
+      setCategories((list) => list.filter((c) => c.id !== local.id));
+      throw e;
+    }
+  }
+  /** Change a category (name, glyph, hue, about). Shown at once; put back and thrown if the server refuses. */
+  async function updateCategory(id: string, patch: Partial<Omit<Category, "id">>) {
+    const before = categories.find((c) => c.id === id);
+    if (!before) return;
+    setCategories((list) => list.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+    try {
+      const saved = await api<Category>(`/categories/${id}`, "PATCH", patch);
+      setCategories((list) => list.map((c) => (c.id === id ? saved : c)));
+      return saved;
+    } catch (e) {
+      setCategories((list) => list.map((c) => (c.id === id ? before : c)));
+      throw e;
+    }
+  }
+  /** Delete a category once the user agrees. Its chats stay, uncategorised. */
+  async function deleteCategory(target: Category) {
+    const message = `Delete the category “${target.name}”?`;
+    const detail = "Its chats stay, and become uncategorised.";
+    const ok = window.relay?.confirm
+      ? await window.relay.confirm({ message, detail, action: "Delete" })
+      : await confirmDialog({ message, detail, action: "Delete" });
+    if (!ok) return false;
+    dropping.current.add(target.id);
+    setCategories((list) => list.filter((c) => c.id !== target.id));
+    setChats((list) => list.map((c) => (c.category === target.id ? { ...c, category: null, category_by: null } : c)));
+    try {
+      await api(`/categories/${target.id}`, "DELETE");
+      return true;
+    } catch (e) {
+      dropping.current.delete(target.id);
+      setError((e as Error).message);
+      refreshCategories().catch(() => {});
+      refreshChats().catch(() => {});
+      return false;
+    }
+  }
   async function phoneAction(body: object) {
     if (!deviceId) return;
     try {
@@ -659,9 +771,9 @@ export function useWorkspace() {
   }
 
   return {
-    chats, chat, chatId, messages, runs, latest, stream, timelineOf, running, sending, privateAsk, loginAsk, rewindable,
+    chats, categories, chat, chatId, messages, runs, latest, stream, timelineOf, running, sending, privateAsk, loginAsk, rewindable,
     pending, watches, usage, requests, health, forYou, opening, shownBriefing, device, googleAccount, needsGoogle, provider, catalog, models, busy, error, where,
-    setError, setModels, selectChat, prefetchChat, newTask, ensureChat, send, sendPrivate, rewind, stop, unqueue, stopWatching, openBriefing, showBriefing, closeBriefing, answerBriefing, dismissBriefing, dismissWaiting, discard, deleteChat, phoneAction,
+    setError, setModels, selectChat, prefetchChat, newTask, ensureChat, send, sendPrivate, rewind, stop, unqueue, stopWatching, openBriefing, showBriefing, closeBriefing, answerBriefing, dismissBriefing, dismissWaiting, discard, deleteChat, setChatCategory, createCategory, updateCategory, deleteCategory, phoneAction,
   };
 }
 

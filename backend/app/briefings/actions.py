@@ -102,7 +102,7 @@ def start(store, briefing_id, provider="deepseek", models=None, background=False
         # `arrived` are read again, so a notification that came during the search above is in both.
         found.update(dossier.arrived(store, briefing))
         title = (briefing["headline"] or briefing["name"] or briefing["label"] or "Briefing")[:55]
-        db.execute("INSERT INTO chats VALUES (?,?,?)", (chat_id, title, now))
+        db.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", (chat_id, title, now))
         for note in groups.notes_of(store, briefing, SHOWN):  # each as of when it came, never after the question
             message_id = uid()
             db.execute("INSERT INTO messages(id,chat_id,role,content,created,source) VALUES (?,?,?,?,?,?)",

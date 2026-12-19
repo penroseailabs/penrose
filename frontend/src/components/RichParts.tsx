@@ -16,8 +16,8 @@ import { PeekChip, SiteMark, StreamingContext } from "./LinkCard";
 
 /**
  * The parts of rich text (components/Rich.tsx) that are more than words: what lib/richMarks.ts found in a reply,
- * drawn. A phone number to call, message or copy; a reference to copy; a long reply's sections, folded; a wide
- * table as cards; a reply's pictures at full size, one after another.
+ * drawn. A phone number to call, message or copy; a reference to copy; a long reply's sections, folded; a table,
+ * set as one; a reply's pictures at full size, one after another.
  */
 
 async function copyText(value: string) {
@@ -222,37 +222,35 @@ export function Fold({ summary, children }: { summary?: string; children?: React
   );
 }
 
-const NARROW_COLUMN = 104; // px a column needs to read as a column
-
-/** A table. With three columns or more and too little room for them, each row is drawn as a card: its first cell
- *  the title, the others under it beside their column's heading (the cells carry it as `data-label`). */
-export function Table({
-  cols,
-  children,
-  ...props
-}: { cols: number; children?: ReactNode } & React.TableHTMLAttributes<HTMLTableElement>) {
-  const wrap = useRef<HTMLDivElement>(null);
-  const [cards, setCards] = useState(false);
-  const state = useRef({ cards: false, need: 0 });
-  state.current.cards = cards;
+/** A table: always a table, set as one (styles/app.css). One wider than its place scrolls sideways under its first
+ *  column, which stays; an edge that hides more of it says so (`data-more`). */
+export function Table({ children, ...props }: React.TableHTMLAttributes<HTMLTableElement>) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState("");
   useLayoutEffect(() => {
-    const box = wrap.current;
-    if (!box || cols < 3) return;
-    const measure = () => {
-      const width = box.clientWidth;
-      if (!width) return; // not on screen (inside a folded section): measured when it is
-      // What the table needs is read while it is a table; as cards it always fits.
-      if (!state.current.cards) state.current.need = (box.firstElementChild as HTMLElement | null)?.scrollWidth ?? 0;
-      setCards(state.current.need > width + 1 || width / cols < NARROW_COLUMN);
+    const box = scroller.current;
+    if (!box) return;
+    const read = () => {
+      const left = box.scrollLeft > 1;
+      const right = box.scrollLeft + box.clientWidth < box.scrollWidth - 1;
+      setMore(left && right ? "both" : left ? "left" : right ? "right" : "");
     };
-    measure();
-    const observer = new ResizeObserver(measure);
+    read();
+    box.addEventListener("scroll", read, { passive: true });
+    // The table grows while a reply is written, and its place changes with the window.
+    const observer = new ResizeObserver(read);
     observer.observe(box);
-    return () => observer.disconnect();
-  }, [cols]);
+    if (box.firstElementChild) observer.observe(box.firstElementChild);
+    return () => {
+      box.removeEventListener("scroll", read);
+      observer.disconnect();
+    };
+  }, []);
   return (
-    <div ref={wrap} className={cards ? "table-wrap cards" : "table-wrap"}>
-      <table {...props}>{children}</table>
+    <div className="table-card" data-more={more || undefined}>
+      <div ref={scroller} className="table-scroll">
+        <table {...props}>{children}</table>
+      </div>
     </div>
   );
 }
