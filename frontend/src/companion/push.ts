@@ -136,20 +136,20 @@ export function openedBriefing(search: string): number | null {
 }
 
 /**
- * A tapped notification (sw.ts). Tapping the notification itself calls `voice` with the session it was about (if it
- * said): the voice screen opens on it; its Reply button calls `open` with the chat: `reply` says the button was
+ * A tapped notification (sw.ts). Tapping the notification itself calls `tapped` with the session it was about (if it
+ * said): it opens in the mode last used, voice or chat; its Reply button calls `open` with the chat: `reply` says the button was
  * pressed, `text` is what was typed into the notification, to be sent. A briefing's notification calls `brief` with
  * its id, while the app runs (one that was not running reads it with openedBriefing).
  */
 export function useNotificationOpen(
   open: (chat: string, reply: boolean, text: string) => void,
-  voice: (chat: string) => void,
+  tapped: (chat: string) => void,
   brief: (id: number) => void,
 ) {
   const latest = useRef(open);
   latest.current = open;
-  const toVoice = useRef(voice);
-  toVoice.current = voice;
+  const toSession = useRef(tapped);
+  toSession.current = tapped;
   const toBriefing = useRef(brief);
   toBriefing.current = brief;
   useEffect(() => {
@@ -162,7 +162,7 @@ export function useNotificationOpen(
     if (!("serviceWorker" in navigator)) return;
     const onMessage = (event: MessageEvent) => {
       const data = event.data as { t?: unknown; chat?: unknown; reply?: unknown; text?: unknown; id?: unknown } | null;
-      if (data?.t === "voice") return toVoice.current(typeof data.chat === "string" ? data.chat : "");
+      if (data?.t === "tapped") return toSession.current(typeof data.chat === "string" ? data.chat : "");
       if (data?.t === "brief" && typeof data.id === "number") return toBriefing.current(data.id);
       if (data?.t !== "open" || typeof data.chat !== "string" || !data.chat) return;
       latest.current(data.chat, data.reply === true, typeof data.text === "string" ? data.text : "");

@@ -3,6 +3,7 @@
 import json
 import re
 
+import pytest
 from app import delivery
 from app.config import settings
 from app.plan import new_step, plan_view, step_view
@@ -440,6 +441,80 @@ async def test_a_second_code_may_be_asked_for_and_the_agent_sees_the_earlier_one
     assert state["status"] == "completed"
     assert "From the user: 222222" in sections(seen[2])["Notices"]
     assert "111111" in seen[2].split("Notices")[0]  # the earlier code stays in its brief (user_messages), as an old one
+
+
+@pytest.mark.parametrize(("message", "code"), [
+    ("482913", True), (" 482 913 ", True), ("G-482913", True), ("4821", True),
+    ("Skip that, the code is not working. Email the store instead", False), ("resend it", False), ("", False),
+    ("Watch my mail for ticket 50012345 and tell me", False), ("Your OTP for shop.example is 482913.", False),
+])
+def test_only_a_bare_code_goes_straight_to_the_step_that_asked(message, code):
+    assert delivery.only_a_code(message) is code
+
+
+async def test_skipping_a_code_drops_its_step_and_the_rest_of_the_message_is_done(store):
+    state = make_state(store)
+
+    def orchestrator(context, n):
+        if n == 0:
+            return orch(set_plan(LOGIN), run_step("login"))
+        if n == 1:
+            assert context["new_user_messages"] == ["Skip the code for now. Put milk in the cart"]
+            return orch(set_plan(CART), run_step(CART.id))
+        return orch(finish("Added."))
+
+    model = Script(Orchestrator=orchestrator,
+                   Subagent=lambda text, n: ask("code", "The OTP") if n == 0 else phone(report(summary="Added.")))
+    runner = runner_for(store, model, devices=FakeDevices(FakePhone(otp_screen())))
+    await runner.run(state)
+    assert state["status"] == "waiting_user"
+    with store.connect() as db:
+        state = delivery.deliver(db, "chat", "Skip the code for now. Put milk in the cart", "deepseek")
+    assert state["plan"][0]["status"] == "waiting_user" and "answers" not in state["plan"][0]
+    await runner.run(state)
+    assert state["status"] == "completed" and [s["id"] for s in state["plan"]] == [CART.id]
+    assert len(model.of("Subagent")) == 2  # the step that asked was not asked again
+
+
+async def test_a_code_among_words_reaches_the_step_in_the_users_own_words(store):
+    def subagent(text, n):
+        if n == 0:
+            return ask("code", "The OTP")
+        notices = sections(text)["Notices"]
+        assert "From the user: Your OTP for shop.example is 482913." in notices and "From the orchestrator: Type it" in notices
+        return phone(report(summary="Logged in."))
+
+    def orchestrator(context, n):
+        return [orch(set_plan(LOGIN), run_step("login")), orch(run_step("login", "Type it")), orch(finish("In."))][n]
+
+    state = make_state(store)
+    model = Script(Orchestrator=orchestrator, Subagent=subagent)
+    runner = runner_for(store, model, devices=FakeDevices(FakePhone(otp_screen())))
+    await runner.run(state)
+    with store.connect() as db:
+        state = delivery.deliver(db, "chat", "Your OTP for shop.example is 482913.", "deepseek")
+    await runner.run(state)
+    assert state["status"] == "completed" and state["plan"][0]["attempts"] == 1
+
+
+async def test_a_look_up_while_a_step_waits_for_a_code_is_read(store):
+    """The run used to wait again right after the look-up, and the user's message was never answered."""
+    def orchestrator(context, n):
+        if n == 0:
+            return orch(set_plan(LOGIN), run_step("login"))
+        if n == 1:
+            return orch({"tool": "look_up", "queries": ["store hours"]})
+        assert context["looked_up"]
+        return orch(finish("Open until nine."))
+
+    state = make_state(store)
+    model = Script(Orchestrator=orchestrator, Subagent=lambda text, n: ask("code", "The OTP"))
+    runner = runner_for(store, model, devices=FakeDevices(FakePhone(otp_screen())))
+    await runner.run(state)
+    with store.connect() as db:
+        state = delivery.deliver(db, "chat", "When does the store close?", "deepseek")
+    await runner.run(state)
+    assert state["status"] == "completed" and len(model.of("Orchestrator")) == 3
 
 
 async def test_a_message_to_a_task_that_asked_no_code_still_goes_to_the_orchestrator(store):

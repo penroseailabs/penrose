@@ -117,6 +117,12 @@ def asked_for_code(state):
                  if s.get("status") == "waiting_user" and (s.get("question") or {}).get("kind") == "code"), None)
 
 
+def only_a_code(content):
+    """Whether a message is a one-time code and nothing else ("482913", "482 913", "G-482913")."""
+    code = "".join(content.replace("-", " ").split())
+    return code.isalnum() and len(code) <= 12 and sum(c.isdigit() for c in code) >= 4
+
+
 def deliver(db, chat_id, content, provider, mode="steer", models=None, channel=None, attachments=None):
     """Give the user's message to the chat's task: into the inbox of a working one, to an open one (which
     continues), or to a new one. Returns the run's state. `models` are the user's picks, which a message carries
@@ -140,8 +146,10 @@ def deliver(db, chat_id, content, provider, mode="steer", models=None, channel=N
         # The open task continues: the orchestrator reads the message with everything the task has done so far.
         current = read_state(db, latest["id"])
         before = dump_state(current)
-        if step := asked_for_code(current):
-            # The answer to a step's question for a one-time code: that step's agent reads it and goes on.
+        if (step := asked_for_code(current)) and only_a_code(content) and not ids:
+            # The code a step asked for, and nothing else: that step's agent reads it and goes on. Anything with
+            # words in it ("skip that", another request) is the orchestrator's to read, which the step's agent could
+            # only answer by asking for the code again; a code among the words is passed on with run_step.
             step["answers"] = [*step.get("answers", []), seen]
             step["status"] = "resume"
             step.pop("question", None)

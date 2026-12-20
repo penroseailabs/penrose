@@ -23,8 +23,8 @@ import { narrowQuery, wideQuery } from "./lib/layout";
 import { useBackStack } from "./lib/backStack";
 
 const MODE_KEY = "relay.mode";
-/** The phone app opens in the mode it was last left in, voice or chat (kept in this browser). A tapped notification
- *  that opens a chat opens that instead. First launch: voice. */
+/** The phone app opens in the mode it was last left in, voice or chat (kept in this browser), from its icon and from a
+ *  tapped notification alike. A notification's Reply opens the chat instead. First launch: voice. */
 function startsInVoice() {
   if (!COMPANION || openedChat(location.search)) return false;
   try {
@@ -144,7 +144,6 @@ function Window() {
     setSheet("categories");
   };
   // The phone app is voice first: it opens talking, and the full interface is one tap away. The window opens as before.
-  // A tapped notification opens its chat instead.
   const [voice, setVoice] = useState(startsInVoice);
   useEffect(() => {
     if (!COMPANION) return;
@@ -194,18 +193,21 @@ function Window() {
   );
   const search = useRef<HTMLInputElement>(null);
   const composer = useRef<ComposerHandle>(null);
-  // A tapped notification opens the voice screen; its Reply opens the chat, and a reply typed into it is sent from
-  // there, as if typed in the composer.
+  // A tapped notification opens its session in the mode last used, the voice screen or the chat; its Reply always opens
+  // the chat, and a reply typed into it is sent from there, as if typed in the composer.
   const [outgoing, setOutgoing] = useState<{ chat: string; text: string } | null>(null);
-  // The session a tapped notification was about: the voice screen opens on it, as if its card had been tapped. Tapping
-  // the app's own icon has none, and opens silent.
+  // The session a tapped notification was about, in voice mode: the voice screen opens on it, as if its card had been
+  // tapped. Tapping the app's own icon has none, and opens silent.
   const [answering, setAnswering] = useState<{ chat: string; n: number } | null>(() => {
-    const chat = openedAnswer(location.search);
+    const chat = voice && openedAnswer(location.search);
     return chat ? { chat, n: 0 } : null;
   });
   useEffect(() => {
-    if (openedAnswer(location.search)) history.replaceState(null, "", location.pathname + location.hash);
-  }, []);
+    const chat = openedAnswer(location.search);
+    if (!chat) return;
+    history.replaceState(null, "", location.pathname + location.hash);
+    if (!voice) ws.selectChat(chat);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // A briefing's notification was tapped: its details open as a tap on its card does, once the computer answers.
   const [briefingTapped, setBriefingTapped] = useState<number | null>(() => openedBriefing(location.search));
   useNotificationOpen(
@@ -220,7 +222,10 @@ function Window() {
     (chat) => {
       setSheet("");
       setWatching(false);
-      setVoice(true);
+      if (!voice) {
+        if (chat) ws.selectChat(chat);
+        return;
+      }
       setAnswering(chat ? (was) => ({ chat, n: (was?.n ?? 0) + 1 }) : null);
     },
     (id) => setBriefingTapped(id),

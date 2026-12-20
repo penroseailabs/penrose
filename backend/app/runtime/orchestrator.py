@@ -140,6 +140,10 @@ class Orchestrator:
     def __init__(self, runner, state, hold=None):
         self.runner, self.state = runner, state
         self.latest = None  # what the last step, verification or user message brought
+        self.heard = []  # the user's messages the decision being carried out read
+        # A step is waiting for the user and nothing has been decided since: the run waits too. A decision that
+        # looks something up or runs another step meanwhile goes on to the next one.
+        self.asked = True
         self.done = False
         # The kinds of preparing (a note, findings kept, a file written or put on the phone, a plan) the turns
         # since the last move did: a turn that only prepares must bring one of them these have not had, so such
@@ -171,12 +175,13 @@ class Orchestrator:
             await self.run_step(resumed["id"], "")
         while True:
             self.hear()
-            if any(s["status"] == "waiting_user" for s in state["plan"]) and not state.get("inbox"):
+            if self.asked and any(s["status"] == "waiting_user" for s in state["plan"]) and not state.get("inbox"):
                 return self.runner.wait(state)  # a subagent waits for the user's private entry
             # The phone stays awake while it decides: a decision takes up to minutes of thinking and most often
             # ends in a look-up or a step, and a phone that slept meanwhile is slow for its first searches.
             async with self.runner.awake(state):
                 turn = await self.decide()
+            self.asked = False
             # What a turn looks up and reads waits for nothing else in the turn: all of it runs at once,
             # where the first of it stands, and the rest of the turn in the order written.
             gathering = [a for a in turn.actions if isinstance(a, GATHER)]
@@ -364,7 +369,7 @@ class Orchestrator:
             return turn
         for message in state.get("inbox", []):
             log(state, f"user: {message}")
-        state["inbox"] = []
+        self.heard, state["inbox"] = state.get("inbox", []), []
         for note in state.pop("notifications", []):
             log(state, f"notification: {note}")
         self.latest = None
@@ -767,6 +772,7 @@ class Orchestrator:
             else:
                 report = await session.run()
         except NeedUser as exc:
+            self.asked = True
             step["status"] = "waiting_user"
             step["question"] = {"question": exc.question, "sensitive": exc.sensitive, **({"kind": exc.kind} if exc.kind else {})}
             log(state, f"{step_id} waits for the user: {exc.question[:200]}")

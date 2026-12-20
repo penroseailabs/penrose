@@ -139,6 +139,8 @@ class RunStep(Tool):
         if step["status"] == "waiting_user":  # the user gave what it waits for in the conversation: it continues
             step["status"] = "resume"
             step.pop("question", None)
+            # In their own words too: a code is never only as good as the note's copy of it.
+            step["answers"] = [*step.get("answers", []), *o.heard]
         await o.run_step(self.step, self.note)
 
 

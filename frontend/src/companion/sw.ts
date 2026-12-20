@@ -116,16 +116,17 @@ self.addEventListener("message", (event) => {
   waiting = null;
 });
 
-/** Bring Relay to the front on the voice screen, opened on the session the notification was about (the same as
- *  tapping its card there: voice/useDesk.ts `answer`). */
-async function openVoice(chat: string) {
+/** Bring Relay to the front on the session the notification was about, in the mode last used: on the voice screen as
+ *  when its card there is tapped (voice/useDesk.ts `answer`), or its chat. The app decides (App.tsx): it keeps the mode
+ *  in localStorage, which a service worker cannot read. */
+async function openSession(chat: string) {
   const [client] = await windows();
   if (client) {
     await client.focus().catch(() => undefined);
-    client.postMessage({ t: "voice", chat });
+    client.postMessage({ t: "tapped", chat });
     return;
   }
-  // The app opens talking, on that session (App.tsx reads `answer`).
+  // The app opens on that session (App.tsx reads `answer`).
   await self.clients.openWindow(chat ? `/?answer=${encodeURIComponent(chat)}` : "/");
 }
 
@@ -163,10 +164,10 @@ self.addEventListener("notificationclick", (event) => {
   const chat = str((event.notification.data as { chat?: unknown } | null)?.chat);
   // What was typed into the notification, where the browser offers that (not in TypeScript's DOM types yet).
   const text = str((event as NotificationEvent & { reply?: unknown }).reply).trim();
-  // Tapping the notification itself goes to the voice screen; only Reply (typed or not) goes to the chat.
+  // Tapping the notification itself opens the mode last used; Reply (typed or not) always goes to the chat.
   if (chat && (event.action === "reply" || text)) {
     event.waitUntil(open({ t: "open", chat, reply: true, text }));
   } else {
-    event.waitUntil(openVoice(chat));
+    event.waitUntil(openSession(chat));
   }
 });

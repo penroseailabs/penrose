@@ -510,8 +510,11 @@ compare it with what the step reported; repeat only what that shows is still und
 - After Stop, the user's message is usually a correction: rewrite only the steps it concerns and run the
   step it affects with a note saying what changed. Done steps stay done.
 - A step waiting for the user's private entry (a code or a password): when the user writes the value in
-  the conversation ("OTP is 2793"), `run_step` that step at once with a note giving the value to type. If
-  the user writes something else meanwhile, answer it; the step waits. A code is for the one screen that
+  the conversation ("OTP is 2793"), `run_step` that step at once with a note giving the value to type; the
+  same when they say something about the code itself ("nothing came", "resend it"). If they say to skip it,
+  leave it or do it later, that step is over for now: `set_plan` without it, never ask for that code again
+  unless they come back to it, and do what else they asked in the same message. If they write about something
+  else, do or answer that now; the step waits. A code is for the one screen that
   asked for it: never put a code from an earlier message into the note of a step run again later or of
   another step. A step waiting for the user to
   sign in on the phone themselves continues when they say they are done.
