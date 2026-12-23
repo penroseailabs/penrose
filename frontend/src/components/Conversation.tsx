@@ -503,10 +503,16 @@ function SearchedChats({ search, onOpenChat }: { search: ChatSearch; onOpenChat:
     <div className="searched appear">
       <button className="searched-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open} disabled={!found.length}>
         <Search size={12} />
-        <span>
-          Searched earlier chats for {what}
-          {search.queries?.length && span ? ` ${span}` : ""} · {found.length ? `${found.length} found` : "nothing found"}
-        </span>
+        {search.read ? (
+          <span>
+            Read {found.length === 1 ? `earlier chat “${found[0].title || "Untitled task"}”` : `${found.length} earlier chats`} whole
+          </span>
+        ) : (
+          <span>
+            Searched earlier chats for {what}
+            {search.queries?.length && span ? ` ${span}` : ""} · {found.length ? `${found.length} found` : "nothing found"}
+          </span>
+        )}
         {found.length > 0 && <ChevronRight size={12} className={open ? "turned" : ""} />}
       </button>
       {open && (

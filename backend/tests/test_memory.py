@@ -583,6 +583,68 @@ async def test_the_orchestrator_looks_up_the_phone_and_earlier_chats_before_plan
     assert shown["queries"] == ["fridge", "water filter"] and [c["chat_id"] for c in shown["found"]] == ["old"]
 
 
+async def test_an_earlier_conversation_is_read_whole_without_the_phone(store):
+    # A record kept over many messages: a search quotes a line or two of it, a read brings every message.
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("log", "Trip spends", 1))
+    store.message("log", "user", "Keep a log of what we spend on the trip")
+    for n in range(1, 41):
+        store.message("log", "user", f"Taxi {n}: 100")
+        store.message("log", "assistant", f"Logged taxi {n}. Running total: {100 * n}", source="Orchestrator")
+    store.message("log", "assistant", "the step's own words", source="Subagent")  # not part of the conversation
+    devices = FakeDevices()
+
+    def orchestrator(context, n):
+        if n == 0:
+            return orch({"tool": "look_up", "queries": [], "chats": ["log", "chat", "gone", "log"]})
+        log_read, here, gone = context["looked_up"][0]
+        assert log_read["chat_read"] == "log" and log_read["title"] == "Trip spends" and log_read["date"]
+        said = [m["content"] for m in log_read["conversation"] if m["role"] != "break"]
+        assert len(said) == 81 and said[-1] == "Logged taxi 40. Running total: 4000" and "the step's own words" not in said
+        assert here == {"chat_read": "chat", "not_read": "this is the conversation you are in: it is in `conversation`"}
+        assert gone == {"chat_read": "gone", "not_read": "no conversation has this chat_id"}
+        return orch(finish("Total 4000."))
+
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=orchestrator), devices=devices).run(state)
+    assert state["status"] == "completed"
+    assert devices.searches == devices.web_searches == []  # nothing went to the phone
+    assert any("read 3 earlier conversations whole" in j["line"] for j in state["journal"])
+    shown = json.loads(store.rows("SELECT payload FROM events WHERE kind='chats_searched'")[0]["payload"])
+    assert shown["read"] is True and [c["chat_id"] for c in shown["found"]] == ["log"]
+
+
+async def test_a_read_conversation_comes_after_the_searches_and_from_its_summary_on(store):
+    store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("log", "Trip spends", 1))
+    store.message("log", "user", "Taxi 1: 100")
+    folded = store.rows("SELECT MAX(created) AS t FROM messages WHERE chat_id='log'")[0]["t"]
+    store.save_summary("log", "Taxis 1 to 30 logged, total 3000.", folded, 60)
+    store.message("log", "user", "Taxi 31: 100")
+    devices = FakeDevices()
+
+    def orchestrator(context, n):
+        if n == 0:
+            return orch({"tool": "look_up", "queries": ["taxi"], "chats": ["log"]})
+        found, read = context["looked_up"][0]
+        assert found["query"] == "taxi" and read["chat_read"] == "log"
+        assert read["conversation_summary"] == "Taxis 1 to 30 logged, total 3000."
+        assert [m["content"] for m in read["conversation"] if m["role"] != "break"] == ["Taxi 31: 100"]
+        return orch(finish("Done."))
+
+    state = make_state(store)
+    await runner_for(store, Script(Orchestrator=orchestrator), devices=devices).run(state)
+    assert state["status"] == "completed" and devices.searches == [("device-1", ["taxi"])]
+    assert any("; read 1 earlier conversation whole" in j["line"] for j in state["journal"])
+
+
+def test_a_look_up_needs_queries_or_a_conversation_to_read():
+    from app.errors import Rejected
+    from app.tools.orchestrator import LookUp
+
+    with pytest.raises(Rejected, match="queries, or the chat_id"):
+        LookUp(chats=[" "]).check([], {})
+    LookUp(chats=["log"]).check([], {})
+
+
 async def test_a_gmail_search_is_asked_of_gmail_alone_and_keeps_its_operators(store):
     store.execute("INSERT INTO chats(id,title,created) VALUES (?,?,?)", ("old", "Orders", 1))
     store.message("old", "user", "subject ordered your order from amazon")

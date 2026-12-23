@@ -13,7 +13,9 @@ What is searched, for every query, at once:
   be in an email: something bought, ordered, booked, returned or paid, a bill, a refund, a delivery, what
   someone wrote. Leave it off for a question about the world (the weather, the news, a fact) and for an
   app, a contact or a setting.
-- Earlier penrose conversations: what the user asked and what penrose answered.
+- Earlier penrose conversations: what the user asked and what penrose answered, a line or two of each.
+  To read one whole, give its `chat_id` in `chats` (with or without queries; nothing goes to the phone for
+  it): its summary and every message since come back as an entry with `chat_read`.
 - Google, in the phone's own Chrome (the user's language and region): the AI Overview when Google made one,
   an answer card (a time, a score), and the top five results. Nothing comes on the phone's screen.
 - The notifications the phone received since penrose began keeping them: which app, who or what it was

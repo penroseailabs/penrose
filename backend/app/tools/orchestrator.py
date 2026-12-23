@@ -276,12 +276,13 @@ class LookUp(Tool):
     conversations and the phone's notifications; with `apps`, Google Play too (the apps that do this, marked
     with the ones the user has). When: What the user means and Where to look; how to write the queries: the
     look-up skill. What the user searched for and the pages they went to on their other devices come with
-    it, when some have a query's words. What it found is in `looked_up` when you are called again (a
+    it, when some have a query's words. With `chats`, earlier conversations are read whole (with or without
+    queries). What it found is in `looked_up` when you are called again (a
     `youtube`, a `read_memory` and further look-ups may go with it in the same turn: they run together)."""
 
     tool: Literal["look_up"] = "look_up"
     queries: list[str] = Field(
-        min_length=1,
+        default_factory=list,
         description="Short searches, as many as the question has sides, all made at once: the few words a thing of "
         "the user's is called on the phone or in an "
         "email: a name, a brand, a product, an order or store, a person ('fridge', 'refund', 'Jordan'); or a "
@@ -300,14 +301,24 @@ class LookUp(Tool):
         "this phone or the user installed it before on any of their devices (a second more). A query that is a "
         "package ID ('com.dd.doordash') returns what that app says it does. When: see What the user means.",
     )
+    chats: list[str] = Field(
+        default_factory=list,
+        description="Earlier conversations to read whole, by their `chat_id` as `earlier_conversations`, "
+        "`related_conversations` or a briefing lists it (an id, never the title: search for it first): each comes back as its own agent reads it, its summary and then "
+        "every message since, word for word. For what a search line only quotes: a record kept over many messages "
+        "(a log of spends, a list, a plan) or exactly what was settled there.",
+    )
 
     def check(self, plan, state):
         if any(not q.strip() for q in self.queries):
             raise Rejected("Every look_up query needs words.")
+        if not self.queries and not any(c.strip() for c in self.chats):
+            raise Rejected("look_up needs queries, or the chat_id of an earlier conversation in `chats`.")
 
     async def run(self, o):
         queries = [q.strip()[:MAIL_QUERY_CHARS if gmail_search(q) else 100] for q in self.queries]
-        await o.look_up(queries, email=self.email, apps=self.apps)
+        chats = list(dict.fromkeys(c.strip() for c in self.chats if c.strip()))
+        await o.look_up(queries, email=self.email, apps=self.apps, chats=chats)
 
 
 class RememberFindings(Tool):

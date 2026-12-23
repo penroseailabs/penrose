@@ -80,8 +80,9 @@ export type ActivityStep = {
 };
 
 /** A search of earlier conversations (the gate's recall, the orchestrator's look_up): what was searched, and the
- *  conversations it found, each a link. */
-export type ChatSearch = { queries: string[]; after: string; before: string; found: { chat_id: string; title: string; date: string }[] };
+ *  conversations it found, each a link. `read`: the conversations in `found` were read whole (look_up's `chats`),
+ *  not searched for. */
+export type ChatSearch = { queries: string[]; after: string; before: string; found: { chat_id: string; title: string; date: string }[]; read?: boolean };
 
 export type TimelineItem =
   /** `earlier`: the turns just before it that wrote nothing to the user, shown in one fold with its own reasoning. */

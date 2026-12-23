@@ -614,6 +614,22 @@ class Store:
             context["conversation_summary"] = summary["summary"]
         return context
 
+    def chat_read(self, chat_id):
+        """Another conversation, read whole as its own agent reads it (conversation_context): {chat_id, title, date,
+        category?, conversation_summary?, conversation}, `date` being the day of its last message where the user is,
+        or None when there is no such chat. What `look_up`'s `chats` brings: a search finds a conversation by an
+        excerpt or two, and a record kept over many messages (a running log, a list) or what exactly was settled
+        there is only in the whole of it."""
+        rows = self.rows(
+            f"SELECT c.id,c.title,g.name AS category,(SELECT MAX(created) FROM messages m WHERE m.chat_id=c.id AND {public('m.')}) "
+            "AS last FROM chats c LEFT JOIN categories g ON g.id=c.category WHERE c.id=?", (*PUBLIC_SOURCES, chat_id))
+        if not rows:
+            return None
+        chat = rows[0]
+        return {"chat_id": chat["id"], "title": chat["title"] or "",
+                "date": self.local_day(chat["last"], self.zone()) if chat["last"] else "",
+                **({"category": chat["category"]} if chat["category"] else {}), **self.conversation_context(chat_id)}
+
     # --- earlier conversations: what `recall` and `look_up` search ----------------------------------------
 
     def zone(self):

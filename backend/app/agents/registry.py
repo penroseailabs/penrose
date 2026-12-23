@@ -173,6 +173,7 @@ def orchestrator_turn(text, calls):
         detail = (last.get("step") or "; ".join(str(q) for q in last.get("queries") or []) or last.get("search")
                   or ", ".join(str(n) for n in last.get("names") or [])
                   or ", ".join(str(v) for v in last.get("videos") or [])
+                  or ("earlier conversations " + ", ".join(str(c) for c in last["chats"]) if last.get("chats") else "")
                   or (steps[0].get("goal") if steps and isinstance(steps[0], dict) else "") or "")
         summary = said[:200] or (str(last.get("tool") or "").replace("_", " ") + (f": {detail}" if detail else ""))[:200]
     return {"summary": summary, **({"reply": text} if text else {}), "actions": calls}

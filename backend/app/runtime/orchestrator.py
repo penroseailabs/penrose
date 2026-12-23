@@ -394,13 +394,37 @@ class Orchestrator:
         log(state, "plan: " + " | ".join(f"{s.id}: {s.goal[:80]}" for s in tool.steps))
         self.runner.emit(state, "dag", {"summary": state.get("context", ""), "nodes": [step_view(s) for s in state["plan"]]})
 
-    async def look_up(self, queries, email=False, apps=False):
+    def read_chats(self, chats):
+        """The earlier conversations `chats` names, each read whole (Store.chat_read) as one entry of a look-up,
+        and the `chats_searched` event that shows them as read. The conversation the task is in, and an id that
+        names none, say so instead: the first is in `conversation` already."""
+        store, here, read, shown = self.runner.store, self.state["chat_id"], [], []
+        for chat_id in chats:
+            if chat_id == here:
+                read.append({"chat_read": chat_id, "not_read": "this is the conversation you are in: it is in `conversation`"})
+            elif (chat := store.chat_read(chat_id)) is None:
+                read.append({"chat_read": chat_id, "not_read": "no conversation has this chat_id"})
+            else:
+                read.append({"chat_read": chat_id, **{k: v for k, v in chat.items() if k != "chat_id"}})
+                shown.append({"chat_id": chat_id, "title": chat["title"], "date": chat["date"]})
+        if shown:
+            self.runner.emit(self.state, "chats_searched", {**searched([], shown), "read": True})
+        return read
+
+    async def look_up(self, queries, email=False, apps=False, chats=()):
         """Search the phone (the Relay home app; Gmail too with `email`), Google (in the phone's Chrome), Google
         Play with `apps` (which apps do this, and which of them the user has), the user's own browsing on their
         other devices (Chrome's history on the phone), earlier conversations and the notifications the phone
         received for each query, the phone's searches at the same time; the next decision reads what came back as
-        `looked_up`. A source that cannot be searched says why; the others still count."""
+        `looked_up`. A source that cannot be searched says why; the others still count. The conversations `chats`
+        names are read whole, after the searches' results (read_chats)."""
         state = self.state
+        read = self.read_chats(chats)
+        if not queries:  # only conversations to read: nothing goes to the phone
+            state.setdefault("looked_up", []).append(read)
+            state["trigger"] = "looked_up"
+            log(state, f"read {len(read)} earlier conversation{'s' if len(read) != 1 else ''} whole")
+            return
         # A Gmail search (operators) is for Gmail alone: the other sources would read its operators as words.
         mail_only = {q for q in queries if gmail_search(q)}
         plain = [q for q in queries if q not in mail_only]
@@ -499,7 +523,7 @@ class Orchestrator:
             if leads:
                 result["notifications"] = leads
             results.append(result)
-        state.setdefault("looked_up", []).append(results)
+        state.setdefault("looked_up", []).append(results + read)
         self.runner.emit(state, "chats_searched", searched(queries, list(chats.values())))
         state["trigger"] = "looked_up"
         log(state, f"looked up on the phone{', in Gmail' if email else ''}, on Google{', on Google Play' if apps else ''}, "
@@ -511,7 +535,8 @@ class Orchestrator:
                    + (f" (Google Play not searched: {play_problem})" if play_problem and play_problem != problem else "")
                    + (f" (the user's Chrome history not read: {history_problem})" if history_problem else "")
                    + (f" (Gmail NOT searched for: {'; '.join(unseen)[:160]}: whether such emails exist is unknown)"
-                      if unseen and not problem else ""))
+                      if unseen and not problem else "")
+                   + (f"; read {len(read)} earlier conversation{'s' if len(read) != 1 else ''} whole" if read else ""))
 
     async def youtube(self, tool):
         """Search YouTube, or read the videos the orchestrator picked (their captions, on this computer); the next

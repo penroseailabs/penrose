@@ -149,7 +149,8 @@ async def test_the_orchestrator_is_sent_its_tools_and_its_calls_become_the_turn(
     assert set(tools) == {"set_plan", "remember", "write_file", "put_on_phone", "note", "run_step", "verify_step", "ask_user",
                           "finish", "look_up", "read_memory", "youtube"}
     assert "$ref" not in json.dumps(payload["tools"]) and "tool" not in tools["finish"]["properties"]
-    assert tools["look_up"]["required"] == ["queries"]  # optional stays optional: there is no grammar to shrink
+    # Optional stays optional: there is no grammar to shrink.
+    assert sorted(tools["write_file"]["required"]) == ["content", "name"] and "required" not in tools["look_up"]
     system = payload["messages"][0]["content"]
     assert ORCHESTRATOR.instructions in system and ORCHESTRATOR.calling in system
     assert schema_text(ORCHESTRATOR.schema) not in system and "Return JSON" not in system
@@ -328,7 +329,8 @@ async def test_claude_is_sent_tools_and_no_output_format():
     assert body["tool_choice"] == {"type": "auto"} and body["fallbacks"] == "default"
     tools = {t["name"]: t for t in body["tools"]}
     assert len(tools) == 12 and all(t["eager_input_streaming"] and "strict" not in t for t in tools.values())
-    assert tools["look_up"]["input_schema"]["required"] == ["queries"]
+    assert sorted(tools["write_file"]["input_schema"]["required"]) == ["content", "name"]
+    assert "required" not in tools["look_up"]["input_schema"]
     assert ORCHESTRATOR.calling in body["system"][0]["text"] and "cache_control" in body["system"][0]
     assert body["messages"][0]["content"][-1]["text"] == '{"x": 1}'
 

@@ -328,6 +328,10 @@ export function buildTrace(events: Event[]): Entry[] {
       case "chats_searched": {
         const found = (p.found as { title: string; date: string }[] | undefined) || [];
         const queries = ((p.queries as string[] | undefined) || []).join(", ");
+        if (p.read) {
+          notice(event, "info", "Read earlier chats whole", found.map((c) => `${c.title} (${c.date})`).join(" · "));
+          break;
+        }
         notice(event, "info", "Searched earlier chats", `${queries || `${p.after || "…"} to ${p.before || "now"}`}: ${found.map((c) => `${c.title} (${c.date})`).join(" · ") || "nothing found"}`);
         break;
       }
