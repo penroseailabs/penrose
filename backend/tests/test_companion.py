@@ -631,3 +631,47 @@ def test_a_briefing_rings_when_it_arrives_and_quietly_says_what_penrose_found_on
     assert first == {"t": "brief", "brief": 8, "title": "Teams", "quiet": False, "body": "Your shift moved"}
     assert then == {"t": "brief", "brief": 8, "title": "Teams", "quiet": True, "body": "Moved to 9 am Thursday; nothing clashes"}
     assert json.loads(tunnel.briefing_push(release_sync)[1])["title"] == "Teams · Release sync"
+
+
+def unpacked(records):
+    """The record the phone puts together from the parts it was sent."""
+    import base64
+    import gzip
+
+    assert [r["n"] for r in records] == list(range(records[0]["of"])) and len({r["id"] for r in records}) == 1
+    return json.loads(gzip.decompress(base64.b64decode("".join(r["data"] for r in records))))
+
+
+def large_answer():
+    import random
+
+    noise = random.Random(1)  # hard to compress, so it stays larger than the coordinator takes
+    return {"t": "res", "id": 7, "status": 200, "body": {"text": "".join(chr(noise.randrange(32, 127)) for _ in range(6_000_000))}}
+
+
+def test_a_large_answer_reaches_the_phone_in_parts_the_coordinator_takes(computer):
+    peer, fake, session = linked_peer(computer)
+    peer.takes_parts = True
+    small, large = {"t": "pong"}, large_answer()
+
+    async def answer():
+        await asyncio.gather(peer.send(large), peer.send(small))
+
+    before = len(fake.sent)
+    asyncio.run(answer())
+    frames = fake.sent[before:]
+    assert all(len(f) < tunnel.PART_BYTES + 1024 for f in frames)
+    records = [json.loads(session.decrypt(f)) for f in frames]
+    parts = [r for r in records if r["t"] == "part"]
+    assert len(parts) > 1 and {r["for"] for r in parts} == {7} and unpacked(parts) == large
+    assert small in records
+
+
+def test_a_phone_app_from_before_parts_is_told_when_an_answer_is_too_large(computer):
+    peer, fake, session = linked_peer(computer)
+    middling = {"t": "res", "id": 6, "status": 200, "body": "x" * 1_000_000}
+    asyncio.run(peer.send(middling))
+    assert json.loads(session.decrypt(fake.sent[-1])) == middling
+    asyncio.run(peer.send(large_answer()))
+    said = json.loads(session.decrypt(fake.sent[-1]))
+    assert (said["t"], said["id"], said["status"]) == ("res", 7, 413) and said["body"]["detail"]

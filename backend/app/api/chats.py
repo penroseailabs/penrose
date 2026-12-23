@@ -176,11 +176,35 @@ def rewindable(db, chat_id, runs=None):
     return sorted(ids)
 
 
+# What a run keeps for the agents alone: the window never shows it.
+FOR_AGENTS = ("plan", "briefing", "related", "looked_up", "journal", "notes", "facts", "app_results", "lessons")
+# The newest model requests that come with a chat (the small line beside its cost); `/requests` has them all.
+RECENT_REQUESTS = 24
+
+
 def run_view(state):
     """A run as the window reads it: its nodes (the plan's view) and status, without the plan itself, which the
-    nodes repeat, and without a briefing's dossier and what the request brought to mind, which only the agents
-    read."""
-    return {k: v for k, v in state.items() if k not in ("plan", "briefing", "related")}
+    nodes repeat, and without what only the agents read. Of a node's turns, the steps the task card lists, each with
+    what the card says of it. A chat is read again on every change, and by a phone far away: it stays small however
+    long the chat has grown (`GET /api/runs/{run_id}` has a run whole)."""
+    view = {k: v for k, v in state.items() if k not in FOR_AGENTS}
+    if "nodes" in view:
+        view["nodes"] = {name: {**node, "turns": [step_line(t) for t in node.get("turns") or [] if t.get("step") and t.get("at")]}
+                         for name, node in view["nodes"].items()}
+    return view
+
+
+def step_line(turn):
+    line = {"step": True, "at": turn["at"], "summary": turn.get("summary")}
+    if isinstance(result := turn.get("result"), dict):
+        line["result"] = {k: result[k] for k in ("status", "ok") if k in result}
+    return line
+
+
+def without_reasoning(item):
+    """A message or a turn with whether it has reasoning (`reasoned`) in place of the reasoning itself, which the
+    window asks for when the user opens it (`chat_reasoning`)."""
+    return {**item, "thinking": "", "reasoned": bool((item.get("thinking") or "").strip())}
 
 
 def thoughts(db, chat_id):
@@ -202,15 +226,35 @@ def chat_detail(chat_id: str):
         runs = run_states(db, chat_id)
         return {
             "messages": attachments.views_for(
-                common.store, [dict(r) for r in db.execute("SELECT * FROM messages WHERE chat_id=? ORDER BY created", (chat_id,))]),
-            "thoughts": thoughts(db, chat_id),
+                common.store, [without_reasoning(dict(r)) for r in db.execute(
+                    "SELECT * FROM messages WHERE chat_id=? ORDER BY created", (chat_id,))]),
+            "thoughts": [without_reasoning(t) for t in thoughts(db, chat_id)],
             "runs": [run_view(state) for state in runs],
             "rewindable": rewindable(db, chat_id, runs),
             "pending": delivery.pending(db, chat_id),
             # What the chat waits for among the phone's notifications (app/watches.py), oldest first.
             "watches": [watches.view(row, common.store.zone()) for row in reversed(watches.open_rows(db, chat_id))],
-            **dict(zip(("usage", "requests"), common.store.chat_usage(chat_id))),
+            **dict(zip(("usage", "requests"), common.store.chat_usage(chat_id, RECENT_REQUESTS))),
         }
+
+
+@router.get("/{chat_id}/requests")
+def chat_requests(chat_id: str):
+    """Every model request of the chat, oldest first: the list under its cost, when the user opens it."""
+    common.require_chat(chat_id)
+    return common.store.chat_usage(chat_id)[1]
+
+
+@router.get("/{chat_id}/reasoning")
+def chat_reasoning(chat_id: str, turns: str):
+    """The reasoning of these turns (their ids, comma-separated), by id: read when the user opens it."""
+    common.require_chat(chat_id)
+    wanted = set(turns.split(","))
+    with common.store.connect() as db:
+        found = {t["id"]: t["thinking"] for t in thoughts(db, chat_id) if t["id"] in wanted}
+        found |= {r["id"]: r["thinking"] for r in db.execute(
+            "SELECT id,thinking FROM messages WHERE chat_id=? AND thinking IS NOT NULL", (chat_id,)) if r["id"] in wanted}
+    return {turn: text for turn, text in found.items() if text}
 
 
 def deliver(db, chat_id, content, provider, mode="steer", models=None, channel=None, attachments=None):

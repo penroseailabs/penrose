@@ -174,6 +174,7 @@ export function conversation(
     created: message.created,
     message,
     thinking: message.thinking || thinking.get(message.id) || "",
+    // (message.reasoned: it has reasoning this window has not read, Conversation.tsx Reasoning)
     notes: kept.get(message.id)?.notes || NO_NOTES,
     earlier: NO_TURNS,
   }));

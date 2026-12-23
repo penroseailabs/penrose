@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, X } from "lucide-react";
 import type { UsageRequest } from "../api";
+import { useAllRequests } from "../lib/requests";
 
 /** The agents drawn as lines; every other stage (gate, memory, compaction, reflection) is a grey dot. */
 const SERIES = [
@@ -27,9 +28,11 @@ function step(max: number, count = 3) {
 }
 
 /** How big each model call's prompt was (the provider's own count: the whole input, cached part included),
- * one tick per call: a small chip beside the cost that opens a chart floating over the chat. */
-export default function ContextUse({ requests }: { requests: UsageRequest[] }) {
+ * one tick per call: a small chip beside the cost that opens a chart floating over the chat. `requests`: the newest
+ * ones; the chart reads them all when it opens. */
+export default function ContextUse({ chatId, requests }: { chatId: string; requests: UsageRequest[] }) {
   const [open, setOpen] = useState(false);
+  const all = useAllRequests(chatId, requests, open);
   useEffect(() => {
     if (!open) return;
     const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
@@ -59,7 +62,7 @@ export default function ContextUse({ requests }: { requests: UsageRequest[] }) {
         <Spark values={spark} />
         <span>{last ? short(last.tokens.input) : "0"}</span>
       </button>
-      {open && <Panel requests={requests} onClose={() => setOpen(false)} />}
+      {open && all && <Panel requests={all} onClose={() => setOpen(false)} />}
     </>
   );
 }

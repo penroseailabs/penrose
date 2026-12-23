@@ -271,7 +271,7 @@ export default function Companion() {
   if (state === "expired") {
     return <Screen title="This code has expired"><p>Show a new code in penrose's settings on your computer and scan that one.</p><PasteLink /></Screen>;
   }
-  if (pairing && state !== "linked") {
+  if (pairing && state !== "linked" && !tunnel?.wasLinked) {
     return (
       <Screen title={`Linking to ${computer}…`}>
         <p>{state === "offline" ? "penrose on your computer is not connected right now." : state === "error" ? tunnel?.error : "One moment."}</p>

@@ -1,5 +1,6 @@
 """The store and the API around a run: leases and jobs, replies, private codes, stop and continue."""
 
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -294,3 +295,32 @@ def test_a_message_cannot_be_rewritten_while_the_task_works_or_without_a_checkpo
         refused = client.post(f"/api/chats/{chat}/messages/{garlic}/rewind", json={"content": "Add a salad"})
         assert refused.status_code == 422
         assert client.post(f"/api/chats/{chat}/messages/nope/rewind", json={"content": "x"}).status_code == 404
+
+
+def test_a_chat_is_read_without_its_reasoning_and_each_step_as_its_card_shows_it(store, monkeypatch):
+    with api_client(store, monkeypatch) as client:
+        chat = client.post("/api/chats").json()["id"]
+        client.post(f"/api/chats/{chat}/messages", json={"content": "Order a pizza"})
+        run = store.rows("SELECT id FROM runs")[0]["id"]
+        for name, thinking in (("m1", "Weighing it."), ("m2", None)):
+            store.execute("INSERT INTO messages(id,chat_id,role,content,created,thinking) VALUES (?,?,'assistant','Done.',?,?)",
+                          (name, chat, time.time(), thinking))
+        store.execute("INSERT INTO events(run_id,kind,payload,created) VALUES (?,'turn_thought',?,?)",
+                      (run, json.dumps({"call_id": "t1", "thinking": "Looking first.", "notes": []}), time.time()))
+        detail = client.get(f"/api/chats/{chat}").json()
+        said = {m["id"]: (m["thinking"], m["reasoned"]) for m in detail["messages"]}
+        assert said["m1"] == ("", True) and said["m2"] == ("", False)
+        assert [(t["id"], t["thinking"], t["reasoned"]) for t in detail["thoughts"]] == [("t1", "", True)]
+        assert client.get(f"/api/chats/{chat}/reasoning?turns=m1,t1,m2,other").json() == {"m1": "Weighing it.", "t1": "Looking first."}
+
+
+def test_a_run_in_a_chat_carries_what_the_window_shows_of_it():
+    from app.api.chats import run_view
+
+    turn = {"step": True, "at": 5, "summary": "Opened it", "observation": "x" * 1000, "result": {"status": "completed", "ok": True, "seen": "y" * 1000}}
+    state = {"id": "r", "status": "running", "journal": ["j"], "looked_up": ["l"], "nodes": {
+        "a": {"status": "running", "spec": {"objective": "Open"}, "turns": [turn, {"tool": "tap", "at": 6}]}}}
+    view = run_view(state)
+    assert view == {"id": "r", "status": "running", "nodes": {"a": {"status": "running", "spec": {"objective": "Open"}, "turns": [
+        {"step": True, "at": 5, "summary": "Opened it", "result": {"status": "completed", "ok": True}}]}}}
+    assert state["nodes"]["a"]["turns"][0] is turn  # the run itself is untouched

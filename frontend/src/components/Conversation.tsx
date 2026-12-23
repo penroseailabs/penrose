@@ -1,12 +1,13 @@
 import AnswerOptions from "./AnswerOptions";
 import CallCard from "./CallCard";
 import { MessageFiles, WrittenFile } from "./Attachments";
-import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Ban, BellRing, ChevronRight, Coins, Eye, KeyRound, ListEnd, LockKeyhole, MessageSquareText, Minus, MoreHorizontal, Pencil, Plus, Search, Smartphone, Sparkles, Trash2, Wrench, X } from "lucide-react";
-import type { ChatUsage, Event, Message, Thought, UsageRequest } from "../api";
+import { api, type ChatUsage, type Event, type Message, type Thought, type UsageRequest } from "../api";
 import { COMPANION } from "../companion/flag";
 import { clock, taskStatus } from "../lib/status";
 import { CALL, FILE, type ChatSearch, type TimelineItem, useEvents } from "../lib/timeline";
+import { useAllRequests } from "../lib/requests";
 import type { Workspace } from "../lib/useWorkspace";
 import { hueStyle } from "../lib/categories";
 import CategoryMenu from "./CategoryMenu";
@@ -35,6 +36,8 @@ type Props = {
 };
 
 const OPEN = ["waiting_user", "failed", "interrupted", "stopped"];
+/** The chat on screen, for what a part of it reads when it is opened (Reasoning). */
+const ChatId = createContext("");
 
 const SUGGESTIONS = [
   "Book a table for two this Saturday around 8",
@@ -209,6 +212,7 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
           />
         ) : (
           <div className="stream-inner">
+            <ChatId.Provider value={ws.chatId}>
             <SurfaceActions.Provider value={surfaceActions}>
               {timeline.map((item, index) => {
                 const message = item.type === "message" && item.message.role === "user" ? item.message : null;
@@ -227,6 +231,7 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
                 );
               })}
             </SurfaceActions.Provider>
+            </ChatId.Provider>
             {startingUp && (
               <div className="pending appear">
                 <Working label="Getting started" />
@@ -285,7 +290,7 @@ export default function Conversation({ ws, phoneOpen, onTogglePhone, devMode, on
             </button>
           </div>
         )}
-        {ws.usage && ws.requests.length > 0 && <Cost usage={ws.usage} requests={ws.requests} />}
+        {ws.usage && ws.requests.length > 0 && <Cost key={ws.chatId} chatId={ws.chatId} usage={ws.usage} requests={ws.requests} />}
         {queued.length > 0 && (
           <div className="queued" aria-label="Sent after this task">
             {queued.map((entry) => (
@@ -346,7 +351,7 @@ function sameItem(a: TimelineItem, b: TimelineItem) {
     return (
       a.thinking === b.thinking && sameNotes(a.notes, b.notes) && sameTurns(a.earlier, b.earlier) &&
       x.content === y.content && x.role === y.role && x.created === y.created &&
-      x.streaming === y.streaming && x.sending === y.sending && (x.attachments?.length ?? 0) === (y.attachments?.length ?? 0) &&
+      x.reasoned === y.reasoned && x.streaming === y.streaming && x.sending === y.sending && (x.attachments?.length ?? 0) === (y.attachments?.length ?? 0) &&
       (x.attachments?.[0]?.phone_path ?? "") === (y.attachments?.[0]?.phone_path ?? "")
     );
   }
@@ -355,7 +360,8 @@ function sameItem(a: TimelineItem, b: TimelineItem) {
 
 const sameNotes = (a: string[], b: string[]) => a === b || (a.length === b.length && a.every((note, i) => note === b[i]));
 const sameTurns = (a: Thought[], b: Thought[]) =>
-  a === b || (a.length === b.length && a.every((t, i) => t.id === b[i].id && t.thinking === b[i].thinking && sameNotes(t.notes, b[i].notes)));
+  a === b || (a.length === b.length && a.every((t, i) =>
+    t.id === b[i].id && t.thinking === b[i].thinking && t.reasoned === b[i].reasoned && sameNotes(t.notes, b[i].notes)));
 
 const Entry = memo(EntryView, (a, b) =>
   a.asking === b.asking && a.canEdit === b.canEdit && a.dropped === b.dropped && a.unread === b.unread &&
@@ -382,8 +388,8 @@ function EntryView({ item, asking, canEdit, dropped, unread, busy, onRewind, onO
   if (message.source === FILE) return <WrittenFile message={message} />;
   if (message.role === "user")
     return <YourMessage message={message} canEdit={canEdit} dropped={dropped} unread={unread} busy={busy} onRewind={onRewind} />;
-  const turns = item.thinking || item.notes.length
-    ? [...item.earlier, { id: message.id, created: message.created, thinking: item.thinking, notes: item.notes }]
+  const turns = item.thinking || message.reasoned || item.notes.length
+    ? [...item.earlier, { id: message.id, created: message.created, thinking: item.thinking, reasoned: message.reasoned, notes: item.notes }]
     : item.earlier;
   const body = (
     <div className="relay">
@@ -552,10 +558,11 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /**
  * Finished turns in a row, in one quiet fold: each turn's reasoning, and the notes it kept for penrose's own later
  * turns (the orchestrator's `note`, shown while penrose is being tested). Open, a switch picks notes or reasoning,
- * notes first: the notes grouped by the step that wrote them, the reasoning as numbered steps to read.
+ * notes first: the notes grouped by the step that wrote them, the reasoning as numbered steps to read. The chat
+ * comes without the reasoning (`reasoned` says there is some): it is read when it is opened.
  */
 function Reasoning({ turns }: { turns: Thought[] }) {
-  const reasoned = turns.some((turn) => turn.thinking.trim());
+  const reasoned = turns.some((turn) => turn.reasoned || turn.thinking.trim());
   const noteCount = turns.reduce((sum, turn) => sum + turn.notes.length, 0);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"notes" | "reasoning">("notes");
@@ -566,6 +573,26 @@ function Reasoning({ turns }: { turns: Thought[] }) {
   ].filter(Boolean).join(" · ");
   const both = reasoned && noteCount > 0;
   const shown = both ? tab : noteCount ? "notes" : "reasoning";
+  const chatId = useContext(ChatId);
+  const [read, setRead] = useState<Record<string, string>>({});
+  const [failed, setFailed] = useState("");
+  const textOf = (turn: Thought) => turn.thinking.trim() || read[turn.id] || "";
+  const unread = open && shown === "reasoning" ? turns.filter((t) => t.reasoned && !textOf(t)).map((t) => t.id).join(",") : "";
+  useEffect(() => {
+    if (!unread) return;
+    let gone = false;
+    setFailed("");
+    api<Record<string, string>>(`/chats/${chatId}/reasoning?turns=${unread}`)
+      .then((found) => {
+        if (gone) return;
+        setRead((held) => ({ ...held, ...found }));
+        if (unread.split(",").some((id) => !found[id])) setFailed("Some of this reasoning is no longer there.");
+      })
+      .catch((e) => !gone && setFailed((e as Error).message));
+    return () => {
+      gone = true;
+    };
+  }, [chatId, unread]);
   return (
     <div className="thinking">
       <button className="thinking-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
@@ -584,13 +611,14 @@ function Reasoning({ turns }: { turns: Thought[] }) {
               </button>
             </div>
           )}
+          {unread && <p className="reasoning-meta" role="status">{failed || "Loading…"}</p>}
           {shown === "reasoning" ? (
             <ol className="reasoning-steps">
               {turns.map((turn, i) =>
-                turn.thinking.trim() ? (
+                textOf(turn) ? (
                   <li key={turn.id} className={many ? "" : "single"}>
                     {many && <p className="reasoning-meta">Step {i + 1} · {clock(turn.created)}</p>}
-                    {paragraphs(turn.thinking).map((para, j) => (
+                    {paragraphs(textOf(turn)).map((para, j) => (
                       <p key={j}>{para}</p>
                     ))}
                   </li>
@@ -766,13 +794,15 @@ function LoginTakeover({ question, ws }: { question: string; ws: Workspace }) {
   );
 }
 
-/** What the chat's model requests cost (1 credit = 1 US cent): the total, opening to every request as it comes. */
-function Cost({ usage, requests }: { usage: ChatUsage; requests: UsageRequest[] }) {
+/** What the chat's model requests cost (1 credit = 1 US cent): the total, opening to every request as it comes.
+ *  `requests`: the newest ones, all the chat brings; the list reads the rest when it opens. */
+function Cost({ chatId, usage, requests }: { chatId: string; usage: ChatUsage; requests: UsageRequest[] }) {
   const [open, setOpen] = useState(false);
+  const all = useAllRequests(chatId, requests, open);
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     if (open && list.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [open, requests.length]);
+  }, [open, all?.length]);
   const n = (value: number) => value.toLocaleString();
   return (
     <div className="cost">
@@ -784,11 +814,11 @@ function Cost({ usage, requests }: { usage: ChatUsage; requests: UsageRequest[] 
           </span>
           <ChevronRight size={12} className={open ? "turned" : ""} />
         </button>
-        <ContextUse requests={requests} />
+        <ContextUse chatId={chatId} requests={requests} />
       </div>
       {open && (
         <ol className="cost-list" ref={list}>
-          {requests.map((r) => (
+          {(all || requests).map((r) => (
             <li key={r.id} title={JSON.stringify(r.usage, null, 1)}>
               <time>{clock(r.created)}</time>
               <span className="who">{r.stage || "Model"}</span>

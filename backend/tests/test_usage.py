@@ -159,3 +159,18 @@ def test_a_chat_priced_before_other_providers_keeps_its_deepseek_total():
     old = {"requests": 1, "credits": 0.1, "usage": {"prompt_tokens": 5}}
     assert upgraded(old)["usage"] == {"deepseek": {"prompt_tokens": 5}}
     assert upgraded({"usage": {"openai": {"input_tokens": 1}}})["usage"] == {"openai": {"input_tokens": 1}}
+
+
+def test_a_chat_brings_its_newest_requests_and_the_rest_on_asking(store, monkeypatch):
+    from app.api.chats import RECENT_REQUESTS
+
+    store.execute("INSERT INTO chats(id,title,created) VALUES ('chat','t',0)")
+    for n in range(RECENT_REQUESTS + 10):
+        store.execute("INSERT INTO usage(chat_id,run_id,stage,provider,model,created,peak,credits,usage) VALUES "
+                      "('chat','r','Subagent','deepseek','deepseek-flash',?,0,0.1,'{}')", (n,))
+    with api_client(store, monkeypatch) as client:
+        recent = client.get("/api/chats/chat").json()["requests"]
+        whole = client.get("/api/chats/chat/requests").json()
+        assert client.get("/api/chats/none/requests").status_code == 404
+    assert [r["created"] for r in whole] == list(range(RECENT_REQUESTS + 10))
+    assert recent == whole[-RECENT_REQUESTS:]

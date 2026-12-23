@@ -893,14 +893,15 @@ class Store:
             db.execute("INSERT OR REPLACE INTO chat_usage VALUES (?,?)", (chat_id, json.dumps(total)))
         return row
 
-    def chat_usage(self, chat_id):
-        """(the chat's aggregate usage, its requests oldest first)."""
+    def chat_usage(self, chat_id, last=-1):
+        """(the chat's aggregate usage, its requests oldest first). `last`: only that many of the newest ones."""
         found = self.rows("SELECT usage FROM chat_usage WHERE chat_id=?", (chat_id,))
         total = upgraded(json.loads(found[0]["usage"])) if found and found[0]["usage"] else None
         requests = self.rows(
-            "SELECT id,run_id,call_id,stage,provider,model,created,peak,credits,usage FROM usage WHERE chat_id=? ORDER BY id",
-            (chat_id,),
-        )
+            "SELECT id,run_id,call_id,stage,provider,model,created,peak,credits,usage FROM usage WHERE chat_id=? "
+            "ORDER BY id DESC LIMIT ?",
+            (chat_id, last),
+        )[::-1]
         for r in requests:
             r["peak"], r["usage"] = bool(r["peak"]), json.loads(r["usage"] or "{}")
             r["tokens"] = tokens(r["provider"], r["usage"])

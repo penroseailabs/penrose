@@ -54,6 +54,8 @@ export type Message = {
   source?: string | null;
   /** The reasoning behind a Relay reply, shown collapsed above it. */
   thinking?: string | null;
+  /** It has reasoning, which the window reads when the user opens it (`/chats/{id}/reasoning`). */
+  reasoned?: boolean;
   /** What Relay says aloud for this reply, when it was written for a listening user (voice mode). */
   spoken?: string | null;
   streaming?: boolean;
@@ -66,7 +68,7 @@ export type Message = {
 /** What the chat keeps of one of penrose's turns besides its message (backend/app/api/chats.py `thoughts`): the
  *  notes it kept for its own later turns, and its reasoning when it said nothing. Shown while penrose is being
  *  tested; `id` is the turn's call, and the id of the message it wrote when it wrote one. */
-export type Thought = { id: string; created: number; thinking: string; notes: string[] };
+export type Thought = { id: string; created: number; thinking: string; reasoned?: boolean; notes: string[] };
 /** One decision a subagent made, as recorded on its node (the UI agent's own taps are not steps). */
 export type Step = {
   step?: boolean;
@@ -357,11 +359,12 @@ export async function api<T>(
           .filter(Boolean)
           .join(" ")
       : error.detail;
-    throw new Error(
+    const failed = new Error(
       typeof detail === "string" && detail
         ? detail
         : `Request failed (${response.status})`,
     );
+    throw Object.assign(failed, { status: response.status });
   }
   if (response.status === 204) return undefined as T; // done, with nothing to read
   return response.json();

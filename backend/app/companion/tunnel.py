@@ -14,6 +14,8 @@ the handshake becomes a `Peer` with session keys; what it sends from then on is 
                        {"t":"ev","id":n,"eid":<event id>,"data":{...event...}}    one per event, as it happens
                        {"t":"ev","id":n,"data":{"jpeg":"<base64>"}}              one per frame of the screen
                        {"t":"end","id":n}
+                       {"t":"part","id":n,"n":i,"of":k,"for":<the record's id>,"data":"<text>"}
+                       a record over PART_BYTES: its JSON, gzipped, as base64 cut into k parts (see Peer.pieces)
                        {"t":"paired","phone_id":...} / {"t":"denied"}            the answer to a pairing
 
 A request is played into this API in-process as the companion principal (api/auth.py), which may reach only the
@@ -32,6 +34,7 @@ answers {"t":"push_gone","phone_id"} for a subscription the service no longer kn
 import asyncio
 import base64
 import contextlib
+import gzip
 import json
 import logging
 import re
@@ -78,7 +81,12 @@ LOCATION = re.compile(r"/api/devices/[A-Za-z0-9_-]{1,40}/location")
 CAMERA = re.compile(r"/api/devices/[A-Za-z0-9_-]{1,40}/camera")
 APPROVAL_SECONDS = 600
 RETRY_SECONDS = (1, 2, 5, 10, 20, 30)
-MAX_FRAME = 4 * 1024 * 1024
+MAX_FRAME = 4 * 1024 * 1024  # the coordinator drops a larger one without a word (coordinator/src/index.ts)
+FRAME_EXTRA = 64  # more than a frame adds to its record: the peer id, the counter, the cipher's tag
+# A record over this goes in parts of this size, so none is ever too large for the coordinator, and on a slow link
+# the phone sees each part arrive instead of taking a long silence for a dead connection.
+PART_BYTES = 128 * 1024
+TOO_LARGE = "This is too large for the version of the phone app you have open. Close the app and open it again to update it."
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 WORKING = ("queued", "running")
 HEARD = ("completed", "waiting_user", "failed")  # the statuses the phone rings for (frontend/src/voice/useVoice.ts)
@@ -213,6 +221,10 @@ class Peer:
         self.requests = set()  # the requests being answered
         # A hello names a key; the first frame that opens under the session keys proves the phone holds it.
         self.confirmed = False
+        # Whether the phone app puts a record sent in parts together again (it says so in its hello), and how many
+        # records went that way.
+        self.takes_parts = False
+        self.parted = 0
 
     @property
     def linked(self):
@@ -263,6 +275,7 @@ class Peer:
             await self.tunnel.drop(self)
             return
         self.name = str(info.get("name") or "Phone")[:80]
+        self.takes_parts = info.get("parts") is True
         if kind == crypto.PAIR_HELLO:
             identity.consume(secret)
             reply = {"status": "pending", "name": identity.name, "v": crypto.VERSION}
@@ -310,8 +323,27 @@ class Peer:
         if self.session is None:
             return
         async with self.lock:
-            frame = self.session.encrypt(json.dumps(record, separators=(",", ":")).encode())
-            await self.tunnel.send_raw(self, frame)
+            for piece in await self.pieces(record):
+                await self.tunnel.send_raw(self, self.session.encrypt(piece))
+
+    async def pieces(self, record: dict) -> list[bytes]:
+        """The record as the payloads that carry it: itself, or its parts when it is large. A phone app from before
+        there were parts gets the record whole while the coordinator still takes it, then an answer that says so."""
+        data = json.dumps(record, separators=(",", ":")).encode()
+        if len(data) <= PART_BYTES:
+            return [data]
+        if not self.takes_parts:
+            if len(data) + FRAME_EXTRA <= MAX_FRAME:
+                return [data]
+            log.warning("companion: %d bytes are too many for %s's version of the phone app", len(data), self.name)
+            if record.get("t") != "res":
+                return []
+            return [json.dumps({"t": "res", "id": record.get("id"), "status": 413, "body": {"detail": TOO_LARGE}}).encode()]
+        packed = base64.b64encode(await asyncio.to_thread(gzip.compress, data, 6)).decode()
+        texts = [packed[at : at + PART_BYTES] for at in range(0, len(packed), PART_BYTES)]
+        self.parted += 1
+        return [json.dumps({"t": "part", "id": self.parted, "n": n, "of": len(texts), "for": record.get("id"), "data": text},
+                           separators=(",", ":")).encode() for n, text in enumerate(texts)]
 
     async def request(self, record: dict):
         rid = record.get("id")

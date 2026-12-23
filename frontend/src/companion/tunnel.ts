@@ -12,6 +12,7 @@
  */
 
 import { Handshake, HandshakeError, Session, unb64 } from "./crypto";
+import { LINKED } from "./flag";
 import { keep as keepOffline, kept as keptOffline, keeps as offlineKeeps, sync as syncOffline } from "./offline";
 
 export type TunnelState =
@@ -39,6 +40,8 @@ type Pending = {
   resolve: (r: { status: number; body: unknown; cache?: string }) => void;
   reject: (e: Error) => void;
   timer: number;
+  /** Gives the request up; started over each time a part of its answer arrives. */
+  expire: () => void;
   /** A read: sent again once the link is back. */
   again?: () => void;
 };
@@ -65,6 +68,7 @@ const STALE_MS = 20_000;
 // computer never answers (it reached a computer connection that was being replaced).
 const SETTLE_MS = 10_000;
 const RETRY_MS = [500, 1000, 2000, 4000, 8000, 15000];
+const RESUME_MS = 2000; // before following a stream again that the computer ended
 /** For a change that may or may not have reached the computer when the link dropped. */
 const UNSURE = "Reconnected to your session. If that didn't go through, try it again.";
 const WAITING = "Still reconnecting to your session. Try again in a moment.";
@@ -87,6 +91,8 @@ export class Tunnel extends EventTarget {
   private next = 1;
   private pending = new Map<number, Pending>();
   private queue: (() => void)[] = [];
+  /** Records arriving in parts (backend/app/companion/tunnel.py Peer.pieces), by their number. */
+  private parts = new Map<number, string[]>();
   private subscriptions = new Map<number, Subscription>();
   private attempt = 0;
   private closed = false;
@@ -239,6 +245,7 @@ export class Tunnel extends EventTarget {
   private lost() {
     this.session = null;
     this.handshake = null;
+    this.parts.clear();
     for (const [id, waiting] of this.pending) {
       window.clearTimeout(waiting.timer);
       this.pending.delete(id);
@@ -273,6 +280,8 @@ export class Tunnel extends EventTarget {
       }
       return;
     }
+    // Anything from the computer shows the link is alive: on a slow one the pong waits behind a large answer.
+    window.clearTimeout(this.pongTimer);
     const frame = new Uint8Array(data);
     if (this.session === null) {
       if (!this.handshake) return;
@@ -291,7 +300,12 @@ export class Tunnel extends EventTarget {
       }
       return;
     }
-    const record = JSON.parse(untext.decode(await this.session.decrypt(frame)));
+    let record = JSON.parse(untext.decode(await this.session.decrypt(frame)));
+    if (record.t === "part") {
+      const whole = this.collect(record);
+      if (!whole) return;
+      record = await unpack(whole);
+    }
     switch (record.t) {
       case "res": {
         const waiting = this.pending.get(record.id);
@@ -326,11 +340,29 @@ export class Tunnel extends EventTarget {
     }
   }
 
+  /** Keep one part of a large record; all of its text once the last one is here. */
+  private collect(part: { id: number; n: number; of: number; for?: number; data: string }) {
+    const waiting = this.pending.get(Number(part.for));
+    if (waiting) {
+      window.clearTimeout(waiting.timer);
+      waiting.timer = window.setTimeout(waiting.expire, REQUEST_TIMEOUT);
+    }
+    const held = this.parts.get(part.id) || [];
+    held[part.n] = part.data;
+    this.parts.set(part.id, held);
+    if (Object.keys(held).length < part.of) return "";
+    this.parts.delete(part.id);
+    return held.join("");
+  }
+
   private async begin() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.state !== "pending") this.set("handshake");
     this.settleWithin(this.ws);
-    const handshake = new Handshake(this.options.identity, this.options.computerKey, this.options.secret, { name: this.options.phoneName });
+    const handshake = new Handshake(this.options.identity, this.options.computerKey, this.options.secret, {
+      name: this.options.phoneName,
+      parts: "DecompressionStream" in window,
+    });
     this.handshake = handshake;
     const hello = await handshake.start();
     if (this.handshake === handshake) this.ws?.send(hello); // not if the link changed meanwhile
@@ -362,11 +394,12 @@ export class Tunnel extends EventTarget {
     return new Promise((resolve, reject) => {
       const go = () => {
         const id = this.next++;
-        const timer = window.setTimeout(() => {
+        const expire = () => {
           this.pending.delete(id);
           reject(new Error("Your computer is taking a while to answer. Try again in a moment."));
-        }, REQUEST_TIMEOUT);
-        this.pending.set(id, { resolve, reject, timer, again: read ? () => go() : undefined });
+        };
+        const timer = window.setTimeout(expire, REQUEST_TIMEOUT);
+        this.pending.set(id, { resolve, reject, timer, expire, again: read ? () => go() : undefined });
         this.send({ t: "req", id, method, path, body }).catch(() => {
           const waiting = this.pending.get(id);
           if (!waiting) return; // the link dropped and lost() has already dealt with it
@@ -402,15 +435,21 @@ export class Tunnel extends EventTarget {
   }
 
   /** Follow `topic` until the returned function is called; it is followed again whenever the link comes back. */
-  subscribe(topic: Topic, onEvent: Subscription["onEvent"], onEnd: () => void) {
+  subscribe(topic: Topic, onEvent: Subscription["onEvent"], onEnd: (id: number) => void) {
     const id = this.next++;
-    const sub = { topic, onEvent, onEnd };
+    const sub = { topic, onEvent, onEnd: () => onEnd(id) };
     this.subscriptions.set(id, sub);
     if (this.state === "linked" && this.session) this.send(this.subRecord(id, sub)).catch(() => {});
     return () => {
       this.subscriptions.delete(id);
       if (this.session) this.send({ t: "unsub", id }).catch(() => {});
     };
+  }
+
+  /** Follow a subscription again whose stream the computer ended. */
+  follow(id: number) {
+    const sub = this.subscriptions.get(id);
+    if (sub && this.session) this.send(this.subRecord(id, sub)).catch(() => {});
   }
 
   private resubscribe() {
@@ -420,6 +459,12 @@ export class Tunnel extends EventTarget {
   private subRecord(id: number, sub: Subscription) {
     return { t: "sub", id, ...sub.topic };
   }
+}
+
+/** A record that came in parts: base64 of its gzipped JSON. */
+async function unpack(packed: string) {
+  const json = new Blob([unb64(packed)]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return JSON.parse(await new Response(json).text());
 }
 
 // What the API says may be kept (a Cache-Control max-age on a GET, passed along by the computer) is kept on this phone,
@@ -445,7 +490,11 @@ async function kept(): Promise<Cache | null> {
 export function installShims(tunnel: Tunnel) {
   const realFetch = window.fetch.bind(window);
   // Each time the link comes up, the conversations kept on this phone catch up with the computer.
-  const catchUp = () => tunnel.state === "linked" && void syncOffline(tunnel);
+  const catchUp = () => {
+    if (tunnel.state !== "linked") return;
+    window.dispatchEvent(new Event(LINKED)); // what is on screen may be a kept copy: the window reads it again
+    void syncOffline(tunnel);
+  };
   tunnel.addEventListener("change", catchUp);
   catchUp();
   window.fetch = async (input, init) => {
@@ -484,7 +533,8 @@ export function installShims(tunnel: Tunnel) {
       }
       return new Response(json, { status: result.status, headers });
     } catch (error) {
-      if (offline) {
+      // With the link up a read that failed says so: the kept copy would pass for the chat as it is now.
+      if (offline && tunnel.state !== "linked") {
         const stored = await keptOffline(url).catch(() => null);
         if (stored) return stored;
       }
@@ -519,10 +569,12 @@ export function installShims(tunnel: Tunnel) {
           this.onmessage?.(message);
           this.dispatchEvent(message);
         },
-        () => {
+        (id) => {
           const error = new Event("error");
           this.onerror?.(error);
           this.dispatchEvent(error);
+          // As a browser does with a stream that ended: follow it again shortly.
+          window.setTimeout(() => this.readyState !== 2 && tunnel.follow(id), RESUME_MS);
         },
       );
     }

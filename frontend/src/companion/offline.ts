@@ -68,8 +68,9 @@ export async function sync(tunnel: Tunnel) {
       if (tunnel.state !== "linked") break;
       const stamp = chat.updated ?? 0;
       if (held[chat.id] === stamp && (await cache.match(`/api/chats/${chat.id}`))) continue;
-      const detail = await tunnel.request("GET", `/chats/${chat.id}`);
-      if (detail.status !== 200) continue;
+      // One chat that cannot be read now does not hold up the others; it is tried again at the next link-up.
+      const detail = await tunnel.request("GET", `/chats/${chat.id}`).catch(() => null);
+      if (detail?.status !== 200) continue;
       await keep(`/api/chats/${chat.id}`, typeof detail.body === "string" ? detail.body : JSON.stringify(detail.body));
       held[chat.id] = stamp;
       await cache.put(STAMPS, new Response(JSON.stringify(held)));

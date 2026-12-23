@@ -22,7 +22,7 @@ import {
   type Thought,
   type UsageRequest,
 } from "../api";
-import { COMPANION } from "../companion/flag";
+import { COMPANION, LINKED } from "../companion/flag";
 import { type Catalog, effectivePicks, type Picks, storedPicks, storePicks } from "./models";
 import { releaseToComputer, sendPhoneLocation, usePhoneLocation } from "./location";
 import { onUpdate } from "./updates";
@@ -57,6 +57,8 @@ const STREAMING = new Set(["stage_delta", "stage_thinking", "stage_image", "usag
 const RELOAD_GAP = 1000;
 /** While a task works, a slow reload in case an event was missed (events drive the rest). */
 const SAFETY_RELOAD = 15000;
+/** After a reload of the open chat that failed, the next try. */
+const RETRY_RELOAD = 5000;
 
 function stored<T extends string>(key: string, fallback: T, allowed?: readonly string[]): T {
   try {
@@ -128,13 +130,15 @@ export function useWorkspace() {
   // Every chat seen this session, so switching back shows it at once; and each run's events, to resume streams.
   const details = useRef(new Map<string, Detail>());
   const runEvents = useRef(new Map<string, Event[]>());
-  // What is on screen, so a reload that changed nothing re-renders nothing; and the newest reload's number.
+  // What is on screen, so a reload that changed nothing re-renders nothing; the reloads under way, by chat; and the
+  // next try after one that failed, with what the window said of it.
   const shown = useRef("");
-  const reloads = useRef(0);
+  const reloads = useRef(new Map<string, { now: Promise<boolean>; next?: Promise<boolean> }>());
+  const retry = useRef({ timer: 0, said: "" });
 
   const latest = runs.at(-1);
   const running = !!latest && ACTIVE.includes(latest.status);
-  const sending = outbox.length > 0;
+  const sending = outbox.some((m) => m.sending);
   /** The conversation as it shows with these streamed events (Conversation reads them from `stream`). */
   const timelineOf = useMemo(() => {
     // A sent message shows until the server's copy arrives.
@@ -205,18 +209,41 @@ export function useWorkspace() {
     setRequests(detail.requests || []);
   }, []);
 
-  /** Load a chat from the server. Only the newest reload is shown, so a slow, older answer never wins. */
+  /** Load a chat from the server; whether it came. One reload of a chat at a time, so answers are shown in the order
+   *  they were asked for and each one is shown, however slow the link: asked for again meanwhile, it is loaded once
+   *  more after, for everyone who asked. One that failed for want of the server is tried again by itself. */
   const reloadChat = useCallback(
-    async (id = chatRef.current) => {
-      if (!id) return;
-      const number = ++reloads.current;
-      try {
-        const detail = await api<Detail>(`/chats/${id}`);
-        remember(details.current, id, detail);
-        if (id === chatRef.current && number === reloads.current) apply(detail);
-      } catch (e) {
-        if (id === chatRef.current) setError((e as Error).message);
-      }
+    (id = chatRef.current): Promise<boolean> => {
+      if (!id) return Promise.resolve(true);
+      const under = reloads.current.get(id);
+      if (under) return (under.next ??= under.now.then(() => reloadChat(id)));
+      const load = async () => {
+        try {
+          const detail = await api<Detail>(`/chats/${id}`);
+          remember(details.current, id, detail);
+          if (id !== chatRef.current) return true;
+          apply(detail);
+          window.clearTimeout(retry.current.timer);
+          const { said } = retry.current;
+          retry.current.said = "";
+          if (said) setError((e) => (e === said ? "" : e));
+          return true;
+        } catch (e) {
+          if (id !== chatRef.current) return false;
+          const { message, status } = e as Error & { status?: number };
+          setError(message);
+          window.clearTimeout(retry.current.timer);
+          if (!status || status >= 500) {
+            retry.current = { said: message, timer: window.setTimeout(() => id === chatRef.current && reloadChat(id), RETRY_RELOAD) };
+          }
+          return false;
+        } finally {
+          reloads.current.delete(id);
+        }
+      };
+      const now = load();
+      reloads.current.set(id, { now });
+      return now;
     },
     [apply],
   );
@@ -277,7 +304,11 @@ export function useWorkspace() {
     reloadChat(chatId);
     const wake = () => !document.hidden && reloadChat(chatId);
     document.addEventListener("visibilitychange", wake);
-    return () => document.removeEventListener("visibilitychange", wake);
+    window.addEventListener(LINKED, wake); // the phone app reached the computer again
+    return () => {
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener(LINKED, wake);
+    };
   }, [chatId, reloadChat]);
   useEffect(() => {
     if (!chatId || !running) return;
@@ -426,6 +457,7 @@ export function useWorkspace() {
         ? null
         : { id: `local-${Date.now()}`, role: "user", content: text, created: Date.now() / 1000, sending: true, attachments: files };
     if (local) setOutbox((list) => [...list, local]);
+    let shownBack = true;
     try {
       const id = await ensureChat();
       await placePhone();
@@ -448,13 +480,15 @@ export function useWorkspace() {
       // The chat moves to the top of the list at once; the server's own list (just below) then confirms it.
       const now = Date.now() / 1000;
       setChats((list) => list.map((c) => (c.id === id ? { ...c, updated: Math.max(c.updated || 0, now) } : c)));
-      await Promise.all([reloadChat(id), refreshChats().catch(() => {})]);
+      [shownBack] = await Promise.all([reloadChat(id), refreshChats().catch(() => {})]);
       return true;
     } catch (e) {
       setError((e as Error).message);
       return false;
     } finally {
-      if (local) setOutbox((list) => list.filter((m) => m !== local));
+      // Sent, but the chat could not be read back yet: it stays in the conversation until the server's copy comes
+      // (timelineOf leaves it out from then on).
+      if (local) setOutbox((list) => (shownBack ? list.filter((m) => m !== local) : list.map((m) => (m === local ? { ...m, sending: false } : m))));
       setBusy(false);
     }
   }
@@ -523,6 +557,7 @@ export function useWorkspace() {
       await reload();
       return stopped.unsent || [];
     } catch (e) {
+      await reload(); // refused: the task is not as this window has it
       setError((e as Error).message);
       return [];
     }
