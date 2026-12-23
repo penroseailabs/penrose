@@ -1,7 +1,8 @@
 # penrose's own apps
 
 Small Android apps for work that is slow, or needs an account, in the apps people use. The data lives in the app, on
-the user's phone; penrose operates it. Each has an ordinary screen, so the user can open it, read it and correct it.
+the user's phone; penrose operates it. They are made for agents: an app is a set of methods, each a line of text and the JSON
+to send. How to design one: `PLAYBOOK.md`.
 
 | app | what | package |
 |---|---|---|
@@ -19,6 +20,9 @@ home app       {"cmd":"app_run", ...} on `relayhome`     android/home/.../OwnApp
 the app        ExpenseActions.run("add", args)    answers with text, which is what the agent reads
 ```
 
+An agent that only has the phone does the same on the app's screen, which the kit makes from the same `app.json`
+(`MethodScreen`): what the app is, the latest answer, and a field for each method.
+
 No lease, no phone agent and nothing on screen: a call takes a few milliseconds, about 200 when Android has to start
 the app for it. It can run while a step works on the phone.
 
@@ -31,7 +35,7 @@ id | day | what | amount | category | ledger | paid_by
 #1 | 2026-03-14 | Moving van | 89.00 USD | Transport | Austin move | user
 #2 | 2026-03-14 | Boxes and tape | 22.00 USD | Home | Austin move | user
 #3 | 2026-03-15 | Trader Joe's | 54.20 USD | Groceries | - | Sam
-Totals now:
+Totals now (number of spends in brackets):
 month 2026-03: 165.20 USD (3)
 ledger Austin move: 111.00 USD (2)
 ```
@@ -53,28 +57,21 @@ A folder beside `expenses/`:
 
 - `AndroidManifest.xml`: package `app.penrose.<name>`, the launcher activity, and the provider: class, authority
   `<package>.tools`, `exported`, and the permission above (also as `uses-permission`). Raise `versionCode` with every
-  change that ships: it is what makes a phone take the new version. Ask for no Android permission the app can do without.
-- `assets/app.json`: `id` (the folder's name), `name`, `package`, `description` and `actions` (`name`, `description`,
-  `args`: what each takes, in words, and `example`: the arguments of one real call). This is all the agent knows of the
-  app, so write it as you would a tool's description: when to use the app and when not, what is required, what the
-  answer already holds. The agent sees an action as `<name>.<action>`, such as `Expenses.add`.
-- `src/`: a class that extends the kit's `AppTools` (`kit/`) and does the actions. It answers with text: `Table` for the
-  records, `Refused` for what the caller got wrong, in words that say how to put it right, and `only` so that an
-  argument the action does not have is refused, not passed over.
-- `res/`, and names. The phone agent reads the screen by class names and view ids, so they say what a thing is:
-  `SpendListActivity`, `SpendFormActivity`, `@id/save_spend`, never `MainActivity` or `button1`. A row is one text with
-  everything in it, and an empty field has a hint. The agent's answers come first; the screen may be plain.
+  change that ships: it is what makes a phone take the new version. The activity is the kit's `MethodScreen`. Ask for no Android permission the app can do without.
+- `assets/app.json`: `id` (the folder's name), `name`, `package`, `description`, `opens_with` (the method shown when the
+  app is opened) and `actions` (`name`, `description`, `args`, `example`). This is all an agent knows of the app.
+- `src/`: a class named `<Name>Actions` that extends the kit's `AppTools` and does the actions, with a
+  `case "<name>": return ...` for each, and the store it keeps its data in.
+- `res/`: its name and icon. There is no screen to write.
 
-What makes an app good for an agent: one call does a whole piece of work (many spends, all or none); the answer holds
-what would be asked next (the new totals); doing the same thing twice is noticed; nothing is lost for good; and names
-come back as they are in use. Try it with the smallest model penrose offers, thinking off: what that one gets wrong is
-usually the interface.
+What to put in them, and how to try it before it ships, is in `PLAYBOOK.md`.
 
 ## Build and publish
 
 ```
 python android/build.py apps              # all of them, and the catalogue
 python android/apps/build.py expenses     # one
+python android/apps/build.py --out DIR    # somewhere else, to try them first
 ```
 
 They land in `desktop/assets/android/apps` with `catalog.json`, which are committed and ship with penrose. The gateway

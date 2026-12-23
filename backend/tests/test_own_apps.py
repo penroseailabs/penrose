@@ -90,6 +90,17 @@ def test_the_actions_an_app_describes_are_the_ones_its_code_has():
         assert all(a["description"] and a["args"] and a["example"] for a in actions)
 
 
+def test_what_an_app_says_of_itself_fits_the_screen_an_agent_reads_it_on():
+    """The kit's screen gives each action's example as the hint of its field, which a screen reading cuts at 300
+    characters, and all of it has to leave room for an answer (android/apps/kit MethodScreen)."""
+    for file in (penrose_apps.CONTENT / "android" / "apps").glob("*/assets/app.json"):
+        app = json.loads(file.read_text("utf-8"))
+        examples = [json.dumps(a["example"], separators=(",", ":"), ensure_ascii=False) for a in app["actions"]]
+        assert max(len(e) for e in examples) <= 300
+        assert len(app["description"]) + sum(len(a["description"]) + len(a["args"]) for a in app["actions"]) + sum(map(len, examples)) <= 3_500
+        assert app.get("opens_with", "") in ["", *(a["name"] for a in app["actions"])]
+
+
 # --- the gateway ------------------------------------------------------------------------------------------------
 
 @pytest.fixture

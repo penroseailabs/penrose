@@ -6,7 +6,6 @@ import app.penrose.kit.AppTools;
 import app.penrose.kit.Table;
 
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.time.DateTimeException;
@@ -36,7 +35,7 @@ public final class ExpenseActions extends AppTools {
             case "remove": return remove(store, args);
             case "restore": return restore(store, args);
             case "query": return query(store, args);
-            default: throw new Refused("Expenses has no action \"" + action + "\". It has: add, list, change, remove, restore, query");
+            default: throw new Refused("Expenses has no action \"" + action + "\"");
         }
     }
 
@@ -45,7 +44,7 @@ public final class ExpenseActions extends AppTools {
     /** Two alike in one call are two spends; one recorded before from the same source is not added again. */
     private String add(SpendStore store, JSONObject args) throws Exception {
         only(args, "spends", "again");
-        JSONArray given = objects(args, "add");
+        JSONArray given = records(args, "spends");
         boolean again = args.optBoolean("again");
         List<SpendStore.Spend> added = new ArrayList<>(), already = new ArrayList<>();
         StringBuilder alike = new StringBuilder();
@@ -75,7 +74,6 @@ public final class ExpenseActions extends AppTools {
         }
         StringBuilder out = new StringBuilder();
         if (!added.isEmpty()) {
-            store.changed();
             out.append("Added just now, by this call: ").append(count(added.size())).append(", ").append(sum(SpendStore.sums(added)))
                 .append('\n').append(table(added)).append(alike);
         }
@@ -88,7 +86,7 @@ public final class ExpenseActions extends AppTools {
 
     private String change(SpendStore store, JSONObject args) throws Exception {
         only(args, "spends");
-        JSONArray given = objects(args, "change");
+        JSONArray given = records(args, "spends");
         Table table = new Table("id", "day", "what", "amount", "category", "ledger", "paid_by", "note", "source", "was");
         List<SpendStore.Spend> touched = new ArrayList<>();
         SQLiteDatabase db = store.getWritableDatabase();
@@ -110,7 +108,6 @@ public final class ExpenseActions extends AppTools {
         } finally {
             db.endTransaction();
         }
-        store.changed();
         return "Changed just now, by this call: " + count(given.length()) + "\n" + table + "\n" + totals(store, touched);
     }
 
@@ -160,7 +157,7 @@ public final class ExpenseActions extends AppTools {
 
         String[] days = store.days(f);
         StringBuilder out = new StringBuilder(count(all)).append(matching).append(days[0].equals(days[1]) ? ", all on " + days[0] : ", " + days[0] + " to " + days[1]);
-        out.append("\ntotal: ").append(sum(sums));
+        out.append("\ntotal (number of spends in brackets): ").append(sum(sums));
         if (f.category == null) groups(out, store, f, "category", 1);
         if (f.ledger == null) groups(out, store, f, "ledger", 2);
         if (f.paidBy == null) groups(out, store, f, "paid_by", 2);
@@ -247,7 +244,7 @@ public final class ExpenseActions extends AppTools {
             months.add(s.day.substring(0, 7));
             if (!s.ledger.isEmpty()) ledgers.add(s.ledger);
         }
-        StringBuilder b = new StringBuilder("Totals now:");
+        StringBuilder b = new StringBuilder("Totals now (number of spends in brackets):");
         for (String month : months) b.append("\nmonth ").append(month).append(": ").append(sum(store.sums(SpendStore.Filter.month(YearMonth.parse(month)), null)));
         for (String ledger : ledgers) {
             SpendStore.Filter f = new SpendStore.Filter();
@@ -279,15 +276,6 @@ public final class ExpenseActions extends AppTools {
 
     // --- what was given ------------------------------------------------------------------------------------------
 
-    private static JSONArray objects(JSONObject args, String action) throws Refused {
-        JSONArray given = args.optJSONArray("spends");
-        if (given == null || given.length() == 0) throw new Refused(action + " needs `spends`: a list with at least one object");
-        for (int i = 0; i < given.length(); i++) {
-            if (given.optJSONObject(i) == null) throw new Refused("spends[" + i + "] is not an object");
-        }
-        return given;
-    }
-
     private static void fill(SpendStore store, SpendStore.Spend s, JSONObject given, String where, String done) throws Refused {
         try {
             store.fill(s, given);
@@ -297,31 +285,17 @@ public final class ExpenseActions extends AppTools {
     }
 
     /** The spends whose `ids` were given, each once. */
-    private static List<SpendStore.Spend> named(SpendStore store, JSONObject args, boolean removed) throws Refused, JSONException {
+    private static List<SpendStore.Spend> named(SpendStore store, JSONObject args, boolean removed) throws Refused {
         only(args, "ids");
-        JSONArray given = args.optJSONArray("ids");
-        if (given == null || given.length() == 0) throw new Refused("`ids` is missing: a list of spend ids, such as [3, 4]");
-        Map<Long, SpendStore.Spend> out = new LinkedHashMap<>();
-        for (int i = 0; i < given.length(); i++) {
-            SpendStore.Spend s = there(store, id(given.get(i)), removed);
-            out.put(s.id, s);
-        }
-        return new ArrayList<>(out.values());
+        List<SpendStore.Spend> out = new ArrayList<>();
+        for (long id : ids(args)) out.add(there(store, id, removed));
+        return out;
     }
 
     private static long[] ids(List<SpendStore.Spend> spends) {
         long[] ids = new long[spends.size()];
         for (int i = 0; i < ids.length; i++) ids[i] = spends.get(i).id;
         return ids;
-    }
-
-    /** 3, "3" and "#3" are the same spend. */
-    private static long id(Object given) throws Refused {
-        try {
-            return Long.parseLong(String.valueOf(given).trim().replaceFirst("^#", ""));
-        } catch (NumberFormatException e) {
-            throw new Refused("\"" + given + "\" is not a spend's id: a number, as list shows it. Nothing was changed");
-        }
     }
 
     private static SpendStore.Spend there(SpendStore store, long id, boolean removed) throws Refused {

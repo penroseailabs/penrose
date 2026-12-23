@@ -2,6 +2,7 @@
 
     python android/apps/build.py              # every app
     python android/apps/build.py expenses     # only this one; the others keep their entry and APK
+    python android/apps/build.py --out DIR     # to try them: what ships, and so what the running penrose uses, stays
 
 An app is a folder here with an AndroidManifest.xml (its versionCode decides what is newer: raise it for every
 change that ships), assets/app.json (what it is and does, for the agent), res/ and src/. The kit's sources are
@@ -29,8 +30,8 @@ def names():
     return sorted(p.parent.name for p in HERE.glob("*/AndroidManifest.xml"))
 
 
-def build(name, tools):
-    """One app's APK and its entry in the catalogue."""
+def build(name, tools, to=OUT):
+    """One app's APK and its entry in the catalogue, the APK in `to`."""
     app = HERE / name
     about = json.loads((app / "assets" / "app.json").read_text("utf-8"))
     manifest = ET.parse(app / "AndroidManifest.xml").getroot()
@@ -52,8 +53,8 @@ def build(name, tools):
     with zipfile.ZipFile(unsigned, "a") as apk:
         apk.write(dex / "classes.dex", "classes.dex")
     run(tools.tool("zipalign"), "-f", "-p", "4", unsigned, aligned)
-    OUT.mkdir(parents=True, exist_ok=True)
-    final = OUT / f"{name}.apk"
+    to.mkdir(parents=True, exist_ok=True)
+    final = to / f"{name}.apk"
     tools.sign(aligned, out / f"{name}.apk")
     shutil.copyfile(out / f"{name}.apk", final)
     data = final.read_bytes()
@@ -61,24 +62,25 @@ def build(name, tools):
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def build_all(wanted=(), tools=None):
-    catalog = OUT / "catalog.json"
+def build_all(wanted=(), tools=None, to=OUT):
+    catalog = to / "catalog.json"
     known = {a["id"]: a for a in json.loads(catalog.read_text("utf-8"))["apps"]} if catalog.exists() else {}
     tools = tools or Tools()
     for name in wanted or names():
-        known[name] = build(name, tools)
+        known[name] = build(name, tools, to)
     apps = [known[name] for name in names() if name in known]
     catalog.write_text(json.dumps({"format": 1, "apps": apps}, indent=2, ensure_ascii=False) + "\n", "utf-8", newline="\n")
-    return [OUT / a["file"] for a in apps] + [catalog]
+    return [to / a["file"] for a in apps] + [catalog]
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("apps", nargs="*", choices=[*names(), []], help="which to build (default: all)")
+    parser.add_argument("--out", type=Path, default=OUT, help="the folder to build into (default: what ships)")
     parser.add_argument("--sdk")
     parser.add_argument("--jdk")
     args = parser.parse_args()
-    for path in build_all(args.apps, Tools(args.sdk, args.jdk)):
+    for path in build_all(args.apps, Tools(args.sdk, args.jdk), args.out.resolve()):
         print(f"{path}  {path.stat().st_size:,} bytes")
 
 

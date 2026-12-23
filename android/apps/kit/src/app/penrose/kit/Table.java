@@ -4,8 +4,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Rows for the agent: a line of column names, then a line a row, " | " between the cells. A column with nothing in
- *  any row is left out; a cell with nothing is "-". */
+ *  any row is left out, one that says the same in every row is said once, above; a cell with nothing is "-". */
 public final class Table {
+    private static final int SAME_IN = 4;  // rows, from which saying it once is shorter and still easy to follow
     private final String[] columns;
     private final List<String[]> rows = new ArrayList<>();
 
@@ -27,10 +28,18 @@ public final class Table {
     @Override
     public String toString() {
         List<Integer> kept = new ArrayList<>();
+        StringBuilder same = new StringBuilder();
         for (int i = 0; i < columns.length; i++) {
-            for (String[] row : rows) if (!row[i].isEmpty()) { kept.add(i); break; }
+            boolean any = false, all = rows.size() >= SAME_IN;
+            for (String[] row : rows) {
+                any |= !row[i].isEmpty();
+                all &= row[i].equals(rows.get(0)[i]);
+            }
+            if (any && all) same.append(same.length() == 0 ? "in every row: " : ", ").append(columns[i]).append(" = ").append(rows.get(0)[i]);
+            else if (any) kept.add(i);
         }
-        StringBuilder b = new StringBuilder();
+        StringBuilder b = new StringBuilder(same).append(same.length() == 0 || kept.isEmpty() ? "" : "\n");
+        if (kept.isEmpty()) return b.toString();
         line(b, columns, kept);
         for (String[] row : rows) line(b.append('\n'), row, kept);
         return b.toString();

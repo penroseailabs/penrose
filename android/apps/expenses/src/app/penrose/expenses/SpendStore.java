@@ -6,7 +6,6 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
-import android.net.Uri;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -30,12 +29,11 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * The spends, in one SQLite table: the screen and penrose's actions both work through here, so they always agree.
+ * The spends, in one SQLite table.
  * Amounts are whole numbers of the currency's smallest unit (cents, yen), so sums are exact; `digits` says where the
  * point goes. A removed spend keeps its row, so it can be put back. The view `spends` is what `query` reads.
  */
 final class SpendStore extends SQLiteOpenHelper {
-    static final Uri CHANGED = Uri.parse("content://app.penrose.expenses.tools/spends");
     static final String[] CATEGORIES = {"Groceries", "Eating out", "Transport", "Home", "Bills", "Health", "Shopping",
         "Travel", "Fun", "Other"};
     /** A spend's fields, as the actions name them. */
@@ -179,8 +177,6 @@ final class SpendStore extends SQLiteOpenHelper {
         return out;
     }
 
-    /** The sums of the matching spends, per currency and `by` ("category", "ledger", "paid_by", "month", or null for
-     *  one per currency): the largest first, the latest month first. */
     /** What these spends come to, a sum a currency. */
     static List<Sum> sums(List<Spend> spends) {
         Map<String, Sum> sums = new LinkedHashMap<>();
@@ -195,6 +191,8 @@ final class SpendStore extends SQLiteOpenHelper {
         return new ArrayList<>(sums.values());
     }
 
+    /** The sums of the matching spends, per currency and `by` ("category", "ledger", "paid_by", "month", or null for
+     *  one per currency): the largest first, the latest month first. */
     List<Sum> sums(Filter filter, String by) {
         List<String> args = new ArrayList<>();
         String where = filter.where(args), name;
@@ -258,6 +256,7 @@ final class SpendStore extends SQLiteOpenHelper {
         if (s.what.isEmpty()) throw new Refused("a spend needs `what`: the shop or the thing");
         if (fresh || given.has("currency")) {
             s.currency = text(given, "currency").toUpperCase(Locale.ROOT);
+            if (s.currency.isEmpty()) throw new Refused("\"" + s.what + "\" needs `currency`: a three-letter code, such as USD");
             // Asked for by its code, Android makes up a currency for any three letters.
             Currency known = null;
             for (Currency c : Currency.getAvailableCurrencies()) if (c.getCurrencyCode().equals(s.currency)) known = c;
@@ -266,7 +265,7 @@ final class SpendStore extends SQLiteOpenHelper {
         }
         if (fresh || given.has("amount") || given.has("currency")) {
             String amount = given.has("amount") ? text(given, "amount") : before;
-            if (amount == null || amount.isEmpty()) throw new Refused("\"" + s.what + "\" needs an amount");
+            if (amount == null || amount.isEmpty()) throw new Refused("\"" + s.what + "\" needs `amount`: a plain number, such as 1249.50");
             try {
                 s.minor = new BigDecimal(amount).movePointRight(s.digits).longValueExact();
             } catch (NumberFormatException e) {
@@ -365,11 +364,7 @@ final class SpendStore extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
-        changed();
     }
-
-    /** The screen, when it is open, shows what was written. */
-    void changed() { context.getContentResolver().notifyChange(CHANGED, null); }
 
     // --- one SELECT of the agent's own ---------------------------------------------------------------------------
 
