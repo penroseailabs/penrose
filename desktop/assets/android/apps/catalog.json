@@ -1,0 +1,127 @@
+{
+  "format": 1,
+  "apps": [
+    {
+      "id": "expenses",
+      "name": "Expenses",
+      "package": "app.penrose.expenses",
+      "description": "The user's record of money spent: what, when, how much, in which category, in which ledger (a trip, a move, a shared house) and who paid. For recording expenses, refunds and shared costs, and for any question about what was spent. It never pays or moves money. Answers are text: the outcome first, then a table with a line a spend, each with its #id. After a sum, the number of spends in it stands in brackets: 94.30 USD (2). A category or ledger already in use is matched whatever its capitals: nothing has to be looked up before add. An action that fails changes nothing and says what to put right.",
+      "actions": [
+        {
+          "name": "add",
+          "description": "Record spends, all of a call or none. Answers with their ids and the new totals of their months and ledgers: no list is needed after it.",
+          "args": {
+            "spends": "required: a list of objects with these fields",
+            "spends[].what": "required: the shop or thing, a few words",
+            "spends[].amount": "required: a number as paid, such as 54.20; negative for a refund",
+            "spends[].currency": "required: three-letter code",
+            "spends[].day": "YYYY-MM-DD; today when left out",
+            "spends[].category": "Groceries, Eating out, Transport, Home, Bills, Health, Shopping, Travel, Fun, Other, or the user's own; Other when left out",
+            "spends[].ledger": "the trip, project or group it belongs to; leave out for everyday spending",
+            "spends[].paid_by": "who paid, when it was not the user",
+            "spends[].source": "the document it was read in (an order number, an email's subject and date), always when there is one: the same source, day and amount is recorded only once. Leave out what the user said themselves",
+            "spends[].note": "only what the user would want to read and no other field says; usually left out",
+            "again": "true: add also what was answered with NOT added, because it really is a second one"
+          },
+          "example": {
+            "spends": [
+              {
+                "what": "Trader Joe's",
+                "amount": 54.2,
+                "currency": "USD",
+                "category": "Groceries"
+              },
+              {
+                "what": "Moving van",
+                "amount": 89,
+                "currency": "USD",
+                "day": "2026-03-14",
+                "category": "Transport",
+                "ledger": "Austin move",
+                "paid_by": "Sam"
+              }
+            ]
+          }
+        },
+        {
+          "name": "list",
+          "description": "What was spent: the total, then by category, ledger, payer and month, then the spends, newest first, then the ids of those removed earlier. Every filter is optional and they add up; with none it is the overview of everything. The totals count all that matches, not only the page shown.",
+          "args": {
+            "month": "YYYY-MM",
+            "from": "first day, YYYY-MM-DD",
+            "to": "last day, YYYY-MM-DD",
+            "category": "one category",
+            "ledger": "one ledger",
+            "paid_by": "a name, or user for the user",
+            "text": "words in what, note or source",
+            "limit": "spends a page, 50 when left out; 0: totals only",
+            "page": "2 for the next older ones, and so on"
+          },
+          "example": {
+            "ledger": "Austin move",
+            "paid_by": "Sam"
+          }
+        },
+        {
+          "name": "change",
+          "description": "Correct recorded spends, all of a call or none: each by its id with only the fields to change (as in add). Answers with what each field was before, and the new totals.",
+          "args": {
+            "spends": "required: a list of {id, and the fields to change}"
+          },
+          "example": {
+            "spends": [
+              {
+                "id": 3,
+                "amount": 6.5
+              },
+              {
+                "id": 4,
+                "category": "Home",
+                "ledger": ""
+              }
+            ]
+          }
+        },
+        {
+          "name": "remove",
+          "description": "Take spends out, when they should not be there. The answer has the new totals.",
+          "args": {
+            "ids": "required: a list of ids"
+          },
+          "example": {
+            "ids": [
+              3,
+              4
+            ]
+          }
+        },
+        {
+          "name": "restore",
+          "description": "Put removed spends back, instead of adding them again: list shows their ids.",
+          "args": {
+            "ids": "required: a list of ids"
+          },
+          "example": {
+            "ids": [
+              3
+            ]
+          }
+        },
+        {
+          "name": "query",
+          "description": "For what list does not answer (month against month, averages, who owes what): one SQLite SELECT on spends(id, day 'YYYY-MM-DD', month 'YYYY-MM', what, amount, currency, category, ledger, paid_by, note, source). ledger is '' when there is none, paid_by is 'user' for the user. Never add up different currencies: group by currency.",
+          "args": {
+            "sql": "required: the SELECT"
+          },
+          "example": {
+            "sql": "SELECT month, currency, SUM(amount) AS spent FROM spends WHERE category = 'Groceries' GROUP BY month, currency"
+          }
+        }
+      ],
+      "version": 1,
+      "file": "expenses.apk",
+      "size": 74348,
+      "sha256": "3f7ec31c13fac3d067f1536bc1bcc9011e55f3050f2d65eb2e296ebd0b7d716d"
+    }
+  ]
+}
