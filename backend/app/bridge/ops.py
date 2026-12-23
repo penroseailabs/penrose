@@ -25,7 +25,7 @@ import time
 
 from .chrome import CHROME, OPEN_WAIT
 from .devices import KEYS, DeviceError
-from .opscatalog import CATALOG, NOTIFIER, catalog_text, is_change  # noqa: F401
+from .opscatalog import CATALOG, NOTIFIER, SHARED, catalog_text, is_change, shared_file  # noqa: F401
 from .screen import devtools_handle, render
 
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+")
@@ -37,6 +37,7 @@ URI_SCHEMES = ("http", "https", "market", "geo", "mailto", "tel", "sms", "smsto"
 # is refused. These never open, whatever declares them: they carry a file, another app's data, code or a whole
 # intent instead of an address.
 URI_REFUSED = ("intent", "android-app", "file", "content", "javascript", "data", "blob", "about", "view-source", "vbscript")
+MEDIA_FILES = "content://media/external/file"  # the phone's index of the files in its shared storage (open_file)
 URI_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]{0,63}")
 ACTIVITY = re.compile(r"\.?[A-Za-z_][\w$]*(\.[A-Za-z_][\w$]*)*")
 EXTRA_NAME = re.compile(r"[A-Za-z_][\w.]{0,63}")
@@ -672,6 +673,8 @@ class Ops:
         scheme = uri.split(":", 1)[0].lower() if ":" in uri else ""
         if len(uri) > 2000 or any(c in uri for c in "\n\r\0"):
             raise OpError("uri must be one line of at most 2000 characters")
+        if path := shared_file(uri):
+            return await self.open_file(path, op)
         if not URI_SCHEME.fullmatch(scheme) or scheme in URI_REFUSED:
             raise OpError(f"uri must be a link: {', '.join(s + ':' for s in URI_SCHEMES)} or an installed app's own "
                           "link scheme" + (f"; {scheme}: links are never opened" if scheme in URI_REFUSED else ""))
@@ -698,6 +701,33 @@ class Ops:
         if web:
             return await self.opened_web(uri, before, chrome, out)
         return {"summary": f"opened {uri[:100]}{where}"}
+
+    async def open_file(self, path, op):
+        """A file in the phone's shared storage, in the app that opens its type (or `package`): what a tap on it in
+        the Files app does, in one call."""
+        name, quoted = path.rsplit("/", 1)[-1], shlex.quote(path)
+        real = path.replace(SHARED, "/storage/emulated/0/", 1).replace("'", "''")
+        where = shlex.quote(f"_data='{real}'")
+        find = f"[ -f {quoted} ] && content query --uri {MEDIA_FILES} --projection _id:mime_type --where {where}"
+        listed = re.compile(r"_id=(\d+), mime_type=(\S+)")
+        out = await self.sh(find)
+        if not out:
+            raise OpError(f"there is no file {path} on the phone: check its name with ls")
+        if not (found := listed.search(out)):  # a file the media index has not seen yet
+            await self.sh(f"content call --uri content://media --method scan_file --arg {quoted}")
+            if not (found := listed.search(await self.sh(find))):
+                raise OpError(f"{name} is on the phone, but Android does not list it for apps: open it in the Files app")
+        kind = found.group(2) if "/" in found.group(2) else "*/*"
+        target = f" -p {package_of(op)}" if op.get("package") else ""
+        out = await self.sh(f"am start -W -a android.intent.action.VIEW -d {MEDIA_FILES}/{found.group(1)} "
+                            f"-t {shlex.quote(kind)} --grant-read-uri-permission{target}", timeout=30)
+        if re.search(r"Error|Exception|No activities found|aborted", out):
+            raise OpError(f"no installed app opens {name} ({kind})" + (f" in {op['package']}" if target else ""))
+        started = re.search(r"^Activity: ([\w.]+)/", out, re.M)
+        taker = started.group(1) if started else ""
+        if taker == "android":  # Android's "Open with" list
+            return {"summary": f"opened {name}: several apps can show it, and the screen asks which"}
+        return {"summary": f"opened {name}" + (f" in {taker}" if taker else ""), **({"app": taker} if taker else {})}
 
     async def opened_web(self, uri, before, chrome, out):
         """An http(s) link: Android gives it to an app that has claimed the site's links (a shop's app, Drive), else to

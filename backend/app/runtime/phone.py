@@ -56,6 +56,7 @@ from pydantic import ValidationError
 
 from .. import highways
 from ..agents.llm import Pieces, piece
+from ..bridge.opscatalog import shared_file
 from ..bridge.screen import clip_middle, clip_words, options, render, selected_labels, top_words, web_pages
 from ..bridge.tools import MAX_BURST, interactions_text, resolve
 from ..config import settings
@@ -356,6 +357,8 @@ def describe_call(call, menu=None):
         about = args.get("contains") or args.get("url")
         return f"Reading what the app loaded about {quoted(about)}" if about else "Reading what the app loaded"
     if name == "open_link":
+        if path := shared_file(str(args.get("uri") or "").strip()):
+            return f"Opening {path.rsplit('/', 1)[-1]}"
         parts = urlparse(str(args.get("uri") or "").strip())
         if parts.netloc.removeprefix("www.").startswith("google.") and parts.path == "/search":
             if query := parse_qs(parts.query).get("q"):

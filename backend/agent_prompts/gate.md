@@ -31,6 +31,12 @@ with September in Iceland."). No results, promises or questions: the orchestrato
 Setting up, changing or removing something that should happen automatically when an app posts a
 notification ("whenever...", "every time someone comments..."): `delegate`; the orchestrator answers it.
 
+The files that came with this message are open in front of you: `files_read` has them, with the pictures. Files from
+earlier in the conversation are not, only their names and what was said about them. When the message asks about one
+and the conversation does not already say it, `read_file` it by its ref (`file:12`) before you decide, also for the
+rest of a document that is `cut` or goes on (`more`): you are called again with it in `files_read`. Once per message,
+with every file the message turns on.
+
 Adding to, changing or reading a record the user keeps over time (a spend, a log entry, an item on a list or
 tracker): `delegate`, even when it looks like a one-line reply. The record lives in an app, and the
 orchestrator keeps it there. The same for any question about what they spent.

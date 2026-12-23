@@ -2,8 +2,26 @@
 subagent's prompt, the API schema and the playground list are all built from. No dependencies, so
 every process (API, worker, gateway, playground) can import it. The implementations are in ops.py."""
 
+import re
+from urllib.parse import unquote
+
 # The notification listener (a service in the module's own APK) answers on this "process" name.
 NOTIFIER = "app.relay.bridge:notifications"
+
+# A file in the phone's shared storage (Download, DCIM, Documents) is opened by its path (ops.py open_file): Android
+# refuses file: links between apps, so it goes as its address in the phone's media index, with its type. Never an
+# app's own folder (Android/data), nor a path that climbs out.
+SHARED = "/sdcard/"
+SHARED_NAMES = re.compile(r"/(?:storage/(?:emulated/0|self/primary)|mnt/sdcard)/")
+
+
+def shared_file(uri):
+    """The path of a file in shared storage that `uri` names (a path, or a file:// link to one), or None."""
+    path = unquote(uri[7:]) if uri.lower().startswith("file://") else uri
+    path = SHARED_NAMES.sub(SHARED, path, count=1) if SHARED_NAMES.match(path) else path
+    folders = path.split("/")[2:]
+    ok = path.startswith(SHARED) and ".." not in folders and folders[0] != "Android" and folders[-1]
+    return path if ok else None
 
 # name: (parameters, what it does). The prompt and the playground list are built from this.
 CATALOG = {
@@ -22,7 +40,7 @@ CATALOG = {
     "geo": ("lat, lng", "Set the device's GPS position."),
     "launch": ("package [, shortcut]", "Open an installed app by package ID (no home screen, no icon hunting); with shortcut, at one of the shortcuts its icon offers (Orders, Cart, New timer), by its label."),
     "apps": ("query", "Find installed apps (with a launcher icon) by name or by part of the package ID (maps, amazon, twitter): names and package IDs, best match first, user-installed ones flagged."),
-    "open": ("uri [, package]", "Open a URL or deep link in an app: http, https, market, geo, mailto, tel, sms, or a scheme an installed app declares for links from outside (google.navigation:, an app's own)."),
+    "open": ("uri [, package]", "Open a URL or deep link in an app: http, https, market, geo, mailto, tel, sms, a scheme an installed app declares for links from outside (google.navigation:, an app's own), or the path of a file in the phone's shared storage (/sdcard/Download/...), in the app for its type."),
     "stop": ("package", "Force-stop an app (its data stays)."),
     "grant": ("package, permissions=[location|camera|microphone|contacts|calendar|notifications|phone|sms|media|storage|nearby_devices or android.permission.X]", "Grant runtime permissions, so no permission dialog appears."),
     "revoke": ("package, permissions=[...]", "Revoke runtime permissions."),

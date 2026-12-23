@@ -110,7 +110,7 @@ class AdbCommand(TurnTool):
             return "NOT RUN: adb forward and adb reverse are not available: work on the phone's screen."
         if FILE_TRANSFER.search(self.command) or subcommand in FILE_COMMANDS:
             return ("NOT RUN: adb push and adb pull are not available. Files the user uploaded are on the phone already, in "
-                    "Download/penrose (phone_files in your brief lists them); to read or use one, open it on the phone.")
+                    "Download/penrose (phone_files in your brief lists them); open_link with its path opens one.")
         if MOVES_PHONE.search(self.command) or subcommand in PHONE_COMMANDS:
             return ("NOT RUN: the phone, its location, settings, permissions and apps are the user's. Its position is the "
                     "user's real one (phone_location in your brief): never move it. Settings go through set_setting, "

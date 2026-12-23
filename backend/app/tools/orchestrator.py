@@ -420,6 +420,30 @@ def note_lines(text):
 PHONE_REF = re.compile(r"(file|image):\d+")
 
 
+class ReadFile(Tool):
+    """Open files of this chat and read them yourself, whatever their type: a photo or a clipped picture comes to you
+    as a picture, a document (PDF, Word, text, a file you wrote) as its text, a scanned PDF as pictures of its pages.
+    You are called again with them in `files_read`, for that one decision. Files that come with a message are open
+    already when you first read it."""
+
+    tool: Literal["read_file"] = "read_file"
+    files: list[str] = Field(
+        min_length=1, max_length=10,
+        description='The refs of the files and pictures to read: ["file:12"], ["image:601"].',
+    )
+    part: int = Field(default=1, ge=1, description="A long file comes in parts; `more` in `files_read` names the next one.")
+
+    def check(self, plan, state):
+        if any(not PHONE_REF.fullmatch(f.strip()) for f in self.files):
+            raise Rejected('Name each file or picture by its ref, like "file:12" or "image:601".')
+
+    def asked(self):
+        return [{"ref": f, "part": self.part} for f in dict.fromkeys(f.strip() for f in self.files)]
+
+    async def run(self, o):
+        o.read_file(self.asked())
+
+
 class PutOnPhone(Tool):
     """Put files on the phone, in its Downloads/penrose folder, so an app or the Files app can use them (a photo to
     post, a PDF to send, an APK to install, screenshots to share): files the user attached to this chat (`file:N`,
@@ -483,7 +507,7 @@ class WriteFile(Tool):
 SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
 
 # The tools whose answers the next decision reads: one turn may call several, and they run together.
-GATHER = (LookUp, Youtube, ReadMemory, UseApp)
+GATHER = (LookUp, Youtube, ReadMemory, ReadFile, UseApp)
 # A step on the phone: one in a turn, since what comes after it is decided from its report.
 STEPS = (RunStep, VerifyStep)
 # What hands the conversation back to the user: the last call of its turn.

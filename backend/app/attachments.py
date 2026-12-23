@@ -14,6 +14,7 @@ Photos and every app's picker find it.
 
 import asyncio
 import base64
+import codecs
 import io
 import json
 import re
@@ -32,9 +33,13 @@ CHUNK = 512 * 1024  # what the window sends at a time: raw, so about 700 KB as b
 READ_LIMIT = 25 * 1024 * 1024  # a photo or document penrose reads
 PHONE_LIMIT = 300 * 1024 * 1024  # a file put on the phone
 PARTIAL_DAYS = 1  # an upload nobody finished is dropped after this long
-TEXT_CHARS = 40_000  # what is read out of one document
-CONTEXT_CHARS = 24_000  # what the agents are given of the chat's documents together
-EXCERPT_CHARS = 2_000  # of a document that no longer fits whole
+TEXT_CHARS = 40_000  # what is kept of one document's text, to list it and to print it
+EXCERPT_CHARS = 2_000  # of each of the chat's documents, in every decision; the rest is read by opening it (`opened`)
+READ_CHARS = 24_000  # one part of a document an agent opens; the files that come with a message share one
+SCAN_PAGES = 5  # one part of a PDF that is pictures of pages (a scan)
+# What one request to a model can carry: pictures past these are left for a call of their own, and the agent is told.
+PICTURES_AT_ONCE = 10
+PICTURE_BYTES_AT_ONCE = 20_000_000
 MAX_FILES = 10  # on one message
 PHONE_FOLDER = "/sdcard/Download/penrose"
 # A photo penrose reads is kept as sharp as a model can read it: small print in a screenshot or on a document is
@@ -79,7 +84,7 @@ PAGE_WITH_PICTURES_BYTES = PDF_BYTES  # the card that saves a page gets it whole
 
 # What an agent is told once a message puts files on the phone: where the folder is in Files.
 FILES_HINT = (
-    "The Files app opens at that folder with: adb shell am start -a android.intent.action.VIEW -t vnd.android.document/"
+    "On the phone, open_link with that path opens the file in its app. The Files app opens at the folder with: adb shell am start -a android.intent.action.VIEW -t vnd.android.document/"
     "directory -d content://com.android.externalstorage.documents/document/primary%3ADownload%2Fpenrose"
 )
 
@@ -213,7 +218,7 @@ def write(store, chat_id, name, text, printed=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode("utf-8") if printed is None else printed)
     row = keep(store, chat_id, path, name, WRITTEN_MIMES.get(extension(name), "text/plain"), "document", WRITTEN)
-    update(store, row["id"], {"text": text[:TEXT_CHARS]})
+    update(store, row["id"], {"text": text})  # whole: it is what the file is written again from
     return get(store, row["id"])
 
 
@@ -380,21 +385,15 @@ def title_of(content, rows):
 
 
 def sent_documents(store, chat_id):
-    """The text of the chat's documents for the agents: newest in full while it fits, the rest by excerpt. The
-    user's, and the files penrose wrote (`write`), marked `written_by_you`."""
+    """The chat's documents for the agents, in every decision: each one's text when it is short, else how it begins,
+    marked `cut` (the whole is read by opening it, `opened`). The user's, and the files penrose wrote (`write`),
+    marked `written_by_you`."""
     rows = store.rows(
-        "SELECT id,name,note,text,purpose FROM attachments WHERE chat_id=? AND purpose IN ('read','written') "
-        "AND kind='document' AND sent=1 AND text<>'' ORDER BY id DESC", (chat_id,))
-    out, budget = [], CONTEXT_CHARS
-    for row in rows:
-        text = row["text"]
-        if len(text) > budget:
-            text = text[: max(EXCERPT_CHARS, budget)]
-        budget = max(0, budget - len(text))
-        out.append({"ref": f"file:{row['id']}", "name": row["name"], "text": text,
-                    **({"written_by_you": True} if row["purpose"] == WRITTEN else {}),
-                    **({"cut": True} if len(text) < len(row["text"]) else {})})
-    return out[::-1]
+        "SELECT id,name,substr(text,1,?) AS text,length(text) AS chars,purpose FROM attachments WHERE chat_id=? AND "
+        "purpose IN ('read','written') AND kind='document' AND sent=1 AND text<>'' ORDER BY id", (EXCERPT_CHARS, chat_id))
+    return [{"ref": f"file:{row['id']}", "name": row["name"], "text": row["text"],
+             **({"written_by_you": True} if row["purpose"] == WRITTEN else {}),
+             **({"cut": True} if row["chars"] > EXCERPT_CHARS else {})} for row in rows]
 
 
 def phone_files(store, chat_id):
@@ -404,19 +403,103 @@ def phone_files(store, chat_id):
         (chat_id,))]
 
 
-def images_of(store, ids):
-    """The JPEGs of the photos among files `ids` that are for reading, for a model to look at."""
+# A file an agent reads is opened for one decision and then put away: the ones that come with a message as it arrives,
+# any other when the agent asks (the orchestrator's read_file). The models' APIs differ in the files they take (PDFs on
+# some, Word on others), and all of them take text and pictures, so every type comes down to those two here: a photo is
+# a picture, a document is its text, a scan is pictures of its pages. A new type to read is one more case in `part_of`.
+
+
+def arrived(store, ids):
+    """What to open of the files `ids` that a message brought for reading: [{"ref", "part", "chars"}]. Documents that
+    come together share READ_CHARS."""
     if not ids:
         return []
-    rows = store.rows(f"SELECT id,path FROM attachments WHERE id IN ({','.join('?' for _ in ids)}) AND purpose='read' "
-                      "AND kind='image' AND done=1 ORDER BY id", list(ids))
-    out = []
-    for row in rows:
+    rows = store.rows(f"SELECT id,kind FROM attachments WHERE id IN ({','.join('?' for _ in ids)}) AND purpose='read' "
+                      "AND done=1 ORDER BY id", list(ids))
+    documents = sum(r["kind"] == "document" for r in rows)
+    return [{"ref": ref(r), "part": 1, "chars": max(EXCERPT_CHARS, READ_CHARS // max(1, documents))} for r in rows]
+
+
+def clip(store, chat_id, n):
+    """The picture `image:n` a subagent clipped in this chat, as image bytes, or None."""
+    rows = store.rows("SELECT jpeg FROM images WHERE id=? AND kind='clip' AND run_id IN "
+                      "(SELECT id FROM runs WHERE chat_id=?)", (n, chat_id))
+    return rows[0]["jpeg"] if rows else None
+
+
+def opened(store, chat_id, asked):
+    """The files `asked` ([{"ref", "part"}]) opened for a model: (the pictures to send, as JPEGs, and an entry for
+    each file: its text, or which of the pictures are its own, `more` when it goes on, `not_read` with why when it
+    cannot be read)."""
+    jpegs, entries, size = [], [], 0
+    for ask in asked:
+        entry = {"ref": ask["ref"]}
+        entries.append(entry)
+        part = ask.get("part") or 1
+        if part > 1:
+            entry["part"] = part
         try:
-            out.append(Path(row["path"]).read_bytes())
-        except OSError:
+            name, text, pictures, more = part_of(store, chat_id, ask["ref"], part, ask.get("chars") or READ_CHARS)
+        except Rejected as exc:
+            entry["not_read"] = str(exc)
             continue
-    return out
+        except Exception:  # a file its reader cannot take apart: broken, or locked with a password
+            entry["not_read"] = "it could not be opened: it is damaged, or needs a password"
+            continue
+        entry["name"] = name
+        heavier = size + sum(map(len, pictures))
+        if jpegs and pictures and (len(jpegs) + len(pictures) > PICTURES_AT_ONCE or heavier > PICTURE_BYTES_AT_ONCE):
+            entry["not_read"] = "too many pictures to look at together: read this one in a turn of its own"
+            continue
+        if pictures:
+            first, size = len(jpegs) + 1, heavier
+            jpegs += pictures
+            entry["pictures"] = f"picture {first}" if len(pictures) == 1 else f"pictures {first} to {len(jpegs)}"
+        if text:
+            entry["text"] = text
+        if more:
+            entry["more"] = ("it goes on: read_file opens it whole" if ask.get("chars", READ_CHARS) < READ_CHARS
+                             else f"it goes on: read_file with part {part + 1}")
+    return jpegs, entries
+
+
+def part_of(store, chat_id, ref, part, chars):
+    """One part of a file of this chat: (name, text, pictures as JPEGs, whether it goes on). Raises Rejected, in words
+    the agent reads."""
+    kind, _, n = ref.partition(":")
+    if kind not in ("file", "image") or not n.isdecimal():
+        raise Rejected('name a file by its ref, like "file:12"')
+    if kind == "image":
+        if not (data := clip(store, chat_id, int(n))):
+            raise Rejected("this chat has no such picture")
+        return ref, "", [data], False
+    rows = store.rows("SELECT * FROM attachments WHERE id=? AND chat_id=? AND done=1", (int(n), chat_id))
+    if not rows:
+        raise Rejected("this chat has no such file")
+    row = rows[0]
+    path, start = Path(row["path"] or ""), (part - 1) * chars
+    if row["purpose"] != WRITTEN and not path.is_file():
+        raise Rejected("the file is no longer on the computer")
+    if row["kind"] == "image":
+        found = jpeg_of(path.read_bytes())  # one kept for reading is the size already: it comes back as it is
+        if not found:
+            raise Rejected("it is not a picture that can be opened")
+        return row["name"], "", [found[0]], False
+    if row["purpose"] == WRITTEN:
+        text = row["text"]
+    elif row["kind"] == "document":
+        text = read_document(path, start + chars + 1)[0]
+    else:
+        raise Rejected("this type of file has no text or picture to read. An app on the phone may open it: a step "
+                       "does, with open_link and its path")
+    if not text and extension(path.name) == ".pdf":
+        pictures, more = scan_pages(path, (part - 1) * SCAN_PAGES)
+        if not pictures:
+            raise Rejected(f"there is no part {part}" if part > 1 else "it has no text and no pictures of its pages")
+        return row["name"], "", pictures, more
+    if not text[start:]:
+        raise Rejected(f"there is no part {part}" if part > 1 else "it is empty")
+    return row["name"], text[start:start + chars], [], len(text) > start + chars
 
 
 def codes_of(store, ids):
@@ -467,13 +550,23 @@ def qr_codes(data):
 def jpeg_of(data):
     """A photo as a JPEG for the chat and the models, turned the way it is meant to be seen and no larger than the
     models read at full detail (PHOTO_SIDE): (bytes, (w, h)), or None when it is not a picture."""
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     try:
         original = Image.open(io.BytesIO(data))
         if (original.format == "JPEG" and original.mode == "RGB" and max(original.size) <= PHOTO_SIDE
                 and len(data) <= PHOTO_BYTES and original.getexif().get(0x0112, 1) == 1):
             return data, original.size  # already a right-way-up JPEG of a good size: re-encoding would only lose detail
+    except Exception:
+        return None
+    return as_jpeg(original)
+
+
+def as_jpeg(original):
+    """`jpeg_of` for a picture Pillow has open."""
+    from PIL import Image, ImageOps
+
+    try:
         image = ImageOps.exif_transpose(original)
         if image.mode in ("RGBA", "LA", "P"):
             image = image.convert("RGBA")
@@ -525,8 +618,31 @@ def docx_text(path):
     return "\n".join(paragraphs)
 
 
-def pdf_text(path):
-    """(text, pages); text is "" for a PDF that holds none (a scan)."""
+def scan_pages(path, start):
+    """The pages of a PDF that holds no text, from page `start` (0 is the first), SCAN_PAGES of them: (a JPEG of each,
+    whether there are more). A scanned page is one picture that fills it: the largest on the page."""
+    from pypdf import PdfReader
+
+    pages, out = PdfReader(str(path)).pages, []
+    for page in pages[start:start + SCAN_PAGES]:
+        found = []
+        for name in page.images.keys():
+            try:
+                found.append(page.images[name].image)
+            except Exception:  # a kind of picture pypdf cannot decode
+                continue
+        found = [image for image in found if image is not None]
+        if found:
+            picture = max(found, key=lambda image: image.width * image.height)
+            if page.rotation % 360:
+                picture = picture.rotate(-page.rotation, expand=True)
+            if jpeg := as_jpeg(picture):
+                out.append(jpeg[0])
+    return out, len(pages) > start + SCAN_PAGES
+
+
+def pdf_text(path, chars=TEXT_CHARS):
+    """(text, pages): the first `chars` or so of its text, "" for a PDF that holds none (a scan)."""
     try:
         from pypdf import PdfReader
     except ImportError:
@@ -535,24 +651,27 @@ def pdf_text(path):
     pages = []
     for page in reader.pages:
         pages.append(page.extract_text() or "")
-        if sum(len(p) for p in pages) > TEXT_CHARS:
+        if sum(len(p) for p in pages) > chars:
             break
     return "\n\n".join(p.strip() for p in pages if p.strip()), len(reader.pages)
 
 
-def read_document(path):
-    """(text, a few words on what it is) of a document at `path`."""
+def read_document(path, chars=TEXT_CHARS):
+    """(the first `chars` of its text, a few words on what it is) of a document at `path`."""
     ext = extension(path.name.removesuffix(".part"))
     if ext == ".pdf":
-        text, pages = pdf_text(path)
+        text, pages = pdf_text(path, chars)
         label = f"PDF, {pages} page{'s' if pages != 1 else ''}"
-        return text[:TEXT_CHARS], label if text else f"{label}, no text in it (a scan)"
+        return text[:chars], label if text else f"{label}, no text in it (a scan)"
     if ext == ".docx":
-        return docx_text(path)[:TEXT_CHARS], "Word document"
-    data = path.read_bytes()[: TEXT_CHARS * 4]
+        return docx_text(path)[:chars], "Word document"
+    size = READ_LIMIT if ext in (".html", ".htm") else chars * 4  # a page's text is a small part of it
+    with open(path, "rb") as f:
+        data = f.read(size)
     for encoding in ("utf-8", "utf-16", "cp1252"):
         try:
-            text = data.decode(encoding)
+            # The last character may be cut in two where the reading stopped: that is no other encoding.
+            text = codecs.getincrementaldecoder(encoding)().decode(data, final=len(data) < size)
             break
         except UnicodeDecodeError:
             continue
@@ -561,7 +680,7 @@ def read_document(path):
     if ext in (".html", ".htm"):
         text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.S | re.I)
         text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))
-    return text[:TEXT_CHARS], "text file" if ext in TEXT_EXTENSIONS else "document"
+    return text[:chars], "text file" if ext in TEXT_EXTENSIONS else "document"
 
 
 def finish(store, row):

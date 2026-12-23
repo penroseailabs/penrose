@@ -37,6 +37,7 @@ from ..tools.orchestrator import (
     GATHER,
     STEPS,
     NoteToSelf,
+    ReadFile,
     RememberFindings,
     RunStep,
     SetPlan,
@@ -268,6 +269,11 @@ class Orchestrator:
             context["pictures"] = state["pictures"]
         if not state["plan"] and (previous := self.runner.previous_task(state)):
             context["previous_task"] = previous
+        # The files that came with the message, and the ones it asked to read: in front of it for this decision only.
+        pictures, files = await self.runner.open_files(state)
+        if files:
+            context["files_read"] = files
+        in_front = {(f["ref"], f.get("part", 1)) for f in files if not f.keys() & {"not_read", "more"}}
         context.update({
             "trigger": trigger,
             "new_user_messages": state.get("inbox", []),
@@ -284,6 +290,9 @@ class Orchestrator:
         def check(turn):
             moves = [a for a in turn.actions if not isinstance(a, NoteToSelf)]
             plans = [a for a in moves if isinstance(a, SetPlan)]
+            if moves and all(isinstance(a, ReadFile) and {(f.strip(), a.part) for f in a.files} <= in_front for a in moves):
+                raise Rejected("These files are open in front of you now (`files_read`, and the pictures with it): decide "
+                               "from them. read_file opens them again only beside a call whose result you need them with.")
             if plans and all(isinstance(a, (SetPlan, RememberFindings)) for a in moves):
                 # A new plan with nothing to start: start its first step, which is what a plan begins with.
                 # Findings kept beside the plan (remember) leave nothing the step waits for. A file put on the
@@ -332,10 +341,8 @@ class Orchestrator:
             try:
                 # A message the user sends while it thinks overtakes the decision: it starts over with the
                 # message (a few times at most, so a stream of messages still ends in a decision).
-                photos = attachments.images_of(self.runner.store, state.get("attached"))
                 turn = await self.runner.call(state, ORCHESTRATOR, context, check=check, heeds=restarts < MAX_RESTARTS,
-                                              hold=self.hold, images=photos or None)
-                state.pop("attached", None)  # looked at: the next decision does not carry them again
+                                              hold=self.hold, images=pictures or None)
                 self.hold = None
                 break
             except NewMessage:
@@ -377,6 +384,8 @@ class Orchestrator:
             return turn
         for message in state.get("inbox", []):
             log(state, f"user: {message}")
+        state.pop("attached", None)  # read: the next decision does not carry the files again
+        state.pop("reading", None)
         self.heard, state["inbox"] = state.get("inbox", []), []
         for note in state.pop("notifications", []):
             log(state, f"notification: {note}")
@@ -623,6 +632,14 @@ class Orchestrator:
         state["trigger"] = "memories_read"
         log(state, "read memories: " + ", ".join(names))
 
+    def read_file(self, asked):
+        """Open these files ([{"ref", "part"}]) for the next decision (`files_read`, Runner.open_files). The journal
+        says so, so a later turn knows the file was read and that what it held is in the notes."""
+        state = self.state
+        state["reading"] = [a for a in state.get("reading", []) if a not in asked] + asked
+        state["trigger"] = "files_read"
+        log(state, "opened to read: " + ", ".join(a["ref"] + (f" part {a['part']}" if a["part"] > 1 else "") for a in asked))
+
     def note(self, notes):
         """Keep the orchestrator's notes to itself: every later decision of the task reads them (`notes`), and so
         does the task that follows it in the chat (Runner.previous_task). Not in the journal, which says what
@@ -698,9 +715,7 @@ class Orchestrator:
         state, store = self.state, self.runner.store
         kind, n = ref.split(":")
         if kind == "image":
-            rows = store.rows("SELECT jpeg FROM images WHERE id=? AND kind='clip' AND run_id IN "
-                              "(SELECT id FROM runs WHERE chat_id=?)", (int(n), state["chat_id"]))
-            return rows[0]["jpeg"] if rows else None
+            return attachments.clip(store, state["chat_id"], int(n))
         rows = store.rows("SELECT path FROM attachments WHERE id=? AND chat_id=? AND kind='image' AND done=1",
                           (int(n), state["chat_id"]))
         try:

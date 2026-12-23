@@ -30,6 +30,7 @@ from ..tools.orchestrator import (
     LookUp,
     NoteToSelf,
     PutOnPhone,
+    ReadFile,
     RememberFindings,
     RunStep,
     SetPlan,
@@ -175,6 +176,7 @@ def orchestrator_turn(text, calls):
         detail = (last.get("step") or "; ".join(str(q) for q in last.get("queries") or []) or last.get("search")
                   or ", ".join(str(n) for n in last.get("names") or [])
                   or ", ".join(str(v) for v in last.get("videos") or [])
+                  or ", ".join(str(f) for f in last.get("files") or [])
                   or ", ".join(str(c["action"]) for c in calls if c.get("tool") == "use_app" and c.get("action"))
                   or ("earlier conversations " + ", ".join(str(c) for c in last["chats"]) if last.get("chats") else "")
                   or (steps[0].get("goal") if steps and isinstance(steps[0], dict) else "") or "")
@@ -258,14 +260,14 @@ class Agent:
 
 GATE = Agent(
     "Fast response", "gate", "fast",
-    tools=(Answer, Delegate, Recall, ReadMemory, UpdateMemory), voice=gate_voice, spoken=gate_spoken,
+    tools=(Answer, Delegate, Recall, ReadMemory, ReadFile, UpdateMemory), voice=gate_voice, spoken=gate_spoken,
     compose=gate_turn, calling=GATE_CALLING,
 )
 
 ORCHESTRATOR = Agent(
     "Orchestrator", "orchestrator", "heavy",
     tools=(SetPlan, RememberFindings, WriteFile, PutOnPhone, NoteToSelf, RunStep, VerifyStep, AskUser, Finish, LookUp,
-           UseApp, ReadMemory, Youtube),
+           UseApp, ReadMemory, ReadFile, Youtube),
     turn=OrchestratorTurn, max_actions=5,
     voice=orchestrator_voice, spoken=orchestrator_spoken, notes=orchestrator_notes,
     compose=orchestrator_turn, calling=ORCHESTRATOR_CALLING,

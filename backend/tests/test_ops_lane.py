@@ -2,6 +2,7 @@
 them (open_app, set_setting... in app/bridge/tools.py), and notifications as events."""
 
 import re
+import shlex
 
 import pytest
 from app.bridge import ops as ops_module
@@ -119,6 +120,49 @@ async def test_launch_starts_the_launcher_activity_and_reports_a_missing_app():
 @pytest.mark.parametrize("uri", ["javascript:alert(1)", "file:///data/data/x", "intent://x#Intent;end", "content://sms/inbox", "https://a.b\nam start x"])
 async def test_open_refuses_what_is_not_a_plain_link_before_asking_the_phone(uri):
     ops, phone = lane(screen_of("x"))
+    assert not (await ops.run({"op": "open", "uri": uri}))["ok"]
+    assert phone.adb.commands == []
+
+
+FOUND = {"content query": "Row: 0 _id=77, mime_type=application/pdf",
+         "am start": "Status: ok\nActivity: com.example.viewer/.Pdf"}
+
+
+@pytest.mark.parametrize("uri", ["/sdcard/Download/penrose/A menu.pdf", "file:///sdcard/Download/penrose/A%20menu.pdf",
+                                 "/storage/emulated/0/Download/penrose/A menu.pdf"])
+async def test_open_takes_a_file_on_the_phone_by_its_path_in_one_call(uri):
+    ops, phone = lane(screen_of("x"), replies=FOUND)
+    result = await ops.run({"op": "open", "uri": uri})
+    assert result["ok"] and result["summary"] == "opened A menu.pdf in com.example.viewer"
+    asked, started = phone.adb.shell_commands()
+    assert "[ -f '/sdcard/Download/penrose/A menu.pdf' ]" in asked and "/storage/emulated/0/Download/penrose/A menu.pdf" in asked
+    assert "-d content://media/external/file/77 -t application/pdf --grant-read-uri-permission" in started
+
+
+async def test_a_file_name_is_quoted_for_the_shell_and_for_the_media_index():
+    ops, phone = lane(screen_of("x"), replies=FOUND)
+    await ops.run({"op": "open", "uri": "/sdcard/Download/Ana's $(id).pdf"})
+    words = shlex.split(phone.adb.shell_commands()[0])
+    assert words[2] == "/sdcard/Download/Ana's $(id).pdf"
+    assert words[-1] == "_data='/storage/emulated/0/Download/Ana''s $(id).pdf'"
+
+
+async def test_a_file_that_cannot_be_opened_says_which_way_it_failed():
+    gone, _ = lane(screen_of("x"))
+    assert "there is no file" in (await gone.run({"op": "open", "uri": "/sdcard/Download/x.pdf"}))["error"]
+    unlisted, phone = lane(screen_of("x"), replies={"content query": "No result found."})
+    assert "does not list it" in (await unlisted.run({"op": "open", "uri": "/sdcard/Download/x.pdf"}))["error"]
+    assert any("scan_file" in c for c in phone.adb.shell_commands())  # indexed first, then asked again
+    nobody, _ = lane(screen_of("x"), replies={**FOUND, "am start": "Error: Activity not started, unable to resolve Intent"})
+    assert "no installed app opens x.pdf" in (await nobody.run({"op": "open", "uri": "/sdcard/Download/x.pdf"}))["error"]
+    several, _ = lane(screen_of("x"), replies={**FOUND, "am start": "Status: ok\nActivity: android/com.android.internal.app.ResolverActivity"})
+    assert "the screen asks which" in (await several.run({"op": "open", "uri": "/sdcard/Download/x.pdf"}))["summary"]
+
+
+@pytest.mark.parametrize("uri", ["/sdcard/Android/data/com.example/x", "/sdcard/Download/../Android/data/x", "/data/data/x", "/sdcard/",
+                                 "file:///sdcard/Download/%2e%2e/Android/x"])
+async def test_open_takes_no_path_outside_shared_storage(uri):
+    ops, phone = lane(screen_of("x"), replies=FOUND)
     assert not (await ops.run({"op": "open", "uri": uri}))["ok"]
     assert phone.adb.commands == []
 
@@ -833,7 +877,7 @@ async def test_a_link_scheme_opens_only_when_an_installed_app_declares_it_for_li
 
 
 @pytest.mark.parametrize("uri", ["android-app://com.example/x", "data:text/html,<b>x</b>", "blob:x", "about:blank",
-                                 "view-source:https://a.b", "FILE:///sdcard/x", "no scheme at all", "1x://y", ""])
+                                 "view-source:https://a.b", "FILE:///data/x", "no scheme at all", "1x://y", ""])
 async def test_some_links_never_open_whatever_declares_them(uri):
     ops, phone = lane(screen_of("x"), replies={"resolve-activity": "com.example/.Opens"})
     assert not (await ops.run({"op": "open", "uri": uri}))["ok"]

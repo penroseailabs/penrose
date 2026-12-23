@@ -11,6 +11,7 @@ from app import attachments, delivery
 from app.config import settings
 from app.errors import DeviceError
 from fakes import make_state, step_spec
+from PIL import Image
 from test_api import api_client
 
 
@@ -266,14 +267,15 @@ def test_a_queued_message_keeps_its_files_until_it_goes_out(store, monkeypatch):
     assert sent == [{"content": "then this", "attachments": json.dumps([photo])}]
 
 
-def test_the_orchestrator_is_shown_a_photo_once(store, monkeypatch):
+def test_a_photo_that_came_with_a_message_is_opened_as_a_picture(store, monkeypatch):
     chat(store)
     with api_client(store, monkeypatch) as client:
         photo = ready(client, "p.png", png(), mime="image/png")
         state = client.post("/api/chats/chat/messages", json={"content": "look", "attachments": [photo]}).json()
-    jpegs = attachments.images_of(store, state["attached"])
+    jpegs, files = attachments.opened(store, "chat", attachments.arrived(store, state["attached"]))
     assert len(jpegs) == 1 and jpegs[0][:2] == b"\xff\xd8"
-    assert attachments.images_of(store, []) == []
+    assert files == [{"ref": f"file:{photo}", "name": "p.png", "pictures": "picture 1"}]
+    assert attachments.arrived(store, []) == []
 
 
 def test_deleting_the_chat_deletes_its_files(store, monkeypatch):
@@ -325,7 +327,7 @@ def test_a_qr_code_upload_says_what_it_reads_and_the_task_is_told_it(store, monk
     assert f"📎 A QR code the user sent to open on the phone (file:{code}) says: https://example.com/menu." in state["request"]
     assert attachments.codes_of(store, state["attached"]) == [
         {"id": code, "ref": f"file:{code}", "text": "https://example.com/menu"}]
-    assert attachments.images_of(store, state["attached"]) == []  # what it says is in the words, not a photo to look at
+    assert attachments.arrived(store, state["attached"]) == []  # what it says is in the words, not a photo to look at
 
 
 async def test_a_qr_code_is_opened_on_the_phone_once_and_the_phone_let_go(store, monkeypatch):
@@ -488,6 +490,10 @@ async def test_the_gate_and_orchestrator_see_the_photo_and_the_document_and_can_
     gate, orchestrator = model.calls[0], next(c for c in model.calls if c["agent"] == "Orchestrator")
     assert [len(c["images"]) for c in (gate, orchestrator)] == [1, 1]  # shown once, to each that decides
     assert orchestrator["context"]["attached_files"] == [{"ref": f"file:{doc}", "name": "notes.txt", "text": "the code is 4821"}]
+    for call in (gate, orchestrator):  # and which picture is which file, with the document's text
+        assert call["context"]["files_read"] == [
+            {"ref": f"file:{photo}", "name": "p.png", "pictures": "picture 1"},
+            {"ref": f"file:{doc}", "name": "notes.txt", "text": "the code is 4821"}]
     assert "attached" not in store.load(state["id"])  # looked at: not carried to the next decision
     journal = [j["line"] for j in store.load(state["id"])["journal"]]
     assert f"put file:{photo} (p.png) on the phone: /sdcard/Download/penrose/p.jpg" in journal
@@ -877,3 +883,180 @@ async def test_a_pdf_that_cannot_be_printed_is_not_kept_and_the_journal_says_why
     assert store.rows("SELECT id FROM messages WHERE source='File'") == []
     line = next(j["line"] for j in store.load(state["id"])["journal"] if j["line"].startswith("could not write"))
     assert line.startswith("could not write Jordan Avery resume.pdf: ") and said in line
+
+
+# --- reading a file again: open it, whatever its type ----------------------------------------------------------------
+
+
+def pdf_of_pictures(*sizes, rotate=0):
+    """A scan: a PDF whose pages are one picture each, with no text."""
+    from pypdf import PdfReader, PdfWriter
+
+    out = io.BytesIO()
+    pages = [Image.new("RGB", size, (200, 200, 200)) for size in sizes]
+    pages[0].save(out, "PDF", save_all=True, append_images=pages[1:])
+    if not rotate:
+        return out.getvalue()
+    writer = PdfWriter()
+    for page in PdfReader(out).pages:
+        writer.add_page(page.rotate(rotate))
+    turned = io.BytesIO()
+    writer.write(turned)
+    return turned.getvalue()
+
+
+def kept(store, tmp_path, name, data, kind="document", purpose="read", mime=""):
+    path = tmp_path / f"{len(list(tmp_path.iterdir()))}-{name}"
+    path.write_bytes(data)
+    return attachments.ref(attachments.keep(store, "chat", path, name, mime, kind, purpose))
+
+
+def read(store, *refs, part=1):
+    return attachments.opened(store, "chat", [{"ref": r, "part": part} for r in refs])
+
+
+async def test_a_photo_read_once_is_opened_again_by_its_ref_beside_the_look_up_that_needs_it(store, monkeypatch):
+    from fakes import FakeDevices, Script, finish, orch, runner_for
+
+    chat(store)
+    store.execute("DELETE FROM runs")
+    with api_client(store, monkeypatch) as client:
+        photo = ready(client, "receipt.png", png(), mime="image/png")
+        state = client.post("/api/chats/chat/messages", json={"content": "log this", "attachments": [photo]}).json()
+    again = {"tool": "read_file", "files": [f"file:{photo}"]}
+    look = {"tool": "look_up", "queries": ["exchange rate"]}
+    turns = [
+        orch(again),  # refused: the photo is open in front of it
+        orch(look, again),  # with a call whose answer it wants beside the photo: taken
+        orch(look),
+        orch(again),  # and later, by itself
+        orch(finish("Logged.")),
+    ]
+    model = Script(Orchestrator=turns)
+    await runner_for(store, model, devices=FakeDevices()).run(store.load(state["id"]))
+    calls = [c for c in model.calls if c["agent"] == "Orchestrator"]
+    assert [len(c["images"] or []) for c in calls] == [1, 1, 1, 0, 1]
+    assert "open in front of you now" in calls[1]["context"]["rejected_decision"]
+    assert calls[2]["context"]["files_read"] == [{"ref": f"file:{photo}", "name": "receipt.png", "pictures": "picture 1"}]
+    assert "files_read" not in calls[3]["context"]  # one decision, then put away
+    assert calls[4]["context"]["trigger"] == "files_read"
+    after = store.load(state["id"])
+    assert "reading" not in after and any(j["line"] == f"opened to read: file:{photo}" for j in after["journal"])
+
+
+async def test_a_turn_that_only_keeps_a_note_still_has_the_files_in_front_of_it(store, monkeypatch):
+    from fakes import FakeDevices, Script, finish, orch, runner_for
+
+    chat(store)
+    store.execute("DELETE FROM runs")
+    with api_client(store, monkeypatch) as client:
+        photo = ready(client, "p.png", png(), mime="image/png")
+        state = client.post("/api/chats/chat/messages", json={"content": "look", "attachments": [photo]}).json()
+    model = Script(Orchestrator=[orch({"tool": "note", "notes": ["a photo of a receipt"]}), orch(finish("Done."))])
+    await runner_for(store, model, devices=FakeDevices()).run(store.load(state["id"]))
+    assert [len(c["images"] or []) for c in model.calls if c["agent"] == "Orchestrator"] == [1, 1]
+
+
+def test_a_long_document_is_listed_by_how_it_begins_and_read_in_parts(store, tmp_path):
+    chat(store)
+    text = "".join(f"line {n}\n" for n in range(9000))
+    assert len(text) > attachments.TEXT_CHARS
+    long = attachments.write(store, "chat", "log.txt", text)
+    short = attachments.write(store, "chat", "short.txt", "four words are here")
+    listed = attachments.sent_documents(store, "chat")
+    assert [(d["ref"], len(d["text"]), d.get("cut")) for d in listed] == [
+        (attachments.ref(long), attachments.EXCERPT_CHARS, True), (attachments.ref(short), 19, None)]
+    # Nothing is lost past what the list shows, for a file penrose wrote and for one the user gave.
+    for ref in (attachments.ref(long), kept(store, tmp_path, "log.txt", text.encode())):
+        whole, part, more = "", 1, True
+        while more:
+            _, [entry] = read(store, ref, part=part)
+            whole, part, more = whole + entry["text"], part + 1, "more" in entry
+            assert not more or entry["more"] == f"it goes on: read_file with part {part}"
+        assert whole == text
+        assert read(store, ref, part=part)[1][0]["not_read"] == f"there is no part {part}"
+
+
+def test_documents_that_come_together_share_one_part(store, monkeypatch):
+    chat(store)
+    with api_client(store, monkeypatch) as client:
+        ids = [ready(client, f"{n}.txt", b"x" * 20_000) for n in range(3)]
+    _, files = attachments.opened(store, "chat", attachments.arrived(store, ids))
+    assert [len(f["text"]) for f in files] == [8000] * 3
+    assert all(f["more"] == "it goes on: read_file opens it whole" for f in files)
+
+
+def test_a_scanned_pdf_is_read_as_pictures_of_its_pages(store, tmp_path):
+    chat(store)
+    pages = attachments.SCAN_PAGES + 2
+    scan = kept(store, tmp_path, "scan.pdf", pdf_of_pictures(*[(300, 400)] * pages))
+    jpegs, [entry] = read(store, scan)
+    assert len(jpegs) == attachments.SCAN_PAGES and all(j[:2] == b"\xff\xd8" for j in jpegs)
+    assert entry["pictures"] == f"pictures 1 to {attachments.SCAN_PAGES}" and entry["more"].endswith("part 2")
+    jpegs, [entry] = read(store, scan, part=2)
+    assert len(jpegs) == 2 and "more" not in entry
+    assert read(store, scan, part=3)[1][0]["not_read"] == "there is no part 3"
+    turned, _ = read(store, kept(store, tmp_path, "turned.pdf", pdf_of_pictures((300, 400), rotate=90)))
+    assert Image.open(io.BytesIO(turned[0])).size == (400, 300)
+
+
+def test_every_kind_of_file_opens_the_same_way_or_says_why_not(store, tmp_path):
+    chat(store)
+    clip = store.image("run", "s1", a_jpeg(), kind="clip", caption="Order")
+    refs = [
+        f"image:{clip}",
+        kept(store, tmp_path, "menu.docx", docx("Soup 4 dollars")),
+        kept(store, tmp_path, "photo.png", png(), kind="image", purpose="phone"),  # put on the phone by the user
+        kept(store, tmp_path, "app.apk", b"PK", kind="file", purpose="phone"),
+        kept(store, tmp_path, "broken.pdf", b"%PDF-1.4 nothing"),
+        "file:999", "image:999",
+    ]
+    jpegs, files = read(store, *refs)
+    assert [f["ref"] for f in files] == refs and len(jpegs) == 2
+    assert files[0]["pictures"] == "picture 1" and "Soup 4 dollars" in files[1]["text"] and files[2]["pictures"] == "picture 2"
+    assert "open_link" in files[3]["not_read"] and "could not be opened" in files[4]["not_read"]
+    assert files[5]["not_read"] == "this chat has no such file" and files[6]["not_read"] == "this chat has no such picture"
+    store.execute("INSERT INTO chats(id,title,created) VALUES ('other','x',0)")
+    assert attachments.opened(store, "other", [{"ref": refs[1]}])[1][0]["not_read"] == "this chat has no such file"
+
+
+def test_more_pictures_than_a_request_carries_are_left_for_another_turn(store, tmp_path):
+    chat(store)
+    refs = [kept(store, tmp_path, f"{n}.png", png(), kind="image") for n in range(attachments.PICTURES_AT_ONCE + 1)]
+    jpegs, files = read(store, *refs)
+    assert len(jpegs) == attachments.PICTURES_AT_ONCE and "in a turn of its own" in files[-1]["not_read"]
+
+
+def test_text_cut_inside_a_character_keeps_its_encoding(tmp_path):
+    path = tmp_path / "menu.txt"
+    path.write_bytes(("a" + "\u20ac" * 5000).encode("utf-8"))
+    assert attachments.read_document(path, 1000)[0] == "a" + "\u20ac" * 999
+
+
+async def test_the_gate_opens_a_file_from_earlier_in_the_chat_and_answers_from_it(store, monkeypatch):
+    from fakes import FakeDevices, Script, finish, orch, runner_for
+
+    chat(store)
+    store.execute("DELETE FROM runs")
+    with api_client(store, monkeypatch) as client:
+        photo = ready(client, "receipt.png", png(), mime="image/png")
+        client.post("/api/chats/chat/messages", json={"content": "what's the total?", "attachments": [photo]})
+        store.execute("DELETE FROM runs")
+        state = client.post("/api/chats/chat/messages", json={"content": "and when was it printed?"}).json()
+    read_it = {"actions": [{"tool": "read_file", "files": [f"file:{photo}"]}]}
+
+    async def run(last):
+        model = Script(**{"Fast response": lambda context, n: read_it if n == 0 else {"actions": [last]},
+                          "Orchestrator": [orch(finish("Done."))]})
+        await runner_for(store, model, devices=FakeDevices()).run(store.load(state["id"]))
+        return model.calls
+
+    calls = await run({"tool": "answer", "text": "At 7:42 PM."})
+    assert [len(c["images"] or []) for c in calls[:2]] == [0, 1]  # not in front of it until it asks
+    assert calls[1]["context"]["files_read"] == [{"ref": f"file:{photo}", "name": "receipt.png", "pictures": "picture 1"}]
+    assert "reading" not in store.load(state["id"])
+
+
+def test_a_file_named_by_its_name_is_told_to_use_its_ref(store):
+    chat(store)
+    assert "by its ref" in read(store, "receipt.png")[1][0]["not_read"]

@@ -31,6 +31,7 @@ from ..store import HALTED
 # A run in one of these states gives up its phone to a run that needs it.
 from ..tools.gate import Answer
 from ..tools.memory import ReadMemory, UpdateMemory
+from ..tools.orchestrator import ReadFile
 from ..tools.recall import Recall, recalled, searched
 from . import pictures, related, sorting, title
 from .clock import local_clock
@@ -81,6 +82,10 @@ CAMERA_SHOWS = {
     "screen": "the user's shared screen, live",
 }
 CAMERA_EMPTY = "nothing: the user has put no photo, camera or screen on it"
+
+
+# What the gate may do once each before it decides: every one brings it something to read.
+GATE_READS = (Recall, ReadMemory, ReadFile, UpdateMemory)
 
 
 class Runner:
@@ -378,6 +383,16 @@ class Runner:
             **local_clock(self.store),
         }
 
+    async def open_files(self, state):
+        """The files a decision has in front of it: those the user's message just brought (`attached`) and those the
+        orchestrator asked to read (`reading`). (pictures for the model, entries for `files_read`)"""
+        reading = state.get("reading", [])
+        asked = [a for a in attachments.arrived(self.store, state.get("attached"))
+                 if a["ref"] not in {b["ref"] for b in reading}] + reading
+        if not asked:
+            return [], []
+        return await asyncio.to_thread(attachments.opened, self.store, state["chat_id"], asked)
+
     def category_of(self, chat_id):
         """The chat's category as the agents read it: {name, about}, without `about` when the user wrote none."""
         if not (found := self.store.chat_category(chat_id)):
@@ -506,13 +521,15 @@ class Runner:
         """The fast response agent's decision: True hands the message to the orchestrator; False means it was
         answered and the run is complete."""
         context = self.base_context(state)
-        photos = attachments.images_of(self.store, state.get("attached"))  # the model's API says if it cannot see them
+        photos, context["files_read"] = await self.open_files(state)  # the model's API says if it cannot see pictures
+        if not context["files_read"]:
+            del context["files_read"]
         turn = await self.call(state, GATE, context, images=photos or None)
         action = turn.actions[0]
-        # Each once: the gate searches earlier conversations, reads memories in full, or updates the memory, then
-        # decides.
+        # Each once: the gate searches earlier conversations, reads memories in full, opens files of the chat, or
+        # updates the memory, then decides.
         used = set()
-        while isinstance(action, (Recall, ReadMemory, UpdateMemory)) and type(action) not in used:
+        while isinstance(action, GATE_READS) and type(action) not in used:
             used.add(type(action))
             if isinstance(action, Recall):
                 context["recalled"] = recalled(self.store, action, state["chat_id"])
@@ -520,15 +537,19 @@ class Runner:
                                                             action.after, action.before))
             elif isinstance(action, ReadMemory):
                 context["memories_read"] = read(self.store, action.names)
+            elif isinstance(action, ReadFile):
+                state["reading"] = action.asked()  # handed over, the orchestrator has them in front of it too
+                photos, context["files_read"] = await self.open_files(state)
             else:
                 context["memory_updated"] = await remember_now(self, state, action.request)
             turn = await self.call(state, GATE, context, images=photos or None)
             action = turn.actions[0]
-        if isinstance(action, (Recall, ReadMemory, UpdateMemory)):
+        if isinstance(action, GATE_READS):
             action = None  # twice is not allowed: the orchestrator takes it from here
         state["route"] = {"orchestrate": not isinstance(action, Answer)}
         if isinstance(action, Answer):
             state.pop("attached", None)  # answered: nothing is left for the orchestrator to look at
+            state.pop("reading", None)
             state["status"] = "completed"
             self.emit(state, "completed", {"reply": action.text, "spoken": action.spoken})
             return False

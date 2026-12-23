@@ -108,15 +108,18 @@ TOOLS = [
     #      "Only call of its turn. Examples: list_apps(query=\"instacart\"); list_apps(query=\"doordash\").",
     #      {"query": {"type": "string", "description": "Part of a package ID or an app name."}}, ["query"]),
     tool("open_link",
-         "Open a URL or deep link in the app that handles it, in one call: deep links skip all searching and navigating. "
+         "Open a URL, a deep link or a file on the phone in the app that handles it, in one call: deep links skip all searching and navigating. "
          "market://details?id=PACKAGE lands on an app's Play Store page (then tap Install); https://... opens in the installed app that "
          "takes that site's links (a shop's app, YouTube, Drive), else in Chrome, and returns once the page has loaded; when you need the "
          "web page itself (to read it, or because the app is not set up), pass package=\"com.android.chrome\". geo:30.27,-97.74?q=pizza "
          "opens Maps; tel:, sms:, mailto: work too. An app's own link scheme (google.navigation:q=PLACE "
          "starts navigation in Maps; the ones your `app_skill` gives) opens when an installed app takes such links; when none does, the "
-         "result says so: go through the app's screens or its https link. `package` forces one app to handle it. Only call of its turn. "
+         "result says so: go through the app's screens or its https link. A file on the phone opens by its path (`phone_files` in your "
+         "brief has them): a photo in Photos, a PDF in its viewer, a table in Sheets, an APK in the installer. "
+         "`package` forces one app to handle it. Only call of its turn. "
          "Examples: open_link(uri=\"market://details?id=com.instacart.client\"); "
-         "open_link(uri=\"https://www.google.com/search?q=oat+milk\", package=\"com.android.chrome\").",
+         "open_link(uri=\"https://www.google.com/search?q=oat+milk\", package=\"com.android.chrome\"); "
+         "open_link(uri=\"/sdcard/Download/penrose/menu.pdf\").",
          {"uri": {"type": "string"}, "package": {"type": "string"}}, ["uri"]),
     tool("wait_for",
          "Wait until the screen meets EVERY condition given, up to `timeout` seconds (default and max 5). It returns the moment the "
