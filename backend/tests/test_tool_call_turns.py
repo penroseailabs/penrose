@@ -147,7 +147,7 @@ async def test_the_orchestrator_is_sent_its_tools_and_its_calls_become_the_turn(
     assert payload["thinking"] == {"type": "enabled"} and payload["reasoning_effort"] == "low"
     tools = {t["function"]["name"]: t["function"]["parameters"] for t in payload["tools"]}
     assert set(tools) == {"set_plan", "remember", "write_file", "put_on_phone", "note", "run_step", "verify_step", "ask_user",
-                          "finish", "look_up", "read_memory", "youtube"}
+                          "finish", "look_up", "use_app", "read_memory", "youtube"}
     assert "$ref" not in json.dumps(payload["tools"]) and "tool" not in tools["finish"]["properties"]
     # Optional stays optional: there is no grammar to shrink.
     assert sorted(tools["write_file"]["required"]) == ["content", "name"] and "required" not in tools["look_up"]
@@ -265,7 +265,7 @@ async def test_openai_takes_the_turn_through_the_responses_api_with_tools_that_a
     body = seen[0]["body"]
     assert seen[0]["url"].endswith("/responses") and body["model"] == "gpt-6-luna" and "stream" not in body
     assert body["reasoning"] == {"effort": "low", "summary": "auto"} and body["tool_choice"] == "auto" and body["store"] is False
-    assert len(body["tools"]) == 12 and all(t["type"] == "function" and t["strict"] is False for t in body["tools"])
+    assert len(body["tools"]) == 13 and all(t["type"] == "function" and t["strict"] is False for t in body["tools"])
     developer, user = body["input"]
     assert ORCHESTRATOR.calling in developer["content"][0]["text"] and "prompt_cache_breakpoint" in developer["content"][0]
     assert user["content"] == [{"type": "input_text", "text": '{"x": 1}'}]
@@ -328,7 +328,7 @@ async def test_claude_is_sent_tools_and_no_output_format():
     assert body["output_config"] == {"effort": "high"}  # no format: nothing is compiled to a grammar
     assert body["tool_choice"] == {"type": "auto"} and body["fallbacks"] == "default"
     tools = {t["name"]: t for t in body["tools"]}
-    assert len(tools) == 12 and all(t["eager_input_streaming"] and "strict" not in t for t in tools.values())
+    assert len(tools) == 13 and all(t["eager_input_streaming"] and "strict" not in t for t in tools.values())
     assert sorted(tools["write_file"]["input_schema"]["required"]) == ["content", "name"]
     assert "required" not in tools["look_up"]["input_schema"]
     assert ORCHESTRATOR.calling in body["system"][0]["text"] and "cache_control" in body["system"][0]

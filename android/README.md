@@ -7,6 +7,7 @@ app (listed in its `manifest.json`).
 |---|---|---|
 | `bridge/` | relay-bridge, the Xposed module inside each app: reads screens, acts, events (Java) | `relay-bridge.apk` |
 | `home/` | the agent-first home screen and its `relayhome` socket ([home/README.md](home/README.md)) | `relay-home.apk` |
+| `apps/` | penrose's own apps, which the agents use without their screens ([apps/README.md](apps/README.md)) | `apps/*.apk`, `apps/catalog.json` |
 | `autoscope/` | Magisk module that puts apps in the bridge's scope at every boot | `relay-autoscope.zip` |
 | `device-profile/` | boot script that makes the emulator present as a Galaxy S25 (Meet apps see a Pixel 9: bridge `DeviceProfile.java`) | `relay-device-profile.sh` |
 | `bridge/testapp/` | a WebView fixture app for testing the bridge; not shipped | |
@@ -18,7 +19,7 @@ Chrome's tabs: `bridge/build.py` embeds it.
 
 ```
 python android/build.py                  # all four into desktop/assets/android
-python android/build.py bridge           # only some: bridge, home, autoscope, profile
+python android/build.py bridge           # only some: bridge, home, autoscope, profile, graphics, apps
 ```
 
 Needs the Android SDK (`D:/Android/Sdk`: build-tools, a platform) and a JDK 17+ (`D:/Android/tools/jdk-17...`), or

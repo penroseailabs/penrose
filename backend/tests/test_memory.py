@@ -1103,6 +1103,7 @@ async def test_the_recipes_open_the_context_and_the_lists_that_grow_leave_what_i
 
     monkeypatch.setattr(module, "recipes", lambda: [{"name": "order-food", "content": "steps"}])
     monkeypatch.setattr(module, "index", lambda: {})
+    monkeypatch.setattr(module.penrose_apps, "for_agent", lambda: [])
     sent = []
 
     def orchestrator(context, n):

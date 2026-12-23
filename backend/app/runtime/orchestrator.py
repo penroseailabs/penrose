@@ -16,12 +16,14 @@ message). What may not share a turn follows from what each call needs to have re
 
 import asyncio
 import contextlib
+import json
 import time
+from itertools import groupby
 from pathlib import Path
 
 import httpx
 
-from .. import attachments, notifications, watches
+from .. import attachments, notifications, penrose_apps, watches
 from .. import youtube as yt
 from ..agents.llm import Parts
 from ..agents.registry import HANDOVER, ORCHESTRATOR, SUBAGENT, VERIFIER
@@ -38,6 +40,7 @@ from ..tools.orchestrator import (
     RememberFindings,
     RunStep,
     SetPlan,
+    UseApp,
     WriteFile,
     gmail_search,
 )
@@ -189,7 +192,9 @@ class Orchestrator:
                 if action not in gathering:
                     await action.run(self)
                 elif action is gathering[0]:
-                    await asyncio.gather(*(a.run(self) for a in gathering))
+                    apps = [a for a in gathering if isinstance(a, UseApp)]  # these in order: one may count on the last
+                    await asyncio.gather(*(a.run(self) for a in gathering if a not in apps),
+                                         *([self.use_apps(apps)] if apps else []))
             if self.done:
                 return
 
@@ -204,6 +209,7 @@ class Orchestrator:
         if state.get("inbox"):
             state.pop("looked_up", None)  # and fresh look-ups: what it found is in the context and facts by now
             state.pop("youtube", None)  # and the videos it read: the answer is in the conversation by now
+            state.pop("app_results", None)  # and what penrose's own apps answered: they are asked again
             # A task a notification woke may use only its watch's apps; the user's own message lifts that.
             await self.runner.unlimit(state)
             state.pop("preparing", None)  # and a briefing they answered is an ordinary task from here,
@@ -228,6 +234,8 @@ class Orchestrator:
             context["skills"] = skills
         if known := recipes():
             context["recipes"] = known
+        if own := penrose_apps.for_agent():  # penrose's own apps and what they can do (use_app)
+            context["penrose_apps"] = own
         context.end()
         context.update(base)
         if state.get("woken"):  # a notification started this task (watches.wake): what it waited for, and its limits
@@ -237,7 +245,7 @@ class Orchestrator:
                                    "on_your_own": bool(state.get("background"))}
         # The videos before the look-ups: transcripts are the bulk and are read once or twice, look-ups are
         # small and come many times.
-        for gathered in ("youtube", "looked_up"):
+        for gathered in ("youtube", "looked_up", "app_results"):
             if state.get(gathered):
                 context[gathered] = state[gathered]
                 context.grows(gathered)
@@ -564,6 +572,47 @@ class Orchestrator:
         state.setdefault("youtube", []).append(entry)
         state["trigger"] = "youtube"
         log(state, what)
+
+    async def use_apps(self, tools):
+        """Run a turn's actions of penrose's own apps (gateway/own_apps.py) in order; the next decision reads what
+        came of each in `app_results`. A failure is an answer like any other: the actions after it are not run,
+        since they may have counted on it, and the orchestrator decides what it means."""
+        state = self.state
+        calls = [(*penrose_apps.action(t.action), t.args) for t in tools]
+        results = [{"action": f"{app['name']}.{action}"} for app, action, _ in calls]
+        at = 0
+        for package, group in groupby(calls, key=lambda c: c[0]["package"]):
+            group = list(group)
+            theirs = results[at:at + len(group)]
+            at += len(group)
+            if not await self.use_app(package, [{"action": action, "args": args} for _, action, args in group], theirs):
+                break
+        for result in results:
+            if not result.keys() & {"answer", "failed"}:
+                result["not_run"] = "the one before it failed"
+        state["app_results"] = state.get("app_results", []) + results
+        done = [r["action"] for r in results if "answer" in r]
+        failed = next((f"{r['action']} failed: {r['failed']}" for r in results if "failed" in r), "")
+        log(state, "; ".join(filter(None, [f"used {', '.join(done)}" if done else "", failed]))[:400])
+        state["trigger"] = "app_answered"
+
+    async def use_app(self, package, calls, results):
+        """Run one app's `calls` and write what came of each into its place in `results`. Whether all were done."""
+        try:
+            if not (slot := await self.runner.search_slot(self.state)):
+                raise DeviceError("no phone is running")
+            body = await self.runner.devices.app_run(slot, package, calls)
+        except DeviceError as exc:
+            for call, result in zip(calls, results, strict=True):  # sent together, so it holds for all of them
+                result |= {"args": call["args"], "failed": safe_error(exc)}
+            return False
+        for call, result, answer in zip(calls, results, body["answers"], strict=False):
+            # A line of the app's text an item: this is read as JSON, where a line break would be an escape.
+            result |= ({"answer": str(answer.get("text", "")).splitlines()} if answer.get("ok")
+                       else {"args": call["args"], "failed": answer.get("error")})
+        if body.get("installed"):
+            results[0]["installed"] = "just now, for this: it is a new app on the user's phone"
+        return all("answer" in result for result in results)
 
     def read_memory(self, names):
         """The named memories, in full, are in the next decision's `memories_read`, and stay there for the task (the
@@ -1023,6 +1072,15 @@ class Orchestrator:
                 brief["app_entry_points"] = mine["shortcuts"]
         if uncertain := [t["summary"] for t in step["turns"] if t.get("status") == "uncertain"]:
             brief["uncertain_actions"] = uncertain[-5:]
+        # The chat as the orchestrator reads it, read again each turn: what the user said and what an app showed
+        # reach the subagent as they come, in their own words. Without it a step asked for a password the user had
+        # already given, and never saw the mail with the code it needed (2026-12-22). Last, because it grows: what
+        # stands before it stays the same from turn to turn (the prompt cache).
+        talk = runner.store.conversation_context(state["chat_id"])
+        if talk.get("conversation_summary"):
+            brief["conversation_summary"] = talk["conversation_summary"]
+        if talk["conversation"]:
+            brief["conversation"] = [json.dumps(m, ensure_ascii=False, default=str) for m in talk["conversation"]]
         return brief
 
 

@@ -262,17 +262,43 @@ def function_def(cls):
     }}
 
 
+def closed_right(text):
+    """`text` with the brackets at its very end put right, or None when it does not end in one. A small model that
+    nests a few levels writes `}]}}}` for `}]}}]}`. Everything it said stands before those brackets, and what is open
+    there says which must close, so this reads the call as written and never guesses at a value."""
+    said = text.rstrip("]} \t\r\n")
+    if said == text.rstrip():
+        return None
+    still_open, in_string, escaped = [], False, False
+    for char in said:
+        if in_string:
+            in_string, escaped = escaped or char != '"', not escaped and char == "\\"
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            still_open.append("}" if char == "{" else "]")
+        elif char in "}]" and (not still_open or still_open.pop() != char):
+            return None  # wrong further in: there the brackets do decide what was meant
+    return None if in_string else said + "".join(reversed(still_open))
+
+
 def parse_calls(message):
     """A reply's tool calls as [{"name", "arguments"}]; a call whose arguments are not a JSON object keeps them
     raw under "invalid_json", for the caller to refuse, and the log says what was wrong with them (never what they
-    held: that can be the user's data). Two slips are read as they were meant: a line break or a tab written as
-    itself inside a string, and the object written once more as a JSON string."""
+    held: that can be the user's data). Three slips are read as they were meant: a line break or a tab written as
+    itself inside a string, the object written once more as a JSON string, and the wrong brackets at the very end."""
     calls = []
     for raw in message.get("tool_calls") or []:
         function = raw.get("function") or {}
         name, text = function.get("name"), function.get("arguments") or "{}"
         try:
-            arguments = json.loads(text, strict=False)
+            try:
+                arguments = json.loads(text, strict=False)
+            except ValueError:
+                if (closed := closed_right(text)) is None:
+                    raise
+                arguments = json.loads(closed, strict=False)
+                logger.warning("The closing brackets of a %s call were put right", name)
             if isinstance(arguments, str):
                 arguments = json.loads(arguments, strict=False)
             if not isinstance(arguments, dict):

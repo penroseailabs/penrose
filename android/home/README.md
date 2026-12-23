@@ -109,7 +109,7 @@ Abstract unix socket `relayhome`, newline-delimited JSON, only adb and root may 
 dialect). `adb forward tcp:0 localabstract:relayhome`, then:
 
 ```
-{"cmd":"hello"}                       -> {"ok":true,"version":"0.5.0","default_home":true,"apps":42}
+{"cmd":"hello"}                       -> {"ok":true,"version":"0.6.0","default_home":true,"apps":42}
 {"cmd":"search","q":"maps"}           -> {"ok":true,"text":"[1] App \"Maps\" ...","results":[{"n":1,"kind":"App",...}],"mail":"answered"}
                                          (waits for Gmail's emails, "wait_ms" at most (15 s); "mail":false answers
                                          without them. "mail" in the answer: answered (Gmail's servers), phone_only,
@@ -123,6 +123,10 @@ dialect). `adb forward tcp:0 localabstract:relayhome`, then:
 {"cmd":"open","app":"in.amazon…","shortcut":"Orders"}
                                       -> opens the app at that entry point, by its label; an unknown label answers
                                          with the app's entry points
+{"cmd":"app_run","package":"app.penrose.expenses","version":1,"calls":[{"action":"list","args":{}}]}
+                                      -> runs actions of one of penrose's own apps (android/apps), nothing on screen:
+                                         {"ok":true,"answers":[...]}, up to the first that failed;
+                                         {"ok":false,"installed":0} when the app is missing or older than "version"
 {"cmd":"context"}                     -> time, locale, battery, wifi, airplane, home app, app count
 ```
 

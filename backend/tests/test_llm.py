@@ -415,3 +415,21 @@ async def test_a_phone_turn_cut_at_its_length_limit_is_no_reply(monkeypatch):
         with pytest.raises(ReplyCut):
             await llm.act(SUBAGENT, "state", provider=provider)
     assert issubclass(ReplyCut, ProviderError)  # where nothing treats it apart, it fails the call as before
+
+
+def test_wrong_brackets_at_the_very_end_of_a_call_are_put_right_and_only_there():
+    from app.agents.llm import closed_right, parse_calls
+
+    def read(text):
+        call, = parse_calls({"tool_calls": [{"function": {"name": "set_plan", "arguments": text}}]})
+        return "broken" if "invalid_json" in call else call["arguments"]
+
+    whole = {"a": [{"b": {"c": [{"d": "]}\\\""}, {"e": 1}]}}]}
+    text = json.dumps(whole)
+    said = text.rstrip("]}")
+    for end in ("}]}}}", "}]}}", "}", "}]}}]}}", "}}}}}}"):
+        assert read(said + end) == whole
+    assert read('{"a": [1, 2}') == {"a": [1, 2]}
+    # A bracket wrong before the end, a text that breaks off, a string left open: not read, the turn is asked again.
+    for bad in ('{"a": [{"b": 1], "c": 2}', '{"a": [{"b": 1}, {"c"', '{"a": "text }]}', '{"a": 1, }', ""):
+        assert closed_right(bad) is None or read(bad) == "broken"

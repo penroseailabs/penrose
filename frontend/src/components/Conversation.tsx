@@ -645,8 +645,9 @@ function lastLine(text: string) {
 /** What a dismissed question tells the task: the user is not answering it, and it is not to be asked again. */
 const DISMISSED = "Never mind that, I'm not doing it. Don't ask me for it again: leave that part and tell me what's left.";
 
-/** Withdraws penrose's question without answering it (the ✕ on its card, or a swipe). */
-const dismissAsk = (ws: Workspace) => ws.send(DISMISSED, { instead: true });
+/** Withdraws penrose's question without answering it (the ✕ on its card, or a swipe). A plain message, so the
+ *  orchestrator reads it and drops that part: sent to the step that asked, the step only went on with it. */
+const dismissAsk = (ws: Workspace) => ws.send(DISMISSED);
 
 /** The ✕ on a card that waits for the user. */
 function DismissAsk({ ws }: { ws: Workspace }) {

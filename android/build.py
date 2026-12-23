@@ -1,7 +1,7 @@
 """Build what penrose ships to the phone into desktop/assets/android (listed in its manifest.json):
 
     python android/build.py                  # all of it
-    python android/build.py bridge home      # only these: bridge, home, autoscope, profile, graphics
+    python android/build.py bridge home      # only these: bridge, home, autoscope, profile, graphics, apps
 
 The desktop app brings every phone up to date with these files on its next start (backend/app/provision,
 `reconcile`): what changed is installed and the phone restarts once. The APKs are signed with penrose's release
@@ -32,14 +32,14 @@ def autoscope(dest: Path):
 
 
 def main():
-    parts = ["bridge", "home", "autoscope", "profile", "graphics"]
+    parts = ["bridge", "home", "autoscope", "profile", "graphics", "apps"]
     parser = argparse.ArgumentParser()
     parser.add_argument("parts", nargs="*", choices=parts, help="what to build (default: all)")
     parser.add_argument("--sdk")
     parser.add_argument("--jdk")
     args = parser.parse_args()
     wanted = args.parts or parts
-    tools = Tools(args.sdk, args.jdk) if {"bridge", "home"} & set(wanted) else None
+    tools = Tools(args.sdk, args.jdk) if {"bridge", "home", "apps"} & set(wanted) else None
     ASSETS.mkdir(parents=True, exist_ok=True)
     if "bridge" in wanted:
         sys.path.insert(0, str(HERE / "bridge"))
@@ -61,6 +61,12 @@ def main():
     if "graphics" in wanted:
         text = (HERE / "graphics" / "relay-graphics.sh").read_bytes().replace(b"\r\n", b"\n")
         (ASSETS / "relay-graphics.sh").write_bytes(text)
+    if "apps" in wanted:  # penrose's own apps and their catalogue (android/apps/build.py)
+        sys.path.insert(0, str(HERE / "apps"))
+        import build as apps
+        apps.build_all(tools=tools)
+        sys.path.remove(str(HERE / "apps"))
+        sys.modules.pop("build")
     for name in ("relay-bridge.apk", "relay-home.apk", "relay-autoscope.zip", "relay-device-profile.sh",
                  "relay-graphics.sh"):
         print(f"{ASSETS / name}  {(ASSETS / name).stat().st_size:,} bytes")

@@ -44,6 +44,12 @@ def phone_never_sleeps(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_app_feed(monkeypatch):
+    """The gateway would fetch the list of penrose's apps from the internet; test_own_apps.py stands in for it."""
+    monkeypatch.setattr(settings, "apps_feed", "")
+
+
+@pytest.fixture(autouse=True)
 def development_auth(monkeypatch):
     monkeypatch.setattr(settings, "login_username", "")
     monkeypatch.setattr(settings, "login_password", "")

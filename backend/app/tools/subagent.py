@@ -1,5 +1,6 @@
 """The subagent's own tools: how it ends its step, and how it asks the user for a code or a password."""
 
+from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import Field
@@ -81,6 +82,7 @@ class AskForPasswordOrCode(TurnTool):
     - kind "password": a password, PIN or passcode that stays valid. The user types it into a sealed box; you
       never see it. It becomes a private entry and a notice gives its number: tap the field, then type
       `{private:N}` (or `type_private`).
+    Look in `conversation` first: a password the user wrote there is given, so type it and never ask for it again.
     Use this, not report needs_input, whenever a screen wants a code or a password: a report would end your step.
     For anything else you need from the user, report needs_input."""
 
@@ -89,11 +91,38 @@ class AskForPasswordOrCode(TurnTool):
     question: str = Field(description="What to enter and where it comes from, e.g. 'The code Instacart texted to +1 512…', 'The 6-digit code from your authenticator app for Amazon' or 'Your Instagram password'.")
 
     async def run(self, session):
+        if session.unread():  # the code's mail often lands while the agent decides to ask for it
+            return ("the user was not asked yet: something came for this task while you decided. Read it in Notices, use it "
+                    "if it brings what the screen wants, and ask only if it does not")
+        # Said once for a typed code: a page may still show what it said of the code before it.
+        if self.kind == "code" and (code := session.mem.pop("code_unsent", None)):
+            return (f"the user was not asked yet: you typed {code} and have pressed nothing since, so a message about a code may "
+                    "be about the one before it. Submit it if the page has not taken it, and read the answer; ask again if "
+                    "the page has already answered this one")
         question = self.question.strip() or ("Enter the code." if self.kind == "code" else "Enter the password.")
         if self.kind == "code":
             raise NeedUser(question, kind="code")
         session.step["private_ask"] = {"label": question}
         raise NeedUser(question, sensitive=True)
+
+
+class Pause(TurnTool):
+    """Do nothing for a known length of time, with the phone left as it is: a site that says "try again after 20:28",
+    a countdown before a code may be sent again. One call waits the whole time and costs one turn; never count time
+    with adb_command (`date`, `sleep`). It ends early when the user writes or an app shows something for this task,
+    which you then read in Notices. Its result tells the time, where the user is and in UTC: a site may give a time
+    in its own country's zone, so compare before you wait. For a screen that is loading, use wait_for."""
+
+    tool: Literal["pause"] = "pause"
+    seconds: int = Field(ge=5, le=1800, description="How long to wait, e.g. 240 for four minutes. For more than half an hour, report it instead.")
+
+    async def run(self, session):
+        early = await session.pause(self.seconds)
+        now = datetime.now(timezone.utc)
+        zone = session.runner.store.zone()
+        there = f"{now.astimezone(zone):%A %d %B, %H:%M:%S} ({zone.key}), " if zone else ""
+        return (("ended early: something came, see Notices" if early else f"waited {self.seconds} s")
+                + f". It is now {there}{now:%H:%M:%S} UTC")
 
 
 class TypePrivate(TurnTool):

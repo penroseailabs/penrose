@@ -33,7 +33,7 @@ notification ("whenever...", "every time someone comments..."): `delegate`; the 
 
 Adding to, changing or reading a record the user keeps over time (a spend, a log entry, an item on a list or
 tracker): `delegate`, even when it looks like a one-line reply. The record lives in an app, and the
-orchestrator keeps it there.
+orchestrator keeps it there. The same for any question about what they spent.
 
 {{notifications}}
 A question such an entry answers ("did Jordan reply?") you may `answer` from it, saying it is what the app's

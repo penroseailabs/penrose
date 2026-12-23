@@ -193,6 +193,8 @@ class FakeDevices:
         self.searches = []
         self.search_email = []  # the `email` flag of each home search
         self.mail = {}  # query -> how it stands with Gmail when asked with `email` (answered unless said)
+        self.app_answers = []  # penrose's own apps: what each app_run gives back in turn ({"answers"} or an error)
+        self.app_runs = []  # (app, calls) of each
         self.wakes = []  # (slot, for_seconds) the worker woke the phone for
         self.web_found = {}  # Google in the phone's Chrome: query -> its result lines
         self.web_error = None  # a DeviceError the Google search raises instead
@@ -271,6 +273,13 @@ class FakeDevices:
             raise self.search_error
         return [{"query": q, "found": self.found.get(q, ""), **({"mail": self.mail.get(q, "answered")} if email else {})}
                 for q in queries]
+
+    async def app_run(self, slot, app, calls):
+        self.app_runs.append((app, calls))
+        answer = self.app_answers.pop(0) if self.app_answers else {"answers": [{"ok": True} for _ in calls]}
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     async def web_search(self, slot, queries):
         self.web_searches.append((slot, list(queries)))

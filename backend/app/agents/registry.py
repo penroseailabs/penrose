@@ -33,6 +33,7 @@ from ..tools.orchestrator import (
     RememberFindings,
     RunStep,
     SetPlan,
+    UseApp,
     VerifyStep,
     WriteFile,
     note_lines,
@@ -45,6 +46,7 @@ from ..tools.subagent import (
     AskLogin,
     Checkpoint,
     Handover,
+    Pause,
     Report,
     TypePrivate,
 )
@@ -173,6 +175,7 @@ def orchestrator_turn(text, calls):
         detail = (last.get("step") or "; ".join(str(q) for q in last.get("queries") or []) or last.get("search")
                   or ", ".join(str(n) for n in last.get("names") or [])
                   or ", ".join(str(v) for v in last.get("videos") or [])
+                  or ", ".join(str(c["action"]) for c in calls if c.get("tool") == "use_app" and c.get("action"))
                   or ("earlier conversations " + ", ".join(str(c) for c in last["chats"]) if last.get("chats") else "")
                   or (steps[0].get("goal") if steps and isinstance(steps[0], dict) else "") or "")
         summary = said[:200] or (str(last.get("tool") or "").replace("_", " ") + (f": {detail}" if detail else ""))[:200]
@@ -262,7 +265,7 @@ GATE = Agent(
 ORCHESTRATOR = Agent(
     "Orchestrator", "orchestrator", "heavy",
     tools=(SetPlan, RememberFindings, WriteFile, PutOnPhone, NoteToSelf, RunStep, VerifyStep, AskUser, Finish, LookUp,
-           ReadMemory, Youtube),
+           UseApp, ReadMemory, Youtube),
     turn=OrchestratorTurn, max_actions=5,
     voice=orchestrator_voice, spoken=orchestrator_spoken, notes=orchestrator_notes,
     compose=orchestrator_turn, calling=ORCHESTRATOR_CALLING,
@@ -275,7 +278,7 @@ ORCHESTRATOR = Agent(
 SUBAGENT = Agent(
     "Subagent", "subagent", "phone", vision=True,
     operator=(*SCREEN, *DEVICE, *LOOK, *READ),
-    tools=(Log, Progress, Clip, ReadPages, AppAction, *DEVICE_TOOLS, YoutubeTranscript, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
+    tools=(Log, Progress, Clip, ReadPages, AppAction, *DEVICE_TOOLS, YoutubeTranscript, Pause, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
            Checkpoint),
 )
 

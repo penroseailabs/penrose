@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.penrose.expenses"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+
+    <!-- No internet permission: what the user spends stays on their phone. -->
+    <uses-permission android:name="app.penrose.permission.USE_APP_TOOLS" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="true"
+        android:theme="@style/App">
+
+        <activity
+            android:name=".SpendListActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SpendFormActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- What penrose calls (kit AppTools): only an app signed with penrose's key holds the permission. -->
+        <provider
+            android:name=".ExpenseActions"
+            android:authorities="app.penrose.expenses.tools"
+            android:exported="true"
+            android:permission="app.penrose.permission.USE_APP_TOOLS" />
+    </application>
+</manifest>

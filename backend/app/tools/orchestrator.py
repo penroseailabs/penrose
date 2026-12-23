@@ -6,11 +6,11 @@ and decides again) and then does its part through the orchestrator runtime (`run
 """
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from .. import attachments
+from .. import attachments, penrose_apps
 from ..config import settings
 from ..errors import Rejected
 from ..plan import AppTarget, StepSpec, find, new_step
@@ -321,6 +321,32 @@ class LookUp(Tool):
         await o.look_up(queries, email=self.email, apps=self.apps, chats=chats)
 
 
+class UseApp(Tool):
+    """Run one action of one of penrose's own apps (`penrose_apps`) directly: it takes milliseconds, with nothing
+    opened on the phone and no step, and the app is put on the phone by itself the first time. What came back is in
+    `app_results` when you are called again. Several in a turn run in the order written, and stop at the first that
+    fails (`failed` says why; `not_run` names the ones after it). When: Keeping records."""
+
+    # One action a call, not a list of them: with a list around it the arguments sat two brackets deeper, and
+    # deepseek-flash without thinking closed them wrongly in 7 of 30 calls (0 of 120 like this, 2026-12-23).
+    tool: Literal["use_app"] = "use_app"
+    action: str = Field(description="The action, by its whole name in `penrose_apps`: 'Expenses.add'.")
+    args: dict[str, Any] = Field(default_factory=dict, description="What the action takes, as its `args` and `example` there show.")
+
+    def check(self, plan, state):
+        app, _ = penrose_apps.action(self.action)
+        if app is None:
+            names = ", ".join(f"{a['name']}.{x['name']}" for a in penrose_apps.catalog() for x in a["actions"]) or "none"
+            raise Rejected(f"None of penrose's own apps has an action {self.action!r} (there are: {names}). Any other app "
+                           "is used in a step.")
+        if state.get("scope") and app["package"] not in state["scope"]:
+            raise Rejected(f"This task was started by a notification and may not use {app['name']}: it is not among the "
+                           "apps its watch names.")
+
+    async def run(self, o):
+        await o.use_apps([self])
+
+
 class RememberFindings(Tool):
     """Commit what this task found about the user's world to the long-term memory, so a later task starts from
     it (what and when: see `remember` under Running). The memory agent decides what sticks: nothing sensitive or
@@ -456,8 +482,8 @@ class WriteFile(Tool):
 
 SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
 
-# The tools that only gather: one turn may call each once, and the next decision reads what all of them found.
-GATHER = (LookUp, Youtube, ReadMemory)
+# The tools whose answers the next decision reads: one turn may call several, and they run together.
+GATHER = (LookUp, Youtube, ReadMemory, UseApp)
 # A step on the phone: one in a turn, since what comes after it is decided from its report.
 STEPS = (RunStep, VerifyStep)
 # What hands the conversation back to the user: the last call of its turn.

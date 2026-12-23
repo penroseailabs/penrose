@@ -6,7 +6,7 @@
 // The expression evaluates to the API object; installing twice on one page is a no-op.
 (function () {
   'use strict';
-  var VERSION = '15';
+  var VERSION = '16';
   var top = window;
   try { if (top.__relay && top.__relay.v === VERSION) return top.__relay; } catch (e) { /* fall through */ }
 
@@ -2072,12 +2072,14 @@
    * keys typed into the first box went on into the others, so the code is what the row holds together. */
   function codeBoxes(el, n) {
     // A box takes one or two characters: by its maxlength, or narrow and marked for a code (one-time-code, a
-    // numeric keypad). Ordinary text fields side by side are never one.
+    // numeric keypad, a name that counts its characters: "Please enter OTP character 1"). Ordinary text fields side
+    // by side are never one.
     function boxLike(b) {
       if (b.maxLength > 0 && b.maxLength <= 2) return true;
       var r = b.getBoundingClientRect();
       return b.maxLength < 0 && r.width > 0 && r.width <= r.height * 1.6 &&
-        (/one-time-code/i.test(attr(b, 'autocomplete')) || /^(numeric|decimal)$/i.test(attr(b, 'inputmode')));
+        (/one-time-code/i.test(attr(b, 'autocomplete')) || /^(numeric|decimal)$/i.test(attr(b, 'inputmode')) ||
+         /\b(otp|code|digit|character)\b.*\d/i.test(attr(b, 'aria-label')));
     }
     if (el.value.length >= n || !boxLike(el)) return null;
     var w0 = el.getBoundingClientRect().width;

@@ -136,6 +136,10 @@ class Settings(BaseSettings):
     # Downloads APKs for install_app; without it install_app reports failure and agents use Play Store.
     apkeep_path: str = "apkeep"
     install_timeout_seconds: float = Field(default=300, gt=0)
+    # penrose's own apps (penrose_apps.py): the folder their catalogue and APKs are fetched from, and how old the
+    # catalogue may get. "": only the apps that ship with this copy.
+    apps_feed: str = "https://raw.githubusercontent.com/penroseailabs/penrose/main/desktop/assets/android/apps"
+    apps_feed_hours: float = Field(default=24, gt=0)
     # Permission groups every app gets as it is installed, so Android never asks for them (gateway/grants.py):
     # names from bridge/ops.py PERMISSIONS, comma-separated; "" turns it off.
     auto_grant: str = "notifications,location"

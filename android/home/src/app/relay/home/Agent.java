@@ -44,6 +44,8 @@ import java.util.Set;
  *                                            points by label (Apps.isEntryPoint)}; no limit, nothing on screen
  *   {"cmd":"open","app":"DoorDash"}          search + open in one call (an app name or package ID);
  *                                            "shortcut":"Orders" opens that entry point of the app instead
+ *   {"cmd":"app_run","package":"app.penrose.expenses","version":3,"calls":[{"action":"add","args":{...}}]}
+ *                                            runs actions of one of penrose's own apps, nothing on screen (OwnApps)
  *   {"cmd":"context"}                        time, locale, battery, network: the phone at a glance
  *
  * act and open start an activity, which Android allows a launcher only while its screen shows (measured
@@ -52,7 +54,7 @@ import java.util.Set;
  */
 final class Agent {
     static final String SOCKET = "relayhome";
-    static final String VERSION = "0.5.0";
+    static final String VERSION = "0.6.0";
     private static final String NOT_SHOWING = "the home screen is not in front: Android lets the launcher open an "
         + "app or a shortcut only while it shows. Go home first, then ask again";
     private static final long MAIL_WAIT_MS = 15_000;
@@ -189,10 +191,12 @@ final class Agent {
                 String outcome = Actions.perform(context, target, "open");
                 return new JSONObject().put("ok", !outcome.startsWith("failed")).put("result", outcome);
             }
+            case "app_run":
+                return OwnApps.run(context, r.getString("package"), r.optLong("version"), r.getJSONArray("calls"));
             case "context":
                 return ok().put("text", context());
             default:
-                return fail("unknown cmd " + cmd + ": hello, search, mail, act, apps, open, context");
+                return fail("unknown cmd " + cmd + ": hello, search, mail, act, apps, open, app_run, context");
         }
     }
 

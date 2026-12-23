@@ -11,14 +11,17 @@ from app.agents.llm import LLM, Parts, context_parts
 from app.agents.registry import AGENTS, GATE, ORCHESTRATOR, SUBAGENT
 from app.config import settings
 from app.errors import ProviderError
+from app.tools.orchestrator import UseApp
 
 ANSWER = {"actions": [{"tool": "answer", "text": "pong"}]}
 
 
 # These are the JSON turn's tests (how memory, title, compaction and the like answer), on the gate's and the
 # orchestrator's turn shapes without their `compose`; the two answering with tool calls, as they do, are in
-# test_tool_call_turns.py.
-GATE, ORCHESTRATOR = replace(GATE, compose=None), replace(ORCHESTRATOR, compose=None)
+# test_tool_call_turns.py. The orchestrator's is without `use_app`, whose arguments are a map with free keys: a
+# tool call takes one, a structured-output schema cannot say it.
+GATE = replace(GATE, compose=None)
+ORCHESTRATOR = replace(ORCHESTRATOR, compose=None, tools=tuple(t for t in ORCHESTRATOR.tools if t is not UseApp))
 
 
 def event(kind, **data):

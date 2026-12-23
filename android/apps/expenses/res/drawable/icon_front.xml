@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A receipt with a torn edge and three lines. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M36,30h36v48l-6,-5l-6,5l-6,-5l-6,5l-6,-5l-6,5z" />
+    <path android:fillColor="#26231F" android:pathData="M42,38h24v4h-24zM42,47h24v4h-24zM42,56h14v4h-14z" />
+</vector>

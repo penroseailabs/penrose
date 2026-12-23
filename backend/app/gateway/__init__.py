@@ -4,6 +4,7 @@ the worker reach it over HTTP with the per-launch GATEWAY_TOKEN; a durable exclu
     devices.py   which phones are up, leases, location, the Google account, installed packages
     actions.py   acting on a leased phone: the bridge in its apps, the ops lane, taps, keys, text, adb
     install.py   install_app from APKPure
+    own_apps.py  penrose's own apps: their actions, their install on first use, the daily list of them
     signin.py    Google sign-in on the phone, driven for the user up to the prompt on their own phone
     screen.py    screenshots and the live view
     home.py      the Relay home app's search (apps, contacts, settings, Gmail), read-only
@@ -46,6 +47,7 @@ from . import (
     history,
     home,
     notices,
+    own_apps,
     pages,
     play,
     saved_signins,
@@ -66,7 +68,9 @@ async def lifespan(app):
         for slot in core.slots:
             watch.set_setup(slot, True)
     await watch.start()
+    await own_apps.start()
     yield
+    await own_apps.close()
     await grants.close()
     await notices.close()
     await budget.close()
@@ -85,7 +89,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="penrose device gateway", lifespan=lifespan)
-for module in (devices, actions, files, home, web, pages, play, history, screen, saved_signins, app_data, signin, simple_signins, call_audio, camera):
+for module in (devices, actions, files, home, own_apps, web, pages, play, history, screen, saved_signins, app_data, signin, simple_signins, call_audio, camera):
     app.include_router(module.router)
 
 
@@ -98,7 +102,7 @@ QUIET = {"actions", "location", "screenshot", "stream", "accounts", "packages", 
 UNCOUNTED = {"notifications/events"}
 # What uses the phone without a lease (the look-up's searches) waits this long for a phone that is starting or
 # being restarted, as a lease does (devices.acquire), rather than run into a phone that cannot answer yet.
-UNLEASED = {"home/search", "web/search", "web/pages", "play/search"}
+UNLEASED = {"home/search", "apps/run", "web/search", "web/pages", "play/search"}
 READY_WAIT_SECONDS = 45
 # Not requests on the phone that the emulator could be stopped under (gateway/budget.py): the two that stay open
 # for as long as the phone is up, and the desktop app saying it is (or is no longer) updating the phone.
