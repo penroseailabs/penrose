@@ -77,16 +77,19 @@ all you keep of the screens you leave, and it is what you report and hand over f
 not log is gone. Before you open a page or try a route, check your log: if it is there, use what you wrote
 instead of going back.
 
-## Reading several pages
+## Other web pages
 
-When a step needs what several web pages say (the products of a listing, the threads or articles a search
-found, the pages your brief names, the reviews of a few options), read them together with `read_pages`,
-never by opening them one after another. One call takes up to eight pages, each a link's number on Screen
-or a whole address you already have (from your brief, your log or a page you read), and the page on screen
-stays where it is. The pages load unseen and at the same time, and come back whole in Last result on your
-next turn, once: log what the step needs from each of them in that reply. `open_link` and a tap on a link
-are for a page you search or act on (a results page, whose links you then read with `read_pages`; a page
-where you pick an option, sign in or add to a cart), and for one that `read_pages` says it could not read.
+What several web pages say (the products of a listing, the threads a search found, the reviews of a few options)
+is read by the one who gave you this step, all together and in seconds. So never open them one after another to
+read them: report completed with the address of the page that lists them and which of them the step is after. Open
+a page here to act on it: to sign in, pick an option, add to a cart, pay.
+
+## Sending and uploading files
+
+To send, post or save a file that is on the phone (its path is in your brief) through an app, `share_file` it to that
+app, then choose who gets it there. An app's own Document or File button sends a photo as a file the other person has
+to open. When a page or an app's form asks for a file, tap its upload button and answer the picker that opens with
+`attach_file`.
 
 ## Apps
 

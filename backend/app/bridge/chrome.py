@@ -100,7 +100,7 @@ REQUEST_KINDS = {"XHR", "Fetch"}  # what a script sends; a document is a navigat
 DUMP = "dump({{scope:{scope!r},listeners:typeof getEventListeners==='function'?getEventListeners:null}})"
 MAX_TABS = 5  # tabs kept open; older ones are closed whenever Chrome is on screen (nothing else closes them)
 # Bridge commands that act on one DOM element (Server.WEB_COMMANDS).
-READS = {"web_page", "capture", "where", "text", "link"}  # commands that change nothing on the page
+READS = {"web_page", "capture", "where", "text"}  # commands that change nothing on the page
 WEB_COMMANDS = {"click", "long_click", "set_text", "insert_text", "select", "scroll", "ime_action", "focus", "web_page"}
 KEYS_MAX = 40  # characters typed key by key; longer text goes in as one insertText (each key is two round trips)
 FRAME_LOAD_WAIT = 4.0  # seconds the look after an action waits for a document the action loads into a frame
@@ -212,41 +212,6 @@ return new Promise(function(resolve){var timer=null;
  check();});}"""
 
 
-# The whole address of the link whose node shows `cut` (web.js writes a link's address cut to 100 characters) and
-# which is drawn at {vx, vy, w, h} (CSS px of its document's viewport): see ChromePages.link. `shown` is web.js's own rule.
-LINK_OF_JS = r"""function(b){
-  function shown(a,doc,win){
-    try{
-      var u=new URL(a.href,doc.baseURI);
-      if(u.protocol==='javascript:')return 'javascript:';
-      var s=(u.origin!==win.location.origin?u.origin:'')+u.pathname+u.search;
-      return s.length>100?s.slice(0,100)+'\u2026':s;
-    }catch(e){return ''}
-  }
-  var found=[];
-  function walk(root,doc,win){
-    var all=root.querySelectorAll('*');
-    for(var i=0;i<all.length;i++){
-      var e=all[i],tag=e.localName;
-      if((tag==='a'||tag==='area')&&typeof e.href==='string'&&e.href&&shown(e,doc,win)===b.cut)found.push(e);
-      if(e.shadowRoot)walk(e.shadowRoot,doc,win);
-      if(tag==='iframe'||tag==='frame'){
-        try{var d=e.contentDocument;if(d&&d.defaultView)walk(d,d,d.defaultView)}catch(x){}
-      }
-    }
-  }
-  walk(document,document,window);
-  if(!found.length)return {ok:false,error:'the link is no longer on the page'};
-  var best=found[0],gap=Infinity,one=true;
-  for(var i=0;i<found.length;i++){
-    if(found[i].href!==found[0].href)one=false;
-    var r=found[i].getBoundingClientRect();
-    var g=Math.abs(r.left-b.vx)+Math.abs(r.top-b.vy)+Math.abs(r.width-b.w)+Math.abs(r.height-b.h);
-    if(g<gap){gap=g;best=found[i]}
-  }
-  if(!one&&gap>4)return {ok:false,error:'several links begin with this address and none is where the element is'};
-  return {ok:true,href:String(best.href)};
-}"""
 
 
 class Missed(Exception):
@@ -588,6 +553,13 @@ class Frame:
         return f"Frame({self.session!r}, {self.context!r}, {self.id!r}, {self.owner!r}, {self.origin!r})"
 
 
+def on_strip(pages):
+    """The pages that are tabs of Chrome's own. An older Chrome (124) lists hidden pages too (gateway/web.py, the Web
+    app), and each calls itself visible, so none could be told to be the one in front. A tab's id is its number in Chrome,
+    a hidden page's is a long code. A WebView has only such codes, and all its pages are kept."""
+    return [p for p in pages if str(p["id"]).isdigit()] or pages
+
+
 class ChromePages:
     def __init__(self, adb, socket=SOCKET, prefix="cdp"):
         self.adb = adb
@@ -665,7 +637,7 @@ class ChromePages:
             try:
                 async with httpx.AsyncClient(timeout=3) as client:
                     response = await client.get(f"http://127.0.0.1:{self.port}/json/list")
-                return [t for t in response.json() if t.get("type") == "page"]
+                return on_strip([t for t in response.json() if t.get("type") == "page"])
             except (httpx.HTTPError, ValueError) as exc:
                 # Chrome restarted (new socket) or the forward went away: forward again once, without the old one.
                 with contextlib.suppress(Exception):
@@ -1346,8 +1318,6 @@ class ChromePages:
         if cmd == "text":  # a field's whole value (a private one's never: web.js readBack); ops.op_read_text cuts it
             r = await self.act(h, "readback")
             return {"ok": True, "text": str(r.get("now") or "")} if r.get("ok") else r
-        if cmd == "link":
-            return await self.link(h, str(args.get("cut") or ""))
         if cmd == "ime_action":
             return await self.enter(h)
         if cmd == "focus":
@@ -1357,27 +1327,6 @@ class ChromePages:
         if cmd == "capture":
             return await self.capture(h, args.get("as", ""), bool(args.get("visible")))
         return {"ok": False, "error": f"{cmd} is not supported on web elements"}
-
-    async def link(self, h, cut):
-        """The whole address the link at `h` leads to ({"ok", "href"}), to load it elsewhere (gateway/pages.py).
-        A link's node carries its address cut to 100 characters (`cut`, as web.js wrote it): enough to tell links
-        apart on Screen, too little to load a shop's product page. The page script keeps its elements to itself,
-        so the page is asked for its links that web.js would have written the same way, through open shadow
-        roots and frames of its own site: the one address they all have, or of those the one drawn where the
-        element is ("box"). So a link below the screen is found as well as one on it. Changes nothing on the page."""
-        box = await self.act(h, "box")
-        if not box.get("ok"):
-            return box
-        frame, tab = self.frame_of(h)[0], self.visible
-        if tab is None:
-            return {"ok": False, "error": "no Chrome tab is visible"}
-        asked = {"cut": cut, **{k: box.get(k, 0) for k in ("vx", "vy", "w", "h")}}
-        try:
-            found = await tab.evaluate(f"({LINK_OF_JS})({json.dumps(asked)})",
-                                       context=frame.context if frame else None, session=frame.session if frame else None)
-        except (ChromeError, TimeoutError, websockets.WebSocketException) as exc:
-            return {"ok": False, "error": str(exc) or "the page did not answer"}
-        return found if isinstance(found, dict) else {"ok": False, "error": "the page returned no answer"}
 
     async def capture(self, h, as_="", visible=False):
         """A picture of one element, from Chrome itself: the page says where the element is now ("box", document

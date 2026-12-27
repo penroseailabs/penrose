@@ -38,6 +38,9 @@ URI_SCHEMES = ("http", "https", "market", "geo", "mailto", "tel", "sms", "smsto"
 # intent instead of an address.
 URI_REFUSED = ("intent", "android-app", "file", "content", "javascript", "data", "blob", "about", "view-source", "vbscript")
 MEDIA_FILES = "content://media/external/file"  # the phone's index of the files in its shared storage (open_file)
+# Runs the bridge APK's Share as the shell user, as `am` itself runs.
+SHARE = ("CLASSPATH=$(pm path app.relay.bridge | head -n 1 | cut -d: -f2) app_process /system/bin app.relay.bridge.Share")
+PICKER_WAIT = 3.0  # seconds a picker has to come up, and to close once it is answered (op_attach)
 URI_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]{0,63}")
 ACTIVITY = re.compile(r"\.?[A-Za-z_][\w$]*(\.[A-Za-z_][\w$]*)*")
 EXTRA_NAME = re.compile(r"[A-Za-z_][\w.]{0,63}")
@@ -267,6 +270,14 @@ def resolve(screen, spec):
     if not found:
         raise OpError("no element matches " + str({k: v for k, v in spec.items() if v}))
     raise Ambiguous(f"{len(found)} elements match; add id or text, or an index: " + " | ".join(describe_element(e) for e in found[:6]))
+
+
+def one_type(types):
+    """The type that covers all of them: image/jpeg, image/* or */*."""
+    if len(set(types)) == 1:
+        return types[0]
+    kinds = {t.split("/")[0] for t in types}
+    return f"{kinds.pop()}/*" if len(kinds) == 1 else "*/*"
 
 
 class Ops:
@@ -574,6 +585,15 @@ class Ops:
         app = re.search(r"mFocusedApp=\S*ActivityRecord\{\S+ u\d+ ([\w.]+)/", dump)
         return window and window.group(1), app and app.group(1)
 
+    async def in_front(self, wanted):
+        """The package whose window has the focus once `wanted` accepts it, or whatever has it after PICKER_WAIT."""
+        began = time.monotonic()
+        while True:
+            window, _ = await self.front()
+            if (window and wanted(window)) or time.monotonic() - began > PICKER_WAIT:
+                return window
+            await asyncio.sleep(0.2)
+
     async def launch_shortcut(self, package, shortcut):
         """Open an app at one of its shortcuts (Orders, Cart, New timer): what a long press on its icon offers.
         Only the launcher may start one, and Android lets it only while its own screen shows: asked with another
@@ -705,6 +725,22 @@ class Ops:
     async def open_file(self, path, op):
         """A file in the phone's shared storage, in the app that opens its type (or `package`): what a tap on it in
         the Files app does, in one call."""
+        name = path.rsplit("/", 1)[-1]
+        number, kind = await self.indexed(path)
+        target = f" -p {package_of(op)}" if op.get("package") else ""
+        out = await self.sh(f"am start -W -a android.intent.action.VIEW -d {MEDIA_FILES}/{number} "
+                            f"-t {shlex.quote(kind)} --grant-read-uri-permission{target}", timeout=30)
+        if re.search(r"Error|Exception|No activities found|aborted", out):
+            raise OpError(f"no installed app opens {name} ({kind})" + (f" in {op['package']}" if target else ""))
+        started = re.search(r"^Activity: ([\w.]+)/", out, re.M)
+        taker = started.group(1) if started else ""
+        if taker == "android":  # Android's "Open with" list
+            return {"summary": f"opened {name}: several apps can show it, and the screen asks which"}
+        return {"summary": f"opened {name}" + (f" in {taker}" if taker else ""), **({"app": taker} if taker else {})}
+
+    async def indexed(self, path):
+        """(its number, its type) in the phone's media index, for a file in shared storage: what an app is given
+        instead of a path, which it could not read."""
         name, quoted = path.rsplit("/", 1)[-1], shlex.quote(path)
         real = path.replace(SHARED, "/storage/emulated/0/", 1).replace("'", "''")
         where = shlex.quote(f"_data='{real}'")
@@ -717,17 +753,67 @@ class Ops:
             await self.sh(f"content call --uri content://media --method scan_file --arg {quoted}")
             if not (found := listed.search(await self.sh(find))):
                 raise OpError(f"{name} is on the phone, but Android does not list it for apps: open it in the Files app")
-        kind = found.group(2) if "/" in found.group(2) else "*/*"
-        target = f" -p {package_of(op)}" if op.get("package") else ""
-        out = await self.sh(f"am start -W -a android.intent.action.VIEW -d {MEDIA_FILES}/{found.group(1)} "
-                            f"-t {shlex.quote(kind)} --grant-read-uri-permission{target}", timeout=30)
-        if re.search(r"Error|Exception|No activities found|aborted", out):
-            raise OpError(f"no installed app opens {name} ({kind})" + (f" in {op['package']}" if target else ""))
-        started = re.search(r"^Activity: ([\w.]+)/", out, re.M)
-        taker = started.group(1) if started else ""
-        if taker == "android":  # Android's "Open with" list
-            return {"summary": f"opened {name}: several apps can show it, and the screen asks which"}
-        return {"summary": f"opened {name}" + (f" in {taker}" if taker else ""), **({"app": taker} if taker else {})}
+        return int(found.group(1)), found.group(2) if "/" in found.group(2) else "*/*"
+
+    async def files_of(self, op):
+        """The files an op names: [{"name", "path" below the shared storage, "id", "type"}]."""
+        named = op.get("files")
+        named = [named] if isinstance(named, str) else named
+        if not isinstance(named, list) or not named:
+            raise OpError("files: the paths of one or more files on the phone, such as /sdcard/Download/penrose/menu.jpg")
+        files = []
+        for one in named:
+            text = str(one).strip()
+            path = None if any(c in text for c in "\n\r\0") else shared_file(text)
+            if not path:
+                raise OpError(f"{text[:80]!r} is not a file in the phone's shared storage: give its whole path, such as "
+                              "/sdcard/Download/penrose/menu.jpg")
+            number, kind = await self.indexed(path)
+            files.append({"name": path.rsplit("/", 1)[-1], "path": path[len(SHARED):], "id": number, "type": kind})
+        return files
+
+    async def op_share(self, op):
+        """Files handed to an app as Android's share sheet hands them (the bridge's Share.java), so that the app takes
+        each for what it is: WhatsApp sends a photo shared to it as a photo, and one picked under Document as a file."""
+        package, files = package_of(op), await self.files_of(op)
+        names = ", ".join(f["name"] for f in files)
+        text = str(op.get("text") or "").replace("\0", "")
+        words = [package, one_type([f["type"] for f in files]), text, *(f"{MEDIA_FILES}/{f['id']}" for f in files)]
+        out = await self.sh(f"{SHARE} {' '.join(shlex.quote(w) for w in words)}", timeout=30)
+        said = out.splitlines()[-1] if out else ""
+        if said == "none":
+            if not (await self.sh(f"pm path {package}")).startswith("package:"):
+                raise OpError(f"{package} is not installed")
+            raise OpError(f"{package} takes no such file from other apps ({words[1]}): attach it inside the app, and answer "
+                          "its picker with attach_file")
+        if not said.startswith("opened "):
+            raise OpError(f"{names} could not be shared: {said[:200] or 'no answer'}")
+        return {"summary": f"handed {names} to {package}" + (" with the caption" if text else "") + ". Nothing is sent yet: "
+                           "choose who gets it and send it there", "app": package}
+
+    async def op_attach(self, op):
+        """Android's file or photo picker answered with files, as a tap on them would (the bridge's Picker.java)."""
+        files = await self.files_of(op)
+        window, app = await self.front()
+        picker = window or app
+        elsewhere = (f"no file picker of Android's is open ({picker or 'nothing'} is in front). Open it first with the page's or "
+                     "app's own upload button; to send a file through an app, share_file needs no picker")
+        try:
+            answer = await self.device.call("attach", process=await self.device.target(), files=files)
+            if answer.get("opening"):  # the "Camera or Files?" sheet was in front: it went on to the picker
+                picker = answer["opening"]
+                if await self.in_front(lambda window: window == picker) != picker:
+                    raise OpError("Android's Files picker did not open: look at the screen")
+                answer = await self.device.call("attach", process=picker, files=files)
+        except DeviceError as exc:
+            raise OpError(f"the picker could not be answered ({exc}): choose the file on its screen") from None
+        if not answer.get("ok"):
+            if answer.get("not_picker"):
+                raise OpError(elsewhere)
+            raise OpError(f"the picker did not take it: {answer.get('error')}")
+        now = await self.in_front(lambda window: window != picker)
+        names = ", ".join(f["name"] for f in files)
+        return {"summary": f"gave {names} to the picker, which closed; now in {now or 'the app'}: see there that it was taken"}
 
     async def opened_web(self, uri, before, chrome, out):
         """An http(s) link: Android gives it to an app that has claimed the site's links (a shop's app, Drive), else to

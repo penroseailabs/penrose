@@ -33,7 +33,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * happens on the host, so the APK rarely needs rebuilding.
  */
 public class Module implements IXposedHookLoadPackage {
-    static final String VERSION = "0.5.26";
+    static final String VERSION = "0.5.28";
 
     static String pkg = "";
     static String process = "";
@@ -289,6 +289,12 @@ public class Module implements IXposedHookLoadPackage {
         // The camera shows what penrose is given, not the emulator's test scene.
         install("camera", CameraFeed::install);
         install("camera_old_api", CameraFeed::installLegacy);
+
+        // Chrome's debug connection, for penrose's own Web app: Chrome gives it to itself, and not to another app.
+        if (process.equals("com.android.chrome")) {
+            install("debug_socket", () -> all(android.app.Instrumentation.class, "callApplicationOnCreate",
+                after(p -> DebugSocket.offer((android.app.Application) p.args[0]))));
+        }
 
         Server.start();
     }

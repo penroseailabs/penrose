@@ -9,7 +9,7 @@ the worker reach it over HTTP with the per-launch GATEWAY_TOKEN; a durable exclu
     screen.py    screenshots and the live view
     home.py      the Relay home app's search (apps, contacts, settings, Gmail), read-only
     web.py       Google's results, read in a hidden tab of the phone's Chrome
-    pages.py     web pages read without being opened, several at once, each in a hidden tab
+    pages.py     a page penrose wrote, drawn in a hidden tab and measured
     play.py      Google Play's apps for a search, marked with the ones the user has (a hidden tab too)
     watch.py     each phone's state (offline, starting, ready...), kept from what adb and the phone report; a
                  phone that freezes is noticed and the desktop app is asked to restart it

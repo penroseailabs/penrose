@@ -8,7 +8,7 @@ import pytest
 from app.bridge import ops as ops_module
 from app.bridge import tools
 from app.bridge.devices import NOTIFIER
-from app.bridge.ops import OpError, Ops, resolve
+from app.bridge.ops import OpError, Ops, one_type, resolve
 from app.bridge.opscatalog import CATALOG, is_change
 from app.bridge.screen import options, render
 from app.device.driver import Driver
@@ -927,3 +927,98 @@ def test_list_apps_is_not_offered_to_the_agents_and_still_runs_for_the_mcp_serve
         assert "list_apps" not in offered["open_app"]["description"]
     step, _ = tools.resolve({"name": "list_apps", "arguments": {"query": "doordash"}}, options(render(snapshot()), []))
     assert step["op"] == {"op": "apps", "query": "doordash"}
+
+
+JPG, PDF = "/sdcard/Download/penrose/Lake view.jpg", "/sdcard/Download/penrose/menu.pdf"
+LISTED = {"content query": "Row: 0 _id=77, mime_type=image/jpeg", "app_process": "opened com.example.chat/.Share"}
+
+
+async def test_files_are_shared_with_an_app_by_their_place_in_the_media_index():
+    ops, phone = lane(screen_of("x"), replies=LISTED)
+    result = await ops.run({"op": "share", "files": [JPG], "package": "com.example.chat", "text": "Ana's $(id) view"})
+    assert result["ok"] and "Lake view.jpg" in result["summary"] and "Nothing is sent yet" in result["summary"]
+    words = shlex.split(phone.adb.shell_commands()[-1].rstrip(") 2>&1"))
+    assert words[-4:] == ["com.example.chat", "image/jpeg", "Ana's $(id) view", "content://media/external/file/77"]
+
+
+async def test_a_share_that_did_not_happen_says_why():
+    nobody, _ = lane(screen_of("x"), replies={**LISTED, "app_process": "none", "pm path": "package:/x"})
+    assert "takes no such file" in (await nobody.run({"op": "share", "files": [JPG], "package": "com.example.chat"}))["error"]
+    missing, _ = lane(screen_of("x"), replies={**LISTED, "app_process": "none"})
+    assert "not installed" in (await missing.run({"op": "share", "files": [JPG], "package": "com.example.chat"}))["error"]
+    broken, _ = lane(screen_of("x"), replies={**LISTED, "app_process": "failed SecurityException: no"})
+    assert "SecurityException" in (await broken.run({"op": "share", "files": [JPG], "package": "com.example.chat"}))["error"]
+
+
+@pytest.mark.parametrize("op", ["share", "attach"])
+@pytest.mark.parametrize("files", [None, [], ["/data/data/x"], [JPG, "/sdcard/Android/data/x/y"], ["menu.pdf"]])
+async def test_only_files_in_shared_storage_leave_the_phone(op, files):
+    ops, phone = lane(screen_of("x"), replies=LISTED)
+    assert not (await ops.run({"op": op, "files": files, "package": "com.example.chat"}))["ok"]
+    assert not any("app_process" in c for c in phone.adb.shell_commands())
+
+
+def test_a_share_names_the_type_that_covers_its_files():
+    assert one_type(["image/png"]) == "image/png" and one_type(["image/png", "image/jpeg"]) == "image/*"
+    assert one_type(["image/png", "application/pdf"]) == "*/*"
+
+
+def picker(front, answers):
+    """A lane whose phone has `front` (window after window) in front and answers the bridge's attach with `answers`."""
+    ops, phone = lane(screen_of("x"), replies=LISTED)
+    asked = []
+
+    async def call(cmd, process=None, **args):
+        asked.append((cmd, process, args["files"]))
+        return answers.pop(0)
+
+    async def target():
+        return front[0]
+
+    async def in_front():
+        return (front.pop(0) if len(front) > 1 else front[0],) * 2
+    phone.call, phone.target, ops.front = call, target, in_front
+    return ops, asked
+
+
+async def test_androids_picker_is_answered_with_the_files():
+    ops, asked = picker(["com.android.documentsui", "com.android.documentsui", "com.example.shop"], [{"ok": True}])
+    result = await ops.run({"op": "attach", "files": [JPG]})
+    assert result["ok"] and "now in com.example.shop" in result["summary"]
+    assert asked == [("attach", "com.android.documentsui",
+                      [{"name": "Lake view.jpg", "path": "Download/penrose/Lake view.jpg", "id": 77, "type": "image/jpeg"}])]
+
+
+async def test_the_camera_or_files_sheet_leads_on_to_the_picker():
+    ops, asked = picker(["com.android.intentresolver", "com.android.documentsui", "com.example.shop"],
+                        [{"ok": True, "opening": "com.android.documentsui"}, {"ok": True}])
+    assert (await ops.run({"op": "attach", "files": [JPG]}))["ok"]
+    assert [process for _, process, _ in asked][1] == "com.android.documentsui"
+
+
+async def test_a_picker_that_is_not_open_or_takes_other_files_says_so():
+    ops, _ = picker(["com.example.shop"], [{"ok": False, "not_picker": True, "error": "no file picker is open"}])
+    said = (await ops.run({"op": "attach", "files": [JPG]}))["error"]
+    assert "com.example.shop is in front" in said and "share_file" in said
+    ops, _ = picker(["com.android.documentsui"], [{"ok": False, "error": "it takes application/pdf"}])
+    assert "it takes application/pdf" in (await ops.run({"op": "attach", "files": [JPG]}))["error"]
+
+
+@pytest.mark.parametrize("app, activity, open_", [
+    ("com.google.android.documentsui", "com.android.documentsui.picker.PickActivity", True),
+    ("com.google.android.providers.media.module", "com.android.providers.media.photopicker.PhotoPickerActivity", True),
+    ("com.google.android.documentsui", "com.android.documentsui.files.FilesActivity", False),
+    ("com.example.chat", "com.example.chat.PhotoPicker", False)])
+def test_only_androids_own_pickers_offer_attach_file(app, activity, open_):
+    from app.runtime.phone import picker_open
+    assert picker_open(type("Screen", (), {"header": {"app": app, "activity": activity}})()) is open_
+
+
+@pytest.mark.parametrize("said, named", [
+    ("Send /sdcard/Download/penrose/Lake view, May.jpg to Ana.", "/sdcard/Download/penrose/Lake view, May.jpg"),
+    ("Upload `/storage/emulated/0/DCIM/a.png` there", "/storage/emulated/0/DCIM/a.png"),
+    ("Files are in /sdcard/Download", None), ("Send Ana the menu", None)])
+def test_a_file_named_in_a_steps_brief_is_found(said, named):
+    from app.runtime.phone import FILE_NAMED
+    found = FILE_NAMED.search(said)
+    assert (found and found[0]) == named

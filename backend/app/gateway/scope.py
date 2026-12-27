@@ -29,9 +29,9 @@ ALWAYS = {
     "com.google.android.permissioncontroller", "com.android.permissioncontroller", "com.google.android.inputmethod.latin",
 }
 # Ops that name the app they act on: allowed for an app of the lease.
-PACKAGE_OPS = {"launch", "stop", "grant", "revoke", "open", "prefs"}
+PACKAGE_OPS = {"launch", "stop", "grant", "revoke", "open", "share", "prefs"}
 # Ops that act on whatever is in front.
-FRONT_OPS = {"set_value", "scroll_to"}
+FRONT_OPS = {"set_value", "scroll_to", "attach"}
 # Ops that change nothing an app holds: the shade, the keys, and what every task sets before it works.
 FREE_OPS = {*READ_OPS, "shade", "hide_keyboard", "unlock", "key", "notification_tap", "notification_dismiss",
             "animations", "rotation"}

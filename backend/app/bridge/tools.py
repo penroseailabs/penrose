@@ -121,6 +121,24 @@ TOOLS = [
          "open_link(uri=\"https://www.google.com/search?q=oat+milk\", package=\"com.android.chrome\"); "
          "open_link(uri=\"/sdcard/Download/penrose/menu.pdf\").",
          {"uri": {"type": "string"}, "package": {"type": "string"}}, ["uri"]),
+    tool("share_file",
+         "Hand files on the phone to an app, as Android's share sheet does: the way to send, post or save a photo, a video or a "
+         "document with WhatsApp, Gmail, Instagram, Drive or any app that takes them. In one call the app opens with the files in it, "
+         "and you choose the chat or the recipient there and send. Use it instead of an app's own attach button: a photo arrives as a "
+         "photo, where the Document button sends it as a file that has to be opened. `files` are paths (`phone_files` in your brief "
+         "has them), `caption` the text to go with them, where the app takes one: check it on the screen before you send. An app "
+         "that takes none says so: attach the file inside it, then attach_file. Nothing is sent by this call. Only call of its turn. "
+         "Example: share_file(files=[\"/sdcard/Download/penrose/lake.jpg\"], app=\"WhatsApp\", caption=\"Our view this morning\").",
+         {"files": {"type": "array", "items": {"type": "string"}, "description": "Paths of files on the phone."},
+          "app": {"type": "string", "description": "An installed app's name or package ID."},
+          "caption": {"type": "string", "description": "Optional: the text to go with the files."}}, ["files", "app"]),
+    tool("attach_file",
+         "Answer Android's file or photo picker while it is open in front (a website's upload button, an app's form that asks for a "
+         "file): give the files' paths and the picker returns them to that page or app and closes. Never search or scroll in the "
+         "picker for a file whose path you have. First tap the page's or app's own upload button, then call this. A picker that "
+         "takes other types, or one file only, says so. Only call of its turn. "
+         "Example: attach_file(files=[\"/sdcard/Download/penrose/resume.pdf\"]).",
+         {"files": {"type": "array", "items": {"type": "string"}, "description": "Paths of files on the phone."}}, ["files"]),
     tool("wait_for",
          "Wait until the screen meets EVERY condition given, up to `timeout` seconds (default and max 5). It returns the moment the "
          "condition holds, and gives up early once the screen has stopped changing without it (nothing loading): then it is not coming. "
@@ -288,6 +306,23 @@ def interactions_text(menu):
     return "\n".join(lines)
 
 
+async def one_app(ops, app, tool):
+    """The package ID of the one installed app `app` names, by its name or its package ID: (package, None) or (None, why)."""
+    if PACKAGE.fullmatch(app):
+        return app, None
+    found = await ops.run({"op": "apps", "query": app})
+    listed = found.get("packages") or []
+    # The matches of the best kind: an app called exactly this before the ones that only hold the word.
+    packages = found.get("best") or [p["package"] for p in listed]
+    if len(packages) == 1:
+        return packages[0], None
+    names = {p["package"]: p.get("name") for p in listed}
+    shown = ", ".join(f"{names[p]} {p}" if names.get(p) else p for p in packages)
+    return None, (f"no installed app is called {app!r} or has it in its package ID: it is not installed "
+                  "(its Play Store page: open_link market://details?id=<package>)" if not packages else
+                  f"{len(packages)} apps match {app!r}: {shown}; call {tool} with the package ID of the one you mean")
+
+
 def op_step(label, op):
     return {"kind": "op", "label": label, "op": op, "run": lambda ops: ops.run(op)}
 
@@ -408,20 +443,9 @@ def resolve(call, menu):
         shortcut = " ".join(str(args.get("shortcut") or "").split())
 
         async def run(ops):
-            package = app
-            if not PACKAGE.fullmatch(app):
-                found = await ops.run({"op": "apps", "query": app})
-                listed = found.get("packages") or []
-                # The matches of the best kind: an app called exactly this before the ones that only hold the word.
-                packages = found.get("best") or [p["package"] for p in listed]
-                if len(packages) != 1:
-                    names = {p["package"]: p.get("name") for p in listed}
-                    shown = ", ".join(f"{names[p]} {p}" if names.get(p) else p for p in packages)
-                    why = (f"no installed app is called {app!r} or has it in its package ID: it is not installed "
-                           "(its Play Store page: open_link market://details?id=<package>)" if not packages else
-                           f"{len(packages)} apps match {app!r}: {shown}; call open_app with the package ID of the one you mean")
-                    return {"op": "launch", "ok": False, "summary": why, "ms": 0}
-                package = packages[0]
+            package, why = await one_app(ops, app, "open_app")
+            if why:
+                return {"op": "launch", "ok": False, "summary": why, "ms": 0}
             return await ops.run({"op": "launch", "package": package, **({"shortcut": shortcut} if shortcut else {})})
         label = f"open_app({app}, shortcut={shortcut})" if shortcut else f"open_app({app})"
         return {"kind": "op", "label": label, "op": {"op": "launch", "app": app, **({"shortcut": shortcut} if shortcut else {})},
@@ -436,6 +460,23 @@ def resolve(call, menu):
         uri = str(args.get("uri") or "").strip()
         op = {"op": "open", "uri": uri, **({"package": args["package"]} if args.get("package") else {})}
         return op_step(f"open_link({uri[:80]})", op), None
+    if name in ("share_file", "attach_file"):
+        files = args.get("files")
+        files = [files] if isinstance(files, str) else files
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) and f.strip() for f in files):
+            return None, f"{name} needs files: a list of paths on the phone, such as [\"/sdcard/Download/penrose/menu.jpg\"]."
+        names = ", ".join(f.rsplit("/", 1)[-1] for f in files)[:120]
+        if name == "attach_file":
+            return op_step(f"attach_file({names})", {"op": "attach", "files": files}), None
+        app = str(args.get("app") or "").strip()
+        if not app:
+            return None, "share_file needs app: an app's name or its package ID."
+        op = {"op": "share", "files": files, **({"text": str(args["caption"])} if args.get("caption") else {})}
+
+        async def share(ops):
+            package, why = await one_app(ops, app, "share_file")
+            return {"op": "share", "ok": False, "summary": why, "ms": 0} if why else await ops.run({**op, "package": package})
+        return {"kind": "op", "label": f"share_file({names} to {app})", "op": {**op, "app": app}, "run": share}, None
     if name == "wait_for":
         conditions = {k: args[k] for k in ("text", "gone", "activity") if args.get(k)}  # none: until the screen settles
         try:

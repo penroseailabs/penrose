@@ -44,6 +44,8 @@ class Call(BaseModel):
 class RunRequest(BaseModel):
     app: str
     calls: list[Call] = Field(min_length=1)
+    # The user's private values that are in the calls' args: hidden from every answer and screen read from now on.
+    private: list[str] = Field(default_factory=list)
 
 
 async def ask(slot, request):
@@ -135,6 +137,8 @@ async def run(slot: str, body: RunRequest):
         raise HTTPException(404, f"penrose has no app of its own called {body.app!r}.")
     request = {"cmd": "app_run", "package": app["package"], "version": app["version"],
                "calls": [call.model_dump() for call in body.calls]}
+    for value in body.private:
+        core.redactions[slot].add(value)  # before the call: its own answer is scrubbed too
     reply, new = await ask(slot, request), False
     if not reply.get("ok") and "installed" in reply:
         async with installing[slot]:

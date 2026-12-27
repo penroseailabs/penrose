@@ -41,6 +41,8 @@ CATALOG = {
     "launch": ("package [, shortcut]", "Open an installed app by package ID (no home screen, no icon hunting); with shortcut, at one of the shortcuts its icon offers (Orders, Cart, New timer), by its label."),
     "apps": ("query", "Find installed apps (with a launcher icon) by name or by part of the package ID (maps, amazon, twitter): names and package IDs, best match first, user-installed ones flagged."),
     "open": ("uri [, package]", "Open a URL or deep link in an app: http, https, market, geo, mailto, tel, sms, a scheme an installed app declares for links from outside (google.navigation:, an app's own), or the path of a file in the phone's shared storage (/sdcard/Download/...), in the app for its type."),
+    "share": ("files=[paths], package [, text]", "Hand files in the phone's shared storage to an app as Android's share sheet does, with a caption where the app takes one."),
+    "attach": ("files=[paths]", "Answer Android's file or photo picker, open in front, with files in the phone's shared storage."),
     "stop": ("package", "Force-stop an app (its data stays)."),
     "grant": ("package, permissions=[location|camera|microphone|contacts|calendar|notifications|phone|sms|media|storage|nearby_devices or android.permission.X]", "Grant runtime permissions, so no permission dialog appears."),
     "revoke": ("package, permissions=[...]", "Revoke runtime permissions."),

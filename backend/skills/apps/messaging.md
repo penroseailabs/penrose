@@ -17,6 +17,9 @@ apps: WhatsApp, Telegram, Signal, Messenger, Facebook Messenger, Instagram, Mess
   app_action read and search, never the chat rows or WhatsApp's search box; from another app,
   `app_action search text="words" app="WhatsApp"` or `app_action open_chat text="name" app="WhatsApp"`
   goes straight there. Open a chat only to act in it (send, react, forward).
+- A photo, video or file on the phone goes out with `share_file` to the app, from anywhere, without opening the chat
+  first: the app asks who gets it, then shows the file with its caption, then sends. The Attach menu's Document
+  button would send a photo as a file the other person has to open.
 - Unread chats in the others: a count badge per chat. A chat shows the last messages; scroll up for
   older ones. Media and voice notes appear as elements without their content: report them as "a voice
   note" or "an image".

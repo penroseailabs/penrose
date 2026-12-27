@@ -171,6 +171,7 @@ final class Server {
             case "prefs_remove": return Prefs.remove(r.getString("name"), r.getString("key"));
             case "list_data": return onMain(() -> listData(r.getInt("h"), r.optInt("limit", 200)), 3000);
             case "text": return onMain(() -> fullText(r.getInt("h"), r.optInt("start", 0), r.optInt("limit", 6000)), 3000);
+            case "attach": return onMain(() -> Picker.attach(r.getJSONArray("files")), 3000);
             case "start_activity": return onMain(() -> startActivity(r.getString("class"), r.optJSONObject("extras")), 3000);
             default: return new JSONObject().put("ok", false).put("error", "unknown cmd " + cmd);
         }

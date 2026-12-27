@@ -48,7 +48,7 @@ import time
 from collections import Counter, defaultdict
 from types import SimpleNamespace
 from typing import get_origin
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from PIL import Image, ImageDraw
@@ -65,7 +65,6 @@ from ..device.driver import Driver, fingerprint
 from ..errors import DeviceError, NeedUser, PhoneSetupError, ProviderError, ReplyCut, safe_error
 from ..models import PRIVATE_MARK, PRIVATE_REF
 from ..tools.base import FinalTool, TurnTool
-from ..tools.screen import MAX_PAGES
 from . import pictures, screentexts
 from .reading import page_on_screen, reading
 
@@ -76,13 +75,10 @@ from .reading import page_on_screen, reading
 # round is ended by its checkpoints finding nothing new (apply_checkpoint).
 REPEAT_WARN = 2
 REPEATS_TOLD = 3  # of the repeats, the last ones whose outcome the notice gives
-# The same link, pages or app opened this many times in a session, whatever was done in between: told the same way.
+# The same link or app opened this many times in a session, whatever was done in between: told the same way.
 # Each time the screen before it is another one, so the check above never saw it (one search was opened eight times in
 # a step, 2026-12-16).
 REOPEN_WARN = 3
-# Seconds a page read_pages read is given again from memory when it is named again: its text is in the agent's state
-# for one turn, and reading it once more from the web took 5 s each time.
-PAGES_KEPT_SECONDS = 600
 # A repeat brings a checkpoint only this many turns after the last one: one look back per stretch of work. At 4,
 # an agent going from item to item of one page, where some tap is a repeat every few turns, wrote a checkpoint of
 # about 900 tokens every four turns, each summing up the same things again (2026-12-18).
@@ -296,6 +292,24 @@ TAP_WORDS = {"tap": "Tapping", "long_press": "Pressing and holding", "focus": "S
              "type": "Typing into", "choose": "Choosing from", "set_value": "Adjusting"}
 
 
+# Android's own file and photo pickers, by the names of their screens (theirs on every phone).
+PICKERS = re.compile(r"documentsui\S*/.*\.PickActivity|providers\.media\S*/.*PhotoPicker|\.photopicker/")
+PICKER_OFFER = ("\nattach_file: this is Android's file picker, and it takes a file by its path: attach_file(files=[path]). Look "
+                "through it only for a file whose path you do not have.")
+
+
+# A file a step works with, as its brief names it: a path in shared storage, spaces and all, up to its extension.
+FILE_NAMED = re.compile(r"/(?:sdcard|storage/emulated/0)/[^\n\"'`<>]+?\.[A-Za-z0-9]{2,5}\b")
+FILE_OFFER = ("\nshare_file: a file your step names is sent or posted in one call from any screen, with no chat opened and no attach "
+              "menu first: share_file(files=[path], app=...), then choose who gets it. For a website's or form's upload "
+              "button: tap it, then attach_file(files=[path]).")
+
+
+def picker_open(screen):
+    header = screen.header if screen else {}
+    return bool(PICKERS.search(f"{header.get('app')}/{header.get('activity')}"))
+
+
 def short_link(uri, length=60):
     """A link without its scheme, `www.` or tracking tail, short enough for one line."""
     uri = str(uri or "").strip()
@@ -338,9 +352,6 @@ def describe_call(call, menu=None):
         return f"Keeping a picture: {quoted(args.get('caption') or 'the screen')}"
     if name == "keep_screen":
         return f"Keeping this screen's text: {quoted(args.get('caption') or 'the screen')}"
-    if name == "read_pages":
-        count = len(args["links"]) if isinstance(args.get("links"), (list, tuple)) else 1
-        return f"Reading {count} pages at once" if count > 1 else "Reading a page"
     if name == "press_key":
         return KEY_WORDS.get(args.get("key"), "Pressing a key")
     if name == "swipe":
@@ -366,6 +377,10 @@ def describe_call(call, menu=None):
             if query := parse_qs(parts.query).get("q"):
                 return f"Searching Google for {quoted(query[0])}"
         return f"Opening a link: {short_link(args.get('uri'))}"
+    if name in ("share_file", "attach_file"):
+        named = args.get("files") if isinstance(args.get("files"), list) else [args.get("files")]
+        names = clip_words(", ".join(str(f).rsplit("/", 1)[-1] for f in named), 80)
+        return f"Attaching {names}" if name == "attach_file" else f"Sharing {names} to {args.get('app')}"
     if name == "wait_for":
         if args.get("text"):
             return f"Waiting for {quoted(args['text'])} to show up"
@@ -406,36 +421,6 @@ def describe_call(call, menu=None):
 BOOKKEEPING = ("log", "note", "progress", "checkpoint", "clip", "keep_screen")
 CLIPS_PER_SESSION = 6  # pictures one step may keep for the user
 CLIPS_PER_TURN = 2
-# read_pages: the characters of the pages one turn reads, in all. They are shared out (shares): a short page takes
-# what it needs and the longer ones split the rest, so fewer pages are each read further.
-PAGES_CHARS = 48_000
-LINK_NUMBER = re.compile(r"\[?(\d{1,4})\]?")  # a link named by its number on Screen: 21 or [21]
-WRONG_ADDRESS = "Check the address: name a link by its number on Screen instead of writing its address from memory"
-PAGES_HEAD = "Pages read by read_pages (shown this once: log what the step needs from each of them in this reply):"
-# Said under Interactions on a web page that has links. The tool's own text and the prompt were not enough: an agent
-# on a list of results went on tapping them one by one (2026-12-11, three runs), and acts on what its state offers.
-PAGES_OFFER = ("read_pages: the pages behind this page's links can be read together, without leaving it: "
-               "read_pages(links=[the numbers of the links you need, up to eight]). Tap a link only to act on its page.")
-
-
-def shares(sizes, total):
-    """How much of each text is shown when `total` characters are shared among them: the shortest first, each
-    taking what it needs of an equal part of what is left."""
-    kept, left = [0] * len(sizes), total
-    order = sorted(range(len(sizes)), key=sizes.__getitem__)
-    for done, i in enumerate(order):
-        kept[i] = min(sizes[i], left // (len(order) - done))
-        left -= kept[i]
-    return kept
-
-
-def cut_at_line(text, limit):
-    """`text` up to `limit` characters, ended at a line's end when one is near, and how many characters were left out."""
-    if len(text) <= limit:
-        return text, 0
-    end = text.rfind("\n", 0, limit)
-    end = end if end > limit // 2 else limit
-    return text[:end], len(text) - end
 
 
 def block(value):
@@ -529,8 +514,7 @@ class PhoneAgent:
         self.no_shot = ""  # why the screenshot the agent asked for was not taken
         self.seen = Counter()
         self.outcomes = defaultdict(list)  # what each repeated (screen, actions) did, for the warning
-        self.opened = defaultdict(list)  # what each link, set of pages or app opened came to, each time
-        self.pages_read = {}  # address -> (when, the page) as read_pages got it
+        self.opened = defaultdict(list)  # what each link or app opened came to, each time
         self.bare_wait = False  # the last thing done on the phone was a wait for nothing in particular
         self.repeated = []  # the outcomes of the last screen turn's actions on that screen, oldest first
         self.solo_last, self.solo_run = None, []  # the last tool call and its answer, and its unbroken repeats
@@ -837,125 +821,6 @@ class PhoneAgent:
             answer.get("source"), "the app's drawing of it")
         return got[0], got[1], source
 
-    def pages_offer(self):
-        """PAGES_OFFER when this agent has read_pages and the Screen is a web page with links to choose from."""
-        screen = self.driver.screen
-        if "read_pages" not in self.agent.classes or not screen:
-            return ""
-        links = sum(1 for e in screen.elements.values() if str(e.node.get("href") or "").strip("…") not in ("", "javascript:"))
-        return PAGES_OFFER if links >= 2 else ""
-
-    async def link_address(self, ref):
-        """The web address a read_pages link names: (address, None), or (None, why it has none). A whole address
-        is taken as given. A number is a link on this Screen: its node carries the address cut short (Screen
-        shows less still), so the page is asked for the whole of it (the bridge's `link`); when it cannot say,
-        an address that was not cut is completed from the page's own."""
-        ref = str(ref).strip()
-        if ref.lower().startswith(("http://", "https://")):
-            return ref, None
-        if not (number := LINK_NUMBER.fullmatch(ref)):
-            return None, f"{clip_words(ref, 60)!r} is neither a link's number on Screen nor a whole https:// address"
-        n = int(number[1])
-        screen = self.driver.screen
-        element = screen.elements.get(n) if screen else None
-        if element is None:
-            return None, f"there is no [{n}] on this Screen"
-        cut = str(element.node.get("href") or "")
-        if not cut or cut.startswith("javascript:"):
-            return None, f"[{n}] is not a link to a page"
-        if element.node.get("h") is not None:
-            try:
-                answer = await self.driver.device.call("link", process=element.process, h=element.node["h"],
-                                                       cut=cut, timeout=5)
-            except (ValueError, DeviceError, httpx.TransportError):
-                answer = {}
-            whole = str(answer.get("href") or "") if answer.get("ok") else ""
-            if whole and not whole.startswith(("http://", "https://")):  # mailto:, tel:, an app's own link
-                return None, f"[{n}] is not a link to a page"
-            # The page's own answer is taken only when it begins as the address the element showed.
-            if whole and cut.removesuffix("…") in whole:
-                return whole, None
-        page = page_on_screen(screen)
-        if not cut.endswith("…") and (whole := urljoin(page.url if page else "", cut)).startswith(("http://", "https://")):
-            return whole, None
-        return None, f"the address of [{n}] could not be read: tap it to open it instead"
-
-    async def read_links(self, calls):
-        """read_pages: the pages the turn's calls name, read together in hidden tabs of the phone's Chrome
-        (gateway/pages.py) while the screen stays as it is. Returns the result line, which stays in Recent
-        actions and the log, and the pages' text, which Last result shows once: each page under the name the
-        agent gave it, cut to its share of PAGES_CHARS. A page that could not be read says why in the line.
-        An address that loaded and had nothing at it is not loaded again this session: an agent that wrote a
-        thread's address from memory asked for the same empty page twelve times (2026-12-11)."""
-        refs = []
-        for call in calls:
-            links = (call.get("arguments") or {}).get("links")
-            refs += [str(x).strip() for x in links] if isinstance(links, (list, tuple)) else [str(links).strip()] if links else []
-        refs = list(dict.fromkeys(r for r in refs if r))
-        problems = []
-        if len(refs) > MAX_PAGES:
-            problems.append(f"a turn reads {MAX_PAGES} pages at most; NOT READ, name these next turn: {', '.join(refs[MAX_PAGES:])}")
-            refs = refs[:MAX_PAGES]
-        named = {}  # address -> how the agent named it
-        nothing = self.mem.setdefault("no_pages", {})  # address -> what reading it showed: nothing is there
-        for ref in refs:
-            url, why = await self.link_address(ref)
-            if url and url in nothing:
-                problems.append(f"NOT READ again: {short_link(url, 80)}: {nothing[url]} when it was read before. {WRONG_ADDRESS}")
-            elif url:
-                named.setdefault(url, f"[{LINK_NUMBER.fullmatch(ref)[1]}]" if LINK_NUMBER.fullmatch(ref) else "")
-            else:
-                problems.append(why)
-        if not named:
-            return "read_pages -> FAILED: " + ("; ".join(problems) or "name the links to read") + ". Nothing was read.", ""
-        urls, text = list(named), ""
-
-        async def work():
-            nonlocal text
-            now = time.monotonic()
-            had = {u: self.pages_read[u][1] for u in urls
-                   if u in self.pages_read and now - self.pages_read[u][0] < PAGES_KEPT_SECONDS}
-            ask = [u for u in urls if u not in had]
-            came = {p["url"]: p for p in (await self.devices.read_pages(self.slot, ask) if ask else [])}
-            # Kept only when it came whole: one that failed or was still loading is worth asking for again.
-            self.pages_read.update({u: (now, p) for u, p in came.items() if not p.get("error") and not p.get("loading")})
-            pages = [p for u in urls if (p := had.get(u) or came.get(u))]
-            got = [p for p in pages if not p.get("error")]
-            room = shares([len(p["text"]) for p in got], PAGES_CHARS)
-            blocks, read, unread = [], [], []
-            for page in pages:
-                name = " ".join(x for x in (named.get(page["url"], ""), short_link(page["url"], 80)) if x)
-                if page.get("error"):
-                    if page.get("empty"):
-                        nothing[page["url"]] = page["error"]
-                    # An address the agent wrote out itself, with nothing at it, is most often one it made up.
-                    unread.append(f"{name}: {page['error']}" + (f". {WRONG_ADDRESS}" if page.get("empty") and not named.get(page["url"]) else ""))
-                    continue
-                shown, more = cut_at_line(page["text"], room[len(read)])
-                title = clip_words(" ".join(str(page.get("title") or "").split()), 80)
-                read.append(f"{named.get(page['url']) or short_link(page['url'], 50)} \"{title}\"")
-                blocks.append("\n".join([
-                    f"=== {named.get(page['url'], '')} {title} | {page.get('at') or page['url']} ===".replace("===  ", "=== "),
-                    shown,
-                    *([f"(cut here: {more:,} more characters. Read this page alone or with fewer others for more of it, "
-                       "or open it.)"] if more else []),
-                    *([f"(the site answered {page['status']} for this address: this may be its error page)"] if page.get("status") else []),
-                    *(["(the page was still loading: there may be more of it)"] if page.get("loading") else []),
-                    *(["(the page goes on beyond what was read: open it to read the rest)"] if page.get("truncated") else []),
-                ]))
-            if blocks:
-                text = PAGES_HEAD + "\n\n" + "\n\n".join(blocks)
-            said = [f"read {len(read)} page{'s' if len(read) != 1 else ''} (below): {'; '.join(read)}"] if read else []
-            if unread:
-                said.append("NOT READ: " + "; ".join(unread))
-            return bool(read), "; ".join([*said, *problems]), {}
-
-        label = f"read_pages({len(urls)} page{'s' if len(urls) != 1 else ''})"
-        ok, line = await self.device_action("read_pages", f"read_pages({', '.join(short_link(u, 60) for u in urls)})"[:400], work)
-        if not ok and not line.startswith("FAILED"):
-            line = f"FAILED: {line}"
-        return f"{label} -> {line}", text
-
     async def read_page(self):
         """The whole web page on screen as reading text (runtime/reading.py), for this turn's state. It is read
         each time the screen was, so the text is the page as it is now: a page that opened, one that finished
@@ -1202,8 +1067,8 @@ class PhoneAgent:
             parts.append(data)
         parts.append(f"Screen:\n{self.screen_text}")
         if not closing:
-            parts.append("Interactions:\n" + (interactions_text(menu) or "(no numbered element accepts anything)")
-                         + (f"\n{offer}" if (offer := self.pages_offer()) else ""))
+            offer = self.file_offer()
+            parts.append("Interactions:\n" + (interactions_text(menu) or "(no numbered element accepts anything)") + offer)
         if self.image:
             parts.append("Screenshot: attached, the screen now (you asked for it). It shows what the text cannot; "
                          "act through the numbered elements, keys and swipes as always. Asking again before you act "
@@ -1388,6 +1253,16 @@ class PhoneAgent:
         })
         return self.seen[signature]
 
+    def file_offer(self):
+        """The line under Interactions that says how a file leaves the phone: while one of Android's pickers is open, and
+        in a step whose brief names a file, until it has been handed over."""
+        if "attach_file" not in self.agent.operator:
+            return ""
+        if picker_open(self.driver.screen):
+            return PICKER_OFFER
+        said = f"{self.step.get('goal') or ''}\n{self.step.get('instructions') or ''}\n{self.step.get('note') or ''}"
+        return FILE_OFFER if not self.mem.get("handed_over") and FILE_NAMED.search(said) else ""
+
     async def op_turn(self, n, label, run):
         """A device-level call of the harness (open_app, wait_for, set_setting...): one journaled command."""
         met = False
@@ -1432,7 +1307,7 @@ class PhoneAgent:
         )
 
     def reopened(self, what, key, outcome):
-        """The same for a link, pages or an app opened again at any point of the session (REOPEN_WARN)."""
+        """The same for a link or an app opened again at any point of the session (REOPEN_WARN)."""
         times = self.opened[key]
         times.append(clip_words(outcome, 120))
         if len(times) < REOPEN_WARN:
@@ -1653,7 +1528,7 @@ class PhoneAgent:
         # Log lines, notes, progress, a checkpoint and a screenshot request may join any turn and cost no phone
         # action; the picture is taken after the turn's actions. A checkpoint is taken first, wherever it stands in
         # the reply: it sums up the turns before this one, so this turn's log line and action come after it.
-        rest, clips, reads = [], [], []
+        rest, clips = [], []
         for call in sorted(calls, key=lambda c: c.get("name") != "checkpoint"):
             name = call.get("name")
             if name == "log" and self.logs:
@@ -1698,8 +1573,6 @@ class PhoneAgent:
                 clips.append(call)
             elif name == "keep_screen" and name in self.agent.classes:
                 results.append(self.keep_screen(call, place))
-            elif name == "read_pages" and "read_pages" in self.agent.classes:
-                reads.append(call)
             else:
                 rest.append(call)
         final = self.last_turn(n)
@@ -1718,31 +1591,9 @@ class PhoneAgent:
             return await self.refuse(n, rest or calls, str(refused), record)
         if final and kind != "final":
             return await self.end(self.out_of_turns())
-        if reads and kind == "final":
-            return await self.refuse(n, calls, f"{items.tool} must be the only call of its turn: read the pages in one "
-                                     f"reply, then {items.tool} from what they say in the next", record)
         mem["refused"] = 0
         end = None
         ran = len(results)  # what comes after is what the turn did on the phone
-        pages = ""  # what read_pages read, for Last result
-        if reads:  # links named on this turn's Screen, before its actions change it
-            line, pages = await self.read_links(reads)
-            results.append(line)
-            self.done(line)
-            asked_for = [(c.get("arguments") or {}).get("links") or [] for c in reads]
-            named = sorted({str(x).strip() for links in asked_for for x in (links if isinstance(links, (list, tuple)) else [links])})
-            if pages and not any(LINK_NUMBER.fullmatch(x) for x in named):  # a number names another link each turn
-                self.reopened("the same page" + ("s" if len(named) > 1 else ""), ("read_pages", *named), line)
-            if kind is None:  # a turn that only reads: its outcome, and the same pages read again and again
-                if pages:
-                    mem["incident"] = None
-                else:
-                    self.incident(n, "exec_error", line, "read_pages")
-                signature = (json.dumps([c.get("arguments") for c in reads], sort_keys=True, default=str), line)
-                self.solo_run = self.solo_run + [line] if signature == self.solo_last else [line]
-                self.solo_last = signature
-                self.repeated = [clip_words(x, 160) for x in self.solo_run]
-                self.circling(len(self.solo_run), where="in a row and got the same answer")
         if kind == "final":
             if refusal := await items.accept(self):
                 results.append(f"NOT ACCEPTED: {refusal}")
@@ -1778,6 +1629,8 @@ class PhoneAgent:
         if kind == "op":
             results.append(await self.op_turn(n, *items))
             name, args = rest[0].get("name"), rest[0].get("arguments") or {}
+            if name in ("share_file", "attach_file") and "-> FAILED" not in results[-1]:
+                mem["handed_over"] = True
             if name in ("open_link", "open_app"):
                 what = "the same link" if name == "open_link" else str(args.get("app") or "this app")
                 key = (name, json.dumps(args, sort_keys=True, default=str))
@@ -1795,14 +1648,14 @@ class PhoneAgent:
         acted = results[ran:]
         if self.picture_wanted and not end:
             results.append("request_screenshot -> see Screenshot (taken after this turn's actions)")
-        mem["last"] = ("; ".join([*results, *notes]) or "(nothing ran)") + (f"\n\n{pages}" if pages else "")
-        if kind is None and not reads and not self.picture_wanted and calls:
+        mem["last"] = "; ".join([*results, *notes]) or "(nothing ran)"
+        if kind is None and not self.picture_wanted and calls:
             # Only log, progress, clip, a note or a checkpoint: a whole turn for what rides along with an action for free.
             free = ", ".join(t for t in BOOKKEEPING if t in self.agent.classes)
             self.notices.append(f"That turn ran nothing on the phone: {free} cost no turn when they share one with an "
                                 "action. Put them in the same reply as your next tap, type or key.")
         failed = any("FAILED" in r or r.startswith("NOT") for r in results)
-        if self.logs and (kind in ("screen", "op", "solo") or reads):
+        if self.logs and kind in ("screen", "op", "solo"):
             # What the turn did, under the screen it did it on, whether or not the agent wrote a line of its own:
             # the log tells the whole way. An action that led to another screen is kept without its outcome,
             # because the screen the next line is under is the outcome.

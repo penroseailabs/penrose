@@ -1233,7 +1233,7 @@ def performed(action, target, response):
     elif response.get("said"):  # what a web scroll moved, as the page measured it (web.js scrollBy)
         text += f" — {response['said']}"
     elif response.get("picker") is True:  # a web file input (chrome.py click)
-        text += " — Android's file picker (or its permission question) opened over the page"
+        text += " — Android's file picker (or its permission question) opened over the page: attach_file gives it a file by its path"
     elif response.get("picker") is False:
         text += " — no file picker came up within 3 s"
     return text

@@ -320,3 +320,35 @@ def test_an_action_is_found_by_its_whole_name_and_by_its_own_only_while_one_app_
     penrose_apps._read.clear()
     assert penrose_apps.action("add") == (None, None)
     assert penrose_apps.action("Tides.add")[0]["name"] == "Tides"
+
+
+async def test_a_private_entry_goes_to_the_app_and_nowhere_else(store, shipped):
+    devices = FakeDevices()
+    seen = []
+
+    def orchestrator(context, n):
+        seen.append(json.dumps(context))
+        return orch(use("add", line="{private:1}", more=[{"line": " {private:1} "}])) if n == 0 else orch(finish("Done."))
+
+    state = make_state(store)
+    with store.connect() as db:
+        store.add_private(db, state["chat_id"], [("Example password", "made-up-Pw-42")])
+    devices.app_answers = [{"answers": [{"ok": False, "error": "the page left"}]}]
+    await runner_for(store, Script(Orchestrator=orchestrator), devices=devices).run(state)
+    (_, [call]), = devices.app_runs
+    assert call["args"] == {"line": "made-up-Pw-42", "more": [{"line": "made-up-Pw-42"}]}
+    assert devices.app_private == ["made-up-Pw-42"] * 2  # told to the gateway, which hides it from what comes back
+    assert "{private:1}" in seen[1] and "made-up-Pw-42" not in "".join(seen) + json.dumps(state)
+
+
+async def test_an_entry_the_user_never_gave_is_not_typed(store, shipped):
+    devices = FakeDevices()
+
+    def orchestrator(context, n):
+        if n == 0:
+            return orch(use("add", line="{private:3}"))
+        assert "no private entry #3" in context["app_results"][0]["failed"]
+        return orch(finish("It needs the password."))
+
+    await runner_for(store, Script(Orchestrator=orchestrator), devices=devices).run(make_state(store))
+    assert devices.app_runs == []

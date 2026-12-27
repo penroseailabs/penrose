@@ -40,7 +40,7 @@ from ..tools.orchestrator import (
     note_lines,
 )
 from ..tools.recall import Recall
-from ..tools.screen import AppAction, Clip, KeepScreen, Log, Note, Progress, ReadPages
+from ..tools.screen import AppAction, Clip, KeepScreen, Log, Note, Progress
 from ..tools.sorting import FileChats
 from ..tools.subagent import (
     AskForPasswordOrCode,
@@ -66,7 +66,7 @@ SCREEN = ("interact", "type_and_submit", "press_key", "swipe", "drag")
 # No list_apps since 2026-11-22 (tool audit): 16 calls in about 16,800 recorded turns, and the brief's installed_apps
 # now names every app with an icon, Google's and the system's too, which open_app matches by name. Its definition is
 # commented out in app/bridge/tools.py; the MCP server and the CLI still offer it.
-DEVICE = ("open_app", "open_link", "wait_for", "set_setting", "grant")  # was ("open_app", "list_apps", "open_link", ...)
+DEVICE = ("open_app", "open_link", "share_file", "attach_file", "wait_for", "set_setting", "grant")  # was ("open_app", "list_apps", "open_link", ...)
 LOOK = ("request_screenshot",)
 # An app's own data. list_data (a whole list from its adapter) and network (what the app received from its servers)
 # were taken out on 2026-11-22: list_data failed on all 27 recorded calls and network was never called; why is
@@ -280,7 +280,7 @@ ORCHESTRATOR = Agent(
 SUBAGENT = Agent(
     "Subagent", "subagent", "phone", vision=True,
     operator=(*SCREEN, *DEVICE, *LOOK, *READ),
-    tools=(Log, Progress, Clip, KeepScreen, ReadPages, AppAction, *DEVICE_TOOLS, YoutubeTranscript, Pause, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
+    tools=(Log, Progress, Clip, KeepScreen, AppAction, *DEVICE_TOOLS, YoutubeTranscript, Pause, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
            Checkpoint),
 )
 

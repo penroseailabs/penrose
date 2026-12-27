@@ -202,9 +202,6 @@ class FakeDevices:
         self.play_found = {}  # Google Play in the phone's Chrome: query -> its app lines
         self.play_error = None  # a DeviceError the Play search raises instead
         self.play_searches = []
-        self.web_pages = {}  # pages read in hidden tabs: address -> {"title", "text"} or {"error"}
-        self.pages_error = None  # a DeviceError reading them raises instead
-        self.pages_read = []  # the addresses of each read_pages
         self.page_looks = []  # what a page penrose wrote showed on the phone: one answer per look, then a clean one
         self.pages_looked_at = []  # the html of each page looked at
         self.history_found = {}  # the user's browsing on their other devices: query -> its lines
@@ -274,7 +271,8 @@ class FakeDevices:
         return [{"query": q, "found": self.found.get(q, ""), **({"mail": self.mail.get(q, "answered")} if email else {})}
                 for q in queries]
 
-    async def app_run(self, slot, app, calls):
+    async def app_run(self, slot, app, calls, private=()):
+        self.app_private = list(private)
         self.app_runs.append((app, calls))
         answer = self.app_answers.pop(0) if self.app_answers else {"answers": [{"ok": True} for _ in calls]}
         if isinstance(answer, Exception):
@@ -286,12 +284,6 @@ class FakeDevices:
         if self.web_error:
             raise self.web_error
         return [{"query": q, "found": self.web_found.get(q, "")} for q in queries]
-
-    async def read_pages(self, slot, urls):
-        self.pages_read.append(list(urls))
-        if self.pages_error:
-            raise self.pages_error
-        return [{"url": u, **self.web_pages.get(u, {"error": "it did not load (ERR_NAME_NOT_RESOLVED)"})} for u in urls]
 
     async def check_page(self, slot, html):
         self.pages_looked_at.append(html)

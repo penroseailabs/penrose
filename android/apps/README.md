@@ -7,6 +7,7 @@ to send. How to design one: `PLAYBOOK.md`.
 | app | what | package |
 |---|---|---|
 | `expenses/` | what the user spent: by month, category, ledger (a trip, a project) and person | `app.penrose.expenses` |
+| `web/` | web pages read and used in hidden tabs of the phone's Chrome, several at once | `app.penrose.web` |
 
 ## How penrose uses one
 

@@ -24,6 +24,9 @@ from toolchain import ASSETS, Tools, run  # noqa: E402
 
 OUT = ASSETS / "apps"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
+# Files an app takes from penrose itself, into its assets: one copy of the script that reads a web page.
+BRIDGE = HERE.parents[1] / "backend" / "app" / "bridge"
+SHARED = {"web": [BRIDGE / "web.js", BRIDGE / "autoconsent.js"]}
 
 
 def names():
@@ -42,9 +45,12 @@ def build(name, tools, to=OUT):
     classes, dex, gen = out / "classes", out / "dex", out / "gen"
     for d in (classes, dex, gen):
         d.mkdir(parents=True)
+    assets = shutil.copytree(app / "assets", out / "assets")
+    for file in SHARED.get(name, ()):
+        shutil.copyfile(file, assets / file.name)
     compiled, unsigned, aligned = out / "res.zip", out / "unsigned.apk", out / "aligned.apk"
     run(tools.tool("aapt2"), "compile", "--dir", app / "res", "-o", compiled)
-    run(tools.tool("aapt2"), "link", "-o", unsigned, "--manifest", app / "AndroidManifest.xml", "-A", app / "assets",
+    run(tools.tool("aapt2"), "link", "-o", unsigned, "--manifest", app / "AndroidManifest.xml", "-A", assets,
         "-I", tools.android_jar, "--java", gen, "--auto-add-overlay", compiled)
     sources = [*(HERE / "kit" / "src").rglob("*.java"), *(app / "src").rglob("*.java"), *gen.rglob("*.java")]
     run(tools.javac, *tools.java8(), "-d", classes, *sorted(sources))

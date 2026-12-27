@@ -30,6 +30,7 @@ from ..agents.registry import HANDOVER, ORCHESTRATOR, SUBAGENT, VERIFIER
 from ..bridge.screen import clip_words
 from ..config import settings
 from ..errors import DeviceError, NeedUser, NewMessage, Rejected, safe_error
+from ..models import PRIVATE_REF
 from ..plan import find, journal_view, log, next_step, plan_view, step_view
 from ..skills import for_app, index, recipes
 from ..tools.orchestrator import (
@@ -613,7 +614,8 @@ class Orchestrator:
         try:
             if not (slot := await self.runner.search_slot(self.state)):
                 raise DeviceError("no phone is running")
-            body = await self.runner.devices.app_run(slot, package, calls)
+            sent, private = self.with_private(calls)
+            body = await self.runner.devices.app_run(slot, package, sent, private=private)
         except DeviceError as exc:
             for call, result in zip(calls, results, strict=True):  # sent together, so it holds for all of them
                 result |= {"args": call["args"], "failed": safe_error(exc)}
@@ -625,6 +627,25 @@ class Orchestrator:
         if body.get("installed"):
             results[0]["installed"] = "just now, for this: it is a new app on the user's phone"
         return all("answer" in result for result in results)
+
+    def with_private(self, calls):
+        """(`calls` with the user's private entry in place of each value that is {private:N}, those values). They go in
+        only here, on their way to the phone: never into the results, the journal or a prompt."""
+        used = []
+
+        def filled(value):
+            if isinstance(value, dict):
+                return {k: filled(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [filled(v) for v in value]
+            if not isinstance(value, str) or not (ref := PRIVATE_REF.fullmatch(value.strip())):
+                return value
+            if (entry := self.runner.store.private_value(self.state["chat_id"], int(ref[1]))) is None:
+                raise DeviceError(f"there is no private entry #{ref[1]}: nothing was done")
+            used.append(entry)
+            return entry
+
+        return [{**call, "args": filled(call["args"])} for call in calls], used
 
     def read_memory(self, names):
         """The named memories, in full, are in the next decision's `memories_read`, and stay there for the task (the

@@ -1,0 +1,33 @@
+{
+  "id": "web",
+  "name": "Web",
+  "package": "app.penrose.web",
+  "description": "Any website, read and used out of sight in the phone's own Chrome with the user's sign-ins, several pages at once and in seconds. Use it, not a step in Chrome, to see what a site shows now, follow its links, compare products, search or filter. It signs in with what the user gave you. A step in Chrome is only to sign in with a password or passkey saved on the phone, which is offered only on the screen, and for what Web could not do.",
+  "opens_with": "read",
+  "actions": [
+    {
+      "name": "open",
+      "description": "Open up to 8 pages together and read them. Answers with each page's text and its number. In the text, [12] is something to tap or fill. They stay open for 10 minutes after their last use.",
+      "args": "links: web addresses, or a link of an open page as \"page:number\" (\"1:12\"). Optional find: words; then only the lines with one of them are shown, which is much shorter.",
+      "example": {"links": ["https://example.com", "https://en.wikipedia.org/wiki/Espresso"], "find": ["pressure", "domain"]}
+    },
+    {
+      "name": "read",
+      "description": "The text of an open page as it is now. With {} it lists the open pages.",
+      "args": "page: its number. Optional find, as in open, and part (2, 3...) of a long page.",
+      "example": {"page": 1}
+    },
+    {
+      "name": "act",
+      "description": "Use an open page: tap, type, choose. The steps run in order and stop at the first that fails. Answers with what is new on the page.",
+      "args": "page, and steps, each one of: {tap: 12}, {type: \"mug\", in: 14, enter: true}, {choose: \"Large\", in: 20}. 12, 14 and 20 are numbers from the page's text; words on the thing work too. A password or card is typed as {private:N}, its number in private_entries.",
+      "example": {"page": 1, "steps": [{"tap": "Learn more"}]}
+    },
+    {
+      "name": "close",
+      "description": "Close pages.",
+      "args": "Optional pages: their numbers. With {} all of them.",
+      "example": {"pages": [1, 2]}
+    }
+  ]
+}

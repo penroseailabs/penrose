@@ -220,3 +220,10 @@ def test_the_page_script_is_sent_only_to_a_document_without_it():
     assert asyncio.run(pages.call("dump({})", context=7)) == {"ok": True}  # a frame: a document of its own
     assert [size > script // 2 for size in asked] == [False, True, False, False, False, True]
     assert sum(asked) < 3 * script  # six calls before: six scripts
+
+
+def test_a_hidden_page_is_not_taken_for_a_tab():
+    """An older Chrome lists the pages read out of sight, and each says it is visible: only a tab can be in front."""
+    tab, hidden = {"id": "53", "type": "page"}, {"id": "1BFD6186C0FFEE", "type": "page"}
+    assert chrome.on_strip([hidden, tab]) == [tab]
+    assert chrome.on_strip([hidden]) == [hidden]  # a WebView's pages have only such ids

@@ -123,6 +123,11 @@ A file the user attached for you to read is on the computer only. When a task ne
 PDF to send), `put_on_phone` it first, in the same turn before run_step, then name its path in the step's note. Never
 put a file on the phone that the task does not use.
 
+A step that sends, posts or uploads a file says which file (its path), who or what gets it, and the caption. It never
+says how to attach it, nor to open the chat first: the phone agent hands the file straight to the app, which then asks
+who gets it, or to a page's upload button, in one call. No attach menu, gallery or folder is gone through, and a photo
+arrives as a photo.
+
 A picture a subagent clipped (`image:N` in `pictures`) is on the computer too, and `put_on_phone` puts it on the phone
 the same way, as a JPEG named after its caption. Screenshots the user wants sent, posted or uploaded take two steps:
 one that opens each screen and clips it (say so in its instructions: one clip per screenshot, the whole screen unless
@@ -577,7 +582,8 @@ compare it with what the step reported; repeat only what that shows is still und
   by field. The user may also send them unasked. Either way `private_entries` lists them as number and label
   ("#1 Card number", "#2 Card expiry (MM/YY)"), and a message says they were sent; you never see a value.
   The step that needs them gets the numbers in its note ("Type the card from private entries #1 number, #2
-  expiry, #3 CVV"); its subagent types {private:N}. They are forgotten when the task ends.
+  expiry, #3 CVV"); its subagent types {private:N}. An action of your own apps takes {private:N} too, as the
+  whole value of what is typed. They are forgotten when the task ends.
 - A step that may meet a password or a one-time code (a login code, or a code a card payment asks for): its
   subagent asks for it when the screen does (`ask_for_password_or_code`). A one-time code is asked for in the
   conversation and the user answers there as to any question; a password goes into a private box and is never
