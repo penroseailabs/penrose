@@ -325,7 +325,10 @@ class UseApp(Tool):
     """Run one action of one of penrose's own apps (`penrose_apps`) directly: it takes milliseconds, with nothing
     opened on the phone and no step, and the app is put on the phone by itself the first time. What came back is in
     `app_results` when you are called again. Several in a turn run in the order written, and stop at the first that
-    fails (`failed` says why; `not_run` names the ones after it). When: Keeping records."""
+    fails (`failed` says why; `not_run` names the ones after it). When: Keeping records.
+
+    On the phone such an app has one screen, its last answer as text and a field for each action: no list, detail or
+    settings screens to send a step to."""
 
     # One action a call, not a list of them: with a list around it the arguments sat two brackets deeper, and
     # deepseek-flash without thinking closed them wrongly in 7 of 30 calls (0 of 120 like this, 2026-12-23).

@@ -9,7 +9,8 @@ own plan for its step, the one thing besides the brief that stays in front of it
 orchestrator's task list, one level down. There is no tool to read the web page on screen: the runtime reads the
 whole page each time it reads the screen (runtime.phone.read_page). `read_pages` reads other pages, several at
 once and without opening them (gateway/pages.py). `clip` keeps a picture from the screen for the user's answer
-(runtime/pictures.py): the agent names the element, the runtime cuts it out of one screenshot.
+(runtime/pictures.py): the agent names the element, the runtime cuts it out of one screenshot. `keep_screen` keeps
+the screen's text the same way (runtime/screentexts.py).
 """
 
 from typing import Literal
@@ -29,9 +30,20 @@ class Log(Tool):
 
     tool: Literal["log"] = "log"
     text: str = Field(
-        description="One line, e.g. 'Target results for \"desk lamp\": Brightline LED $34 4.5★ (1.2K) is the only one under "
+        description="One line, 300 characters at most (the rest is cut), e.g. 'Target results for \"desk lamp\": Brightline LED $34 4.5★ (1.2K) is the only one under "
         "$40; Lumo Arc $52. Opening Brightline LED.' or 'Tapping Filters did nothing; Sort is the way.'",
     )
+
+
+class KeepScreen(Tool):
+    """Keep the text of the Screen in front of you, whole and exactly as you read it, for the user's answer: whenever the
+    step wants more of a screen's own words than a sentence or two (a message, terms, a list, the screen itself). The
+    runtime keeps the text, and the orchestrator puts it in the answer. Never copy a screen into your log or your
+    report: a log line is cut at 300 characters, and no one needs you to write it out. It may join any turn and runs before the turn's actions, on this
+    Screen: keep this one and go on to the next in the same reply. One already kept needs no second look."""
+
+    tool: Literal["keep_screen"] = "keep_screen"
+    caption: str = Field(description="What this screen is, in a few words: 'Target cart, 3 items'.")
 
 
 class Note(Tool):

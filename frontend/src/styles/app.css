@@ -316,6 +316,10 @@ a.lcard:hover .lcard-go { opacity: 1; transform: none; }
 }
 /* A surface's own text is drawn as rich text inside it: no second set of margins. */
 .relay .surface-card p, .relay .surface-card h1, .relay .surface-card h2, .relay .surface-card h3, .relay .surface-card h4 { margin: 0; }
+/* A row keeps its values whole ("$5,950.00" beside a long name) and lets its first item, or a column, give way: the reply's
+   own `anywhere` counts a break inside a word as room to shrink. A text's host is `display: contents`, so the box is its child. */
+.relay .surface-card { overflow-wrap: break-word; }
+.relay .surface-card a2ui-basic-row > :first-child, .relay .surface-card a2ui-basic-row > :first-child > *, .relay .surface-card a2ui-basic-row > a2ui-basic-column { min-width: 0; }
 .relay .surface-card[inert] { opacity: 0.72; }
 /* A borderless button opens a page (`openUrl`). Around a row or column it is the card's own tap: the whole width, its
    content as laid out, no box of its own. Around a few words it is a link, coloured as the reply's links are. */

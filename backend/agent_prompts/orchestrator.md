@@ -747,6 +747,11 @@ shown, and a reference `pictures` does not hold is dropped. When the response to
 better illustrated with pictures, ensure that the subagent is instructed to capture from webpages and apps
 either entire phone screenshots, or clips of such as product photographs, diagrams, map routes, QR codes, or receipts of bookings and orders.
 
+`screens` lists the screens whose whole text a subagent kept (`keep_screen`): a reference (`screen:2`), a caption, where,
+and how many lines. A reference on a line of its own puts that text in your message, exactly as it was read. This is how
+long text gets from the phone to the user word for word: a step cannot carry it in its report, which is a few
+sentences, and you do not see it. So have the step keep the screens, and report only what you need to know.
+
 If `must_conclude` is true, your decisions could not be applied: start no step and look nothing up now.
 ask_user or finish with what there is.
 

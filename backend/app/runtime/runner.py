@@ -33,7 +33,7 @@ from ..tools.gate import Answer
 from ..tools.memory import ReadMemory, UpdateMemory
 from ..tools.orchestrator import ReadFile
 from ..tools.recall import Recall, recalled, searched
-from . import pictures, related, sorting, title
+from . import pictures, related, screentexts, sorting, title
 from .clock import local_clock
 from .compaction import compact
 from .memory import about_user, learn, read, remember_now
@@ -251,7 +251,7 @@ class Runner:
             fields, now = preview(partial), time.monotonic()
             # The message counts as well as the fields: a finish's answer or an ask_user's question grows inside the
             # turn's actions while its top-level fields (summary, reply) stay the same.
-            message = self.said(state, agent.voice(partial)) if agent.voice else ""
+            message = self.said(state, agent.voice(partial), whole=False) if agent.voice else ""
             if (fields or message) and ((fields, message) == last_seen or now - last_update < 0.1):
                 return
             self.cancelled(state)
@@ -309,10 +309,15 @@ class Runner:
         self.store.event(state["id"], "stage_output", {**identity, "output": output, "size": size})
         return turn
 
-    def said(self, state, message):
+    def said(self, state, message, whole=True):
         """What an agent says to the user, with the pictures it refers to (`image:N`, kept by the phone agents'
-        clip) turned into this run's image URLs; a reference the run does not hold is dropped."""
-        return pictures.resolve(message, state["id"], state.get("pictures", [])) if message and "image:" in message else message
+        clip) turned into this run's image URLs, and the screens whose text they kept (`screen:N`) into that text; a
+        reference the run does not hold is dropped. The pictures first: a screen's text is left as it is."""
+        if message and "image:" in message:
+            message = pictures.resolve(message, state["id"], state.get("pictures", []))
+        if message and "screen:" in message:
+            message = screentexts.resolve(message, state.get("screens", []), whole)
+        return message
 
     async def act(self, state, agent, text, node_id=None, images=None):
         """One turn of a phone agent (native tool calls), journaled like `call`: (what it wrote besides its

@@ -3,6 +3,7 @@ package app.relay.home;
 import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.DeadObjectException;
 
@@ -36,8 +37,7 @@ final class OwnApps {
             return new JSONObject().put("ok", false).put("error", pkg + " on this phone is not penrose's app: it is signed by someone else");
         }
         JSONArray answers = new JSONArray();
-        // Unstable: when the app crashes in a call, a stable client would take this process down with it.
-        try (ContentProviderClient app = context.getContentResolver().acquireUnstableContentProviderClient(pkg + ".tools")) {
+        try (ContentProviderClient app = awake(context, pkg + ".tools")) {
             if (app == null) return new JSONObject().put("ok", false).put("error", pkg + " offers penrose no actions");
             for (int i = 0; i < calls.length(); i++) {
                 JSONObject call = calls.getJSONObject(i), answer;
@@ -56,5 +56,25 @@ final class OwnApps {
             }
         }
         return new JSONObject().put("ok", true).put("answers", answers);
+    }
+
+    /**
+     * The app's provider, in a process that answers. Android freezes an app left alone for some minutes, and kills it
+     * when a call reaches it frozen, over a connection it still counts as open. An action lost that way could not be told
+     * from one that was done, so a question that changes nothing goes first; the app it finds dead is started again.
+     */
+    private static ContentProviderClient awake(Context context, String authority) throws Exception {
+        for (int attempt = 0; ; attempt++) {
+            // Unstable: when the app crashes in a call, a stable client would take this process down with it.
+            ContentProviderClient app = context.getContentResolver().acquireUnstableContentProviderClient(authority);
+            if (app == null) return null;
+            try {
+                app.getType(Uri.parse("content://" + authority));
+                return app;
+            } catch (DeadObjectException e) {
+                app.close();
+                if (attempt == 2) throw e;
+            }
+        }
     }
 }

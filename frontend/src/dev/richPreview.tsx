@@ -78,6 +78,17 @@ bookUnited = Button(Text("Book United"), _, Event("book", userMessage="Book the 
 Prices are from the airline apps a minute ago and can change.`,
   },
   {
+    id: "surface-amounts",
+    title: "A surface: a long name beside an amount",
+    text: `The two largest.
+
+<a2ui>
+root = Column([a, b])
+a = Card(Column([Row([Text("**Moving truck, two days (incl. the $100.00 deposit)**"), Text("**$5,950.00**")], "spaceBetween"), Text("March 14 · Transport", "caption")]))
+b = Card(Column([Row([Text("**Order AB12CD34EF56GH78IJ90KL12MN34OP56QR78ST90**"), Text("**$14,123.35**")], "spaceBetween"), Text("March 12 · Home", "caption")]))
+</a2ui>`,
+  },
+  {
     id: "surface-links",
     title: "A surface: findings that open their pages, with pictures",
     text: `Both are streaming now. *The Quiet Harbor* is the one to start with.

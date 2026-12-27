@@ -66,7 +66,7 @@ from ..errors import DeviceError, NeedUser, PhoneSetupError, ProviderError, Repl
 from ..models import PRIVATE_MARK, PRIVATE_REF
 from ..tools.base import FinalTool, TurnTool
 from ..tools.screen import MAX_PAGES
-from . import pictures
+from . import pictures, screentexts
 from .reading import page_on_screen, reading
 
 # The same actions on the same screen this many times may be circling: from then on the agent is told each time, with
@@ -336,6 +336,8 @@ def describe_call(call, menu=None):
         return f"Typing {quoted(args.get('text'))} and submitting it"
     if name == "clip":
         return f"Keeping a picture: {quoted(args.get('caption') or 'the screen')}"
+    if name == "keep_screen":
+        return f"Keeping this screen's text: {quoted(args.get('caption') or 'the screen')}"
     if name == "read_pages":
         count = len(args["links"]) if isinstance(args.get("links"), (list, tuple)) else 1
         return f"Reading {count} pages at once" if count > 1 else "Reading a page"
@@ -401,7 +403,7 @@ def describe_call(call, menu=None):
 
 
 # Calls that only keep the agent's own record: left out of a turn's description when the turn does more.
-BOOKKEEPING = ("log", "note", "progress", "checkpoint", "clip")
+BOOKKEEPING = ("log", "note", "progress", "checkpoint", "clip", "keep_screen")
 CLIPS_PER_SESSION = 6  # pictures one step may keep for the user
 CLIPS_PER_TURN = 2
 # read_pages: the characters of the pages one turn reads, in all. They are shared out (shares): a short page takes
@@ -694,6 +696,18 @@ class PhoneAgent:
         # " | " is what marks the agent's own words: an action's text never holds it.
         line = f"  {self.elapsed()} {did.replace(' | ', ' / ')}" if did else f"  {self.elapsed()} | {wrote}"
         mem["log"] = [*mem.get("log", []), line][-LOG_KEPT:]
+
+    def keep_screen(self, call, place):
+        """keep_screen: the text of this turn's Screen (and of the page, when one is read), as the agent has it, kept
+        for the user's answer (runtime/screentexts.py). Never one that shows a private value."""
+        if not self.driver.screen:
+            return "keep_screen -> NOT RUN: the screen is not readable now."
+        text = "\n\n".join(filter(None, (self.page_text and f"Page text:\n{self.page_text}", self.screen_text)))
+        if PRIVATE_MARK in text:
+            return "keep_screen -> NOT RUN: a privately entered value is on screen."
+        caption = " ".join(str((call.get("arguments") or {}).get("caption") or place).split())
+        entry = screentexts.keep(self.state, self.node_id, text, caption, place)
+        return f'keep_screen -> kept {entry["ref"]} "{entry["caption"]}", whole ({text.count(chr(10)) + 1} lines): nothing of it is needed in your report'
 
     async def take_clips(self, calls, menu):
         """clip: cut what the agent named out of one screenshot of this Screen and keep it for the user's answer
@@ -1152,6 +1166,9 @@ class PhoneAgent:
         if mem.get("clips"):
             parts.append("Pictures kept for the user (clip), oldest first:\n" + "\n".join(
                 f"- image:{c['id']} \"{c['caption']}\" ({c['kind']}, {c['w']}×{c['h']}) @ {c['place']}" for c in mem["clips"]))
+        if texts := [s for s in self.state.get("screens", []) if s["step"] == self.node_id]:
+            parts.append("Screens whose whole text is kept for the user (keep_screen), oldest first:\n" + "\n".join(
+                f"- {s['ref']} \"{s['caption']}\" @ {s['where']}" for s in texts))
         if mem.get("thought"):
             parts.append("Your thinking last turn (its end):\n" + mem["thought"])
         since = mem.get("since", 0)
@@ -1640,9 +1657,13 @@ class PhoneAgent:
         for call in sorted(calls, key=lambda c: c.get("name") != "checkpoint"):
             name = call.get("name")
             if name == "log" and self.logs:
-                text = str((call.get("arguments") or {}).get("text", "")).strip()[:NOTE_LENGTH]
+                said = str((call.get("arguments") or {}).get("text", "")).strip()
+                text = said[:NOTE_LENGTH]
                 if text and PRIVATE_MARK not in text:
                     self.log_line(place, wrote=" ".join(text.split()))
+                    if len(said) > NOTE_LENGTH:
+                        results.append(f"log -> cut at {NOTE_LENGTH} of its {len(said)} characters"
+                                       + (": keep_screen keeps a screen's whole text for the user" if "keep_screen" in self.agent.classes else ""))
             elif name == "checkpoint" and self.checkpoints:
                 # Kept, or the agent reads why not: one with its plan as a list of lines was dropped without a
                 # word, and so was one with nothing under found (2026-12-18).
@@ -1675,6 +1696,8 @@ class PhoneAgent:
                 self.picture_wanted = True
             elif name == "clip" and "clip" in self.agent.classes:
                 clips.append(call)
+            elif name == "keep_screen" and name in self.agent.classes:
+                results.append(self.keep_screen(call, place))
             elif name == "read_pages" and "read_pages" in self.agent.classes:
                 reads.append(call)
             else:

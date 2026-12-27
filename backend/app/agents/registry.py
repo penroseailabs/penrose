@@ -40,7 +40,7 @@ from ..tools.orchestrator import (
     note_lines,
 )
 from ..tools.recall import Recall
-from ..tools.screen import AppAction, Clip, Log, Note, Progress, ReadPages
+from ..tools.screen import AppAction, Clip, KeepScreen, Log, Note, Progress, ReadPages
 from ..tools.sorting import FileChats
 from ..tools.subagent import (
     AskForPasswordOrCode,
@@ -280,7 +280,7 @@ ORCHESTRATOR = Agent(
 SUBAGENT = Agent(
     "Subagent", "subagent", "phone", vision=True,
     operator=(*SCREEN, *DEVICE, *LOOK, *READ),
-    tools=(Log, Progress, Clip, ReadPages, AppAction, *DEVICE_TOOLS, YoutubeTranscript, Pause, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
+    tools=(Log, Progress, Clip, KeepScreen, ReadPages, AppAction, *DEVICE_TOOLS, YoutubeTranscript, Pause, AskForPasswordOrCode, TypePrivate, AskLogin, Report,
            Checkpoint),
 )
 

@@ -188,10 +188,16 @@ def bubble_side(node, list_box):
     return (side, bool(TIME_OF_DAY.search(" ".join(words)))) if side else ()
 
 
+STARTING = "APPLICATION_STARTING"  # Android's own picture of an app, shown over it until the app has drawn its first frame
+
+
 def hidden_behind(windows, i):
-    """Whether unreadable window i is an app's screen covered by another of the same app's screens that is read
-    (the step before, left open under the next one): nothing of it shows, so it is not listed."""
+    """Whether unreadable window i says nothing the screen does not: an app's screen covered by another of the same
+    app's screens that is read (the step before, left open under the next one), or Android's starting picture of an
+    app whose own screen is read. It is not listed."""
     w = windows[i]
+    if w.get("wm_type") == STARTING:
+        return any(a.get("kind") == "activity" and a.get("package") == w.get("package") for a in windows)
     if w.get("kind") != "unreadable" or w.get("wm_type") != "BASE_APPLICATION" or w.get("focused") or not w.get("frame"):
         return False
     x1, y1, x2, y2 = w["frame"]
@@ -469,6 +475,8 @@ def loading(snapshot, new_screen=False, opened=()):
     settle = snapshot.get("settle") or {}
     if settle.get("settled") is False and settle.get("busy") == "opening a screen":
         return "the app is opening a screen"
+    if any(w.get("wm_type") == STARTING and not hidden_behind(windows, i) for i, w in enumerate(windows)):
+        return "the app is starting"
     process = snapshot.get("process")
     if snapshot.get("web_page"):
         for w in windows:
@@ -1468,6 +1476,12 @@ def changes(before: Screen, after: Screen, target=None, kept=None):
     if not notes and old != new:
         fresh = words_shown([line for line in body(after.text) if line not in old])
         notes.append(f"screen changed ({len(new - old)} new lines" + (f": {' | '.join(repr(w) for w in fresh)})" if fresh else ")"))
+    elif old != new and not changed and not pages_after:
+        # Only the element itself was told of ("now focused", a field that was cleared): new text elsewhere is what the
+        # action brought. Left out, a call typed into a field and answered above it read as if nothing had come of it.
+        fresh = [line for line in body(after.text) if line not in old and line.strip().startswith('"')]
+        if fresh:
+            notes.append(f"{len(fresh)} new lines of text on the screen: {' | '.join(repr(w) for w in words_shown(fresh))}")
     # Never "screen unchanged": the text cannot see a tick, a colour or a picture swap, so its
     # silence says nothing about whether the action worked.
     return "; ".join(notes)

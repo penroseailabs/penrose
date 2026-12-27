@@ -48,6 +48,7 @@ from ..tools.orchestrator import (
 from ..tools.recall import searched
 from ..tools.subagent import Report
 from ..tools.verifier import Verdict
+from . import screentexts
 from .call import Call, transcript_view
 from .clock import CLOCK_KEYS
 from .memory import for_step, read, remember_findings, unknown
@@ -267,6 +268,8 @@ class Orchestrator:
         })
         if state.get("pictures"):
             context["pictures"] = state["pictures"]
+        if state.get("screens"):
+            context["screens"] = screentexts.view(state)
         if not state["plan"] and (previous := self.runner.previous_task(state)):
             context["previous_task"] = previous
         # The files that came with the message, and the ones it asked to read: in front of it for this decision only.
